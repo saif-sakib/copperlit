@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<style>
+  :root {
+    --ink: #202124; --muted: #5F6368; --faint: #9AA0A6;
+    --line: #E3E5E8; --bg: #fff; --panel: #F8F9FA;
+    --accent: #1A73E8; --green: #0D652D; --red: #A50E0E; --amber: #976500;
+  }
+  * { box-sizing: border-box; }
+  body { font-family: Arial, Helvetica, sans-serif; margin: 0; padding: 14px;
+         color: var(--ink); background: var(--bg); font-size: 13px; }
+
+  h1 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em;
+       color: var(--faint); margin: 0 0 10px; font-weight: bold; }
+
+  select, input[type=number] {
+    width: 100%; padding: 7px 8px; font-size: 13px; font-family: inherit;
+    border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink);
+  }
+
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 12px;
+          margin-bottom: 10px; background: var(--bg); }
+  .card.flat { background: var(--panel); }
+
+  .pname { font-size: 14px; font-weight: bold; line-height: 1.35; word-break: break-word; }
+  .meta { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .pill { display: inline-block; padding: 1px 7px; border-radius: 10px;
+          font-size: 11px; font-weight: bold; border: 1px solid var(--line); }
+  .late { color: var(--red); font-weight: bold; }
+
+  .clock { font-family: "Roboto Mono", Consolas, monospace; font-size: 40px;
+           text-align: center; margin: 4px 0 0; font-variant-numeric: tabular-nums;
+           letter-spacing: 1px; }
+  .clock.running { color: var(--green); }
+  .clock.over { color: var(--red); }
+  .sub { text-align: center; font-size: 11px; color: var(--muted); margin: 2px 0 12px; }
+
+  button { font-family: inherit; font-size: 13px; font-weight: bold; padding: 9px 10px;
+           border-radius: 6px; border: 1px solid var(--line); background: #fff;
+           color: var(--ink); cursor: pointer; width: 100%; }
+  button:hover:not(:disabled) { background: var(--panel); }
+  button:disabled { opacity: .4; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { background: #1662C4; }
+  button.done { background: var(--green); border-color: var(--green); color: #fff; }
+  button.done:hover:not(:disabled) { background: #0A5324; }
+  button.ghost { font-weight: normal; font-size: 11px; padding: 6px 8px; color: var(--muted); }
+
+  .row { display: flex; gap: 8px; margin-bottom: 8px; }
+  .row > * { flex: 1; }
+
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 6px;
+         overflow: hidden; margin-bottom: 10px; }
+  .seg button { border: 0; border-radius: 0; font-size: 12px; padding: 8px;
+                color: var(--muted); background: #fff; }
+  .seg button.on { background: var(--accent); color: #fff; }
+
+  .limit { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
+  .limit input { width: 68px; text-align: center; }
+  .limit .presets { display: flex; gap: 4px; flex: 1; }
+  .limit .presets button { padding: 6px 0; font-size: 11px; font-weight: normal; }
+  .hidden { display: none !important; }
+
+  #msg { font-size: 11px; text-align: center; min-height: 15px; margin-top: 4px; }
+  .ok { color: var(--green); } .err { color: var(--red); }
+  a.link { display: block; text-align: center; font-size: 11px; color: var(--accent);
+           text-decoration: none; margin: 6px 0; }
+  .hint { font-size: 11px; color: var(--faint); line-height: 1.5; margin-top: 10px;
+          border-top: 1px solid var(--line); padding-top: 10px; }
+</style>
+</head>
+<body>
+
+<h1>Upsolve Timer</h1>
+
+<select id="picker"><option value="">Loading…</option></select>
+<div class="row" style="margin-top:8px">
+  <button id="btnRefresh" class="ghost">↻ Refresh list</button>
+  <button id="btnSel" class="ghost">Use selected cell</button>
+</div>
+
+<div class="card flat">
+  <div class="pname" id="pname">No problem loaded</div>
+  <div class="meta" id="pmeta">Pick one of your in-progress problems above.</div>
+</div>
+
+<div class="seg">
+  <button id="modeUp" class="on">Stopwatch</button>
+  <button id="modeDown">Countdown</button>
+</div>
+
+<div class="limit hidden" id="limitRow">
+  <input id="limit" type="number" min="1" max="300" step="5" value="30">
+  <div class="presets">
+    <button data-min="20">20</button>
+    <button data-min="30">30</button>
+    <button data-min="45">45</button>
+    <button data-min="60">60</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="clock" id="clock">00:00</div>
+  <div class="sub" id="banked">already logged: 0 min</div>
+
+  <div class="row">
+    <button id="btnStart" class="primary" disabled>Start</button>
+    <button id="btnReset" disabled>Reset</button>
+  </div>
+  <div class="row"><button id="btnSave" disabled>Save time</button></div>
+  <div class="row"><button id="btnSolve" class="done" disabled>Save &amp; mark Solved</button></div>
+  <div id="msg"></div>
+</div>
+
+<div class="row">
+  <button id="btnMute" class="ghost">🔊 Sound on</button>
+</div>
+<a class="link" id="openCf" href="#" target="_blank" style="display:none">Open on Codeforces ↗</a>
+
+<div class="hint">
+  Starting the clock marks the row <b>In Progress</b>. Saving adds the elapsed minutes
+  to whatever the row already has, so you can pause and come back. A running timer
+  survives closing this panel.
+</div>
+
+<script>
+  var $ = function (id) { return document.getElementById(id); };
+
+  var current = null;       // loaded problem
+  var elapsed = 0;          // ms banked while paused
+  var startedAt = null;     // epoch ms while running
+  var mode = 'up';          // 'up' = stopwatch, 'down' = countdown
+  var limitMin = 30;
+  var beeped = false;
+  var muted = false;
+  var ticker = null;
+
+  // --- time ----------------------------------------------------------------
+  function totalMs() { return elapsed + (startedAt ? Date.now() - startedAt : 0); }
+
+  function fmt(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return h > 0 ? h + ':' + p(m) + ':' + p(sec) : p(m) + ':' + p(sec);
+  }
+
+  function display() {
+    var total = totalMs();
+    if (mode === 'up') return { text: fmt(total), over: false };
+    var left = limitMin * 60000 - total;
+    return left >= 0 ? { text: fmt(left), over: false }
+                     : { text: '+' + fmt(-left), over: true };
+  }
+
+  // --- sound ---------------------------------------------------------------
+  function beep() {
+    if (muted) return;
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      var ac = new Ctx();
+      [0, 0.28, 0.56].forEach(function (at) {
+        var osc = ac.createOscillator(), gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = 880;
+        osc.connect(gain); gain.connect(ac.destination);
+        var t = ac.currentTime + at;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(0.35, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+        osc.start(t); osc.stop(t + 0.25);
+      });
+    } catch (e) { /* no audio available */ }
+  }
+
+  // --- render --------------------------------------------------------------
+  function render() {
+    var d = display();
+    var running = !!startedAt;
+
+    if (mode === 'down' && running && !beeped && totalMs() >= limitMin * 60000) {
+      beeped = true;
+      beep();
+      setMsg('Time is up — now counting overtime.', 'err');
+    }
+
+    $('clock').textContent = d.text;
+    $('clock').className = 'clock' + (d.over ? ' over' : (running ? ' running' : ''));
+    $('btnStart').textContent = running ? 'Pause' : (elapsed > 0 ? 'Resume' : 'Start');
+  }
+
+  function setMsg(text, cls) {
+    $('msg').textContent = text || '';
+    $('msg').className = cls || '';
+  }
+
+  function enable(on) {
+    ['btnStart', 'btnReset', 'btnSave', 'btnSolve'].forEach(function (id) {
+      $(id).disabled = !on;
+    });
+  }
+
+  function tick(on) {
+    if (ticker) { clearInterval(ticker); ticker = null; }
+    if (on) ticker = setInterval(render, 250);
+  }
+
+  // --- state (survives closing the panel) ----------------------------------
+  function pushState() {
+    if (!current) return;
+    google.script.run.sw_setState({
+      row: current.row, elapsed: elapsed, startedAt: startedAt,
+      mode: mode, limitMin: limitMin
+    });
+  }
+
+  // --- problem list --------------------------------------------------------
+  function fillPicker(list, keepRow) {
+    var sel = $('picker');
+    sel.innerHTML = '';
+    var add = function (label, items) {
+      if (!items.length) return;
+      var g = document.createElement('optgroup');
+      g.label = label;
+      items.forEach(function (it) {
+        var o = document.createElement('option');
+        o.value = it.row;
+        o.textContent = it.name + '  ·  ' + it.rating + '  ·  ' + it.due;
+        o.style.color = it.ratingColor;
+        g.appendChild(o);
+      });
+      sel.appendChild(g);
+    };
+    add('In progress', list.active);
+    add('Up next', list.upcoming);
+
+    if (!sel.options.length) {
+      sel.innerHTML = '<option value="">Nothing pending — run Sync Now</option>';
+      return;
+    }
+    var want = keepRow || (list.active.length ? list.active[0].row : sel.options[0].value);
+    sel.value = String(want);
+    if (!sel.value) sel.selectedIndex = 0;
+  }
+
+  function refreshList(keepRow, thenLoad) {
+    google.script.run.withSuccessHandler(function (list) {
+      fillPicker(list, keepRow);
+      if (thenLoad && $('picker').value) loadRow($('picker').value);
+    }).sw_listWork();
+  }
+
+  function applyInfo(info) {
+    if (!info || info.error) {
+      current = null; enable(false);
+      $('pname').textContent = 'No problem loaded';
+      $('pmeta').textContent = (info && info.error) || 'Could not read that row.';
+      $('openCf').style.display = 'none';
+      return;
+    }
+    current = info;
+    $('pname').textContent = info.name;
+    $('pname').style.color = info.ratingColor;
+    $('pmeta').innerHTML =
+      '<span class="pill" style="color:' + info.ratingColor + '">' + info.rating + '</span>' +
+      ' &nbsp;' + info.status + ' &nbsp;·&nbsp; do by ' +
+      '<span class="' + (info.overdue ? 'late' : '') + '">' + info.due + '</span>';
+    $('banked').textContent = 'already logged: ' + info.minutes + ' min';
+    $('openCf').href = info.url;
+    $('openCf').style.display = 'block';
+    enable(true);
+    render();
+  }
+
+  function loadRow(row) {
+    if (startedAt) { setMsg('Pause and save before switching problems.', 'err'); return; }
+    elapsed = 0; startedAt = null; beeped = false;
+    tick(false);
+    setMsg('');
+    google.script.run.withSuccessHandler(applyInfo)
+      .withFailureHandler(function (e) { setMsg(e.message, 'err'); })
+      .sw_loadRow(Number(row));
+  }
+
+  // --- controls ------------------------------------------------------------
+  function toggle() {
+    if (!current) return;
+    if (startedAt) {
+      elapsed += Date.now() - startedAt;
+      startedAt = null;
+      tick(false);
+    } else {
+      startedAt = Date.now();
+      tick(true);
+      google.script.run.withSuccessHandler(function () { refreshList(current.row); })
+        .sw_start(current.row);
+      setMsg('Marked In Progress', 'ok');
+    }
+    pushState();
+    render();
+  }
+
+  function reset() {
+    elapsed = 0; startedAt = null; beeped = false;
+    tick(false);
+    google.script.run.sw_clearState();
+    render(); setMsg('');
+  }
+
+  function save(markSolved) {
+    if (!current) return;
+    var mins = Math.round(totalMs() / 60000);
+    if (!mins && !markSolved) { setMsg('Nothing to save yet.', 'err'); return; }
+    if (startedAt) { elapsed = totalMs(); startedAt = null; tick(false); }
+    enable(false);
+    setMsg('Saving…');
+    google.script.run.withSuccessHandler(function (res) {
+      elapsed = 0; beeped = false;
+      $('banked').textContent = 'already logged: ' + res.minutes + ' min';
+      enable(true); render();
+      setMsg(markSolved ? 'Solved · ' + res.minutes + ' min logged 🎉'
+                        : res.minutes + ' min logged', 'ok');
+      refreshList(markSolved ? null : current.row, markSolved);
+    }).withFailureHandler(function (e) {
+      enable(true); setMsg(e.message, 'err');
+    }).sw_save(current.row, mins, !!markSolved);
+  }
+
+  function setMode(next) {
+    mode = next;
+    $('modeUp').className = next === 'up' ? 'on' : '';
+    $('modeDown').className = next === 'down' ? 'on' : '';
+    $('limitRow').className = next === 'down' ? 'limit' : 'limit hidden';
+    beeped = mode === 'down' && totalMs() >= limitMin * 60000;
+    pushState();
+    render();
+  }
+
+  // --- wiring --------------------------------------------------------------
+  $('picker').onchange = function () { if (this.value) loadRow(this.value); };
+  $('btnRefresh').onclick = function () { refreshList(current ? current.row : null); };
+  $('btnSel').onclick = function () {
+    google.script.run.withSuccessHandler(applyInfo).sw_loadSelection();
+  };
+  $('btnStart').onclick = toggle;
+  $('btnReset').onclick = reset;
+  $('btnSave').onclick = function () { save(false); };
+  $('btnSolve').onclick = function () { save(true); };
+  $('modeUp').onclick = function () { setMode('up'); };
+  $('modeDown').onclick = function () { setMode('down'); };
+  $('limit').onchange = function () {
+    limitMin = Math.max(1, Math.min(300, Number(this.value) || 30));
+    this.value = limitMin;
+    beeped = totalMs() >= limitMin * 60000;
+    pushState(); render();
+  };
+  Array.prototype.forEach.call(document.querySelectorAll('.presets button'), function (b) {
+    b.onclick = function () {
+      $('limit').value = b.getAttribute('data-min');
+      $('limit').onchange.call($('limit'));
+    };
+  });
+  $('btnMute').onclick = function () {
+    muted = !muted;
+    this.textContent = muted ? '🔇 Sound off' : '🔊 Sound on';
+  };
+
+  // --- boot ----------------------------------------------------------------
+  google.script.run.withSuccessHandler(function (boot) {
+    var st = boot.state;
+    fillPicker(boot.list, st ? st.row : null);
+
+    if (st) {                                  // a timer was left running
+      elapsed = st.elapsed || 0;
+      startedAt = st.startedAt || null;
+      limitMin = st.limitMin || 30;
+      $('limit').value = limitMin;
+      setMode(st.mode || 'up');
+      beeped = mode === 'down' && totalMs() >= limitMin * 60000;
+      google.script.run.withSuccessHandler(function (info) {
+        applyInfo(info);
+        if (startedAt) { tick(true); setMsg('Picked up where you left off.', 'ok'); }
+      }).sw_loadRow(st.row);
+      return;
+    }
+    if ($('picker').value) loadRow($('picker').value);
+  }).withFailureHandler(function (e) {
+    setMsg(e.message, 'err');
+  }).sw_boot();
+</script>
+</body>
+</html>

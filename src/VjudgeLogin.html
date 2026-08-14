@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<style>
+  body { font-family: Arial, Helvetica, sans-serif; margin: 0; padding: 18px;
+         color: #202124; font-size: 13px; }
+  label { display: block; font-weight: bold; margin: 12px 0 4px; }
+  input { width: 100%; padding: 8px; font-size: 13px; border: 1px solid #DADCE0;
+          border-radius: 4px; box-sizing: border-box; }
+  .note { font-size: 11px; color: #5F6368; line-height: 1.5; margin-top: 14px;
+          border-left: 3px solid #DADCE0; padding-left: 10px; }
+  .actions { margin-top: 16px; display: flex; gap: 8px; }
+  button { flex: 1; padding: 9px; font-size: 13px; font-weight: bold;
+           border-radius: 4px; border: 1px solid #DADCE0; background: #fff; cursor: pointer; }
+  button.primary { background: #1A73E8; border-color: #1A73E8; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  #msg { margin-top: 12px; font-size: 12px; min-height: 16px; }
+  .err { color: #B3261E; } .ok { color: #137333; }
+</style>
+</head>
+<body>
+
+<label for="u">Vjudge username</label>
+<input id="u" type="text" autocomplete="off">
+
+<label for="p">Vjudge password</label>
+<input id="p" type="password" autocomplete="off">
+
+<div id="msg"></div>
+
+<div class="actions">
+  <button id="cancel">Cancel</button>
+  <button id="save" class="primary">Connect</button>
+</div>
+
+<div class="note">
+  The login is verified before anything is saved. Your password is stored in this
+  script's private user properties — never in a cell — so sharing the spreadsheet
+  does not share your Vjudge account.
+</div>
+
+<script>
+  var $ = function (id) { return document.getElementById(id); };
+
+  function connect() {
+    var u = $('u').value.trim(), p = $('p').value;
+    if (!u || !p) { $('msg').textContent = 'Both fields are required.'; $('msg').className = 'err'; return; }
+    $('save').disabled = true;
+    $('msg').textContent = 'Signing in to Vjudge…';
+    $('msg').className = '';
+    google.script.run.withSuccessHandler(function (res) {
+      $('msg').textContent = res.message;
+      $('msg').className = res.ok ? 'ok' : 'err';
+      $('save').disabled = false;
+      if (res.ok) setTimeout(google.script.host.close, 900);
+    }).withFailureHandler(function (e) {
+      $('msg').textContent = e.message;
+      $('msg').className = 'err';
+      $('save').disabled = false;
+    }).vjudgeSaveCredentials(u, p);
+  }
+
+  $('save').onclick = connect;
+  $('cancel').onclick = function () { google.script.host.close(); };
+  $('p').onkeydown = function (e) { if (e.key === 'Enter') connect(); };
+</script>
+</body>
+</html>
