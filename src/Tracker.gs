@@ -298,6 +298,10 @@ function sortRange_(specs, label) {
   const last = sheet.getLastRow();
   if (last < 3) return;
   sheet.getRange(2, 1, last - 1, N_COLS).sort(specs);
+  // A sort moves rows under the filter, so "hide solved" is reapplied to the new order.
+  if (PropertiesService.getDocumentProperties().getProperty(PROP.HIDE_SOLVED) === 'yes') {
+    rebuildFilter_(sheet, last);
+  }
   if (label) toast_(label, 'Sorted', 4);
 }
 
@@ -308,18 +312,19 @@ function sortByPriority() {
   const n = last - 1;
 
   // Real priority: what you started > what is due soonest > dropped > done.
-  const statuses = sheet.getRange(2, C.STATUS, n, 1).getValues();
-  const deadlines = sheet.getRange(2, C.DEADLINE, n, 1).getValues();
-  const prio = [];
-  for (let i = 0; i < n; i++) {
-    const rank = STATUS_RANK[statuses[i][0]];
+  // Problems sharing a day then follow the plan order; that is the fraction.
+  const rows = sheet.getRange(2, 1, n, N_COLS).getValues();
+  const order = getSettings().planOrder;
+  const seed = shuffleSeed_();
+  const prio = rows.map(function (r) {
+    const rank = STATUS_RANK[r[C.STATUS - 1]];
     const base = (rank === undefined ? 1 : rank) * 1000000;
-    const d = deadlines[i][0] instanceof Date
-      ? Math.floor(deadlines[i][0].getTime() / 86400000) : 999999;
-    prio.push([base + d]);
-  }
+    const due = r[C.DEADLINE - 1];
+    const d = due instanceof Date ? Math.floor(due.getTime() / 86400000) : 999999;
+    return [base + d + planRank_(order, seed, Number(r[C.RATING - 1]) || 0, String(r[C.KEY - 1]))];
+  });
   sheet.getRange(2, C.PRIO, n, 1).setValues(prio);
-  sortRange_([{ column: C.PRIO, ascending: true }, { column: C.RATING, ascending: true }],
+  sortRange_([{ column: C.PRIO, ascending: true }],
              'Top of the list is what to solve next.');
 }
 
@@ -330,6 +335,10 @@ function sortByDeadline() {
 function sortByRating() {
   sortRange_([{ column: C.RATING, ascending: true }, { column: C.DEADLINE, ascending: true }],
              'Sorted easy → hard.');
+}
+function sortByRatingDesc() {
+  sortRange_([{ column: C.RATING, ascending: false }, { column: C.DEADLINE, ascending: true }],
+             'Sorted hard → easy.');
 }
 function sortByNewest() {
   sortRange_([{ column: C.CDATE, ascending: false }, { column: C.INDEX, ascending: true }],

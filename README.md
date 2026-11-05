@@ -69,7 +69,8 @@ for a 2025 contest that is always in the past, which is why the old sheet was a 
 of red.
 
 **"Do By" is the day you plan to solve that problem.** Problems are handed out from
-tomorrow forwards at your daily pace, newest contest first:
+tomorrow forwards at your daily pace, in your chosen plan order — newest contest first
+by default:
 
 ```
 Problems per day = 2
@@ -84,6 +85,24 @@ Anything already **In Progress** jumps to the front — finish what you started.
 Set the pace with **Problems per day** on the Settings sheet. It drives the plan,
 the goal bar, and the "Backlog clears on" date.
 
+### Choosing the order
+
+**📅 Plan deadlines** in the menu re-dates the whole pending backlog in the order you
+pick, then sorts the list to match. Your choice is saved to **Plan order** on the
+Settings sheet, so later syncs keep using it.
+
+| Menu item | Who gets the earliest dates |
+|---|---|
+| **Hard → easy** | The highest rating. Unrated problems go last. |
+| **Easy → hard** | The lowest rating. Unrated problems go last. |
+| **Random** | A new shuffle every time you click it. |
+| **Newest contest first** | The newest contest, easiest problem first. |
+| **Replan in the order set on Settings** | Whatever **Plan order** says, keeping the current shuffle. |
+
+The random order only changes when you click **Random**, so a daily sync won't
+reshuffle your plan. If you change **Plan order** by hand on the Settings sheet, run
+**Replan in the order set on Settings** to apply it to the existing backlog.
+
 ### When new problems arrive (Settings)
 
 | Mode | What happens |
@@ -91,8 +110,10 @@ the goal bar, and the "Backlog clears on" date.
 | **Schedule only the new ones** *(default)* | Your existing dates stay put. New problems slot into the gaps in the days ahead. If you're six problems behind, those six stay behind. |
 | **Replan everything pending** | The whole backlog — lagging problems included — is re-dated from tomorrow, so you get one clean plan. |
 
-**📅 Replan all deadlines** in the menu does a full replan on demand, whatever the
-setting says. Use it whenever the backlog gets away from you.
+With *Schedule only the new ones*, new problems follow the plan order among themselves
+but go after the days already booked. Anything in **📅 Plan deadlines** does a full
+replan on demand, whatever this setting says. Use it whenever the backlog gets away
+from you.
 
 ---
 
@@ -200,13 +221,28 @@ No menu action deletes or overwrites work you've done.
 - **Rebuild sheets & formatting** is cosmetic on an already-working sheet: it restyles,
   and gives a day only to problems that don't have one. Your existing plan is not moved.
   A full re-date happens only on the one-time migration from the old layout, or when you
-  ask for it with **📅 Replan all deadlines**.
+  ask for it with **📅 Plan deadlines**.
 - **Migration keeps a dated backup sheet** before it touches anything, and refuses to
   run at all if it can't read your old rows — it stops with a message rather than
   clearing a sheet it didn't understand.
 - **Solved and skipped rows are never re-dated** by any planning action.
 - **Saving time adds** to the minutes already on the row; it never replaces them.
 - A sync holds a document lock, so two can't run over each other.
+
+## What stays out of git
+
+This code lives in a public repo, so nothing personal belongs in it.
+
+| Value | Where it lives |
+|---|---|
+| Codeforces handle, reminder email | The **Settings** sheet |
+| Vjudge password | The script's private user properties |
+| Script ID | `.clasp.json`, which is gitignored |
+| clasp login tokens | `~/.clasprc.json`, outside the repo |
+
+Apps Script runs on Google's servers and can't read a local `.env` file, so the
+Settings sheet does that job here. `.gitignore` still blocks `.env` files, in case one
+is added for local tooling.
 
 ## Limits
 

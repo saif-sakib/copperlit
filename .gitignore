@@ -1,2 +1,18 @@
+# Local clasp config (holds your Script ID)
 .clasp.json
+.clasprc.json
+
+# Env files and credentials
+.env
+.env.*
+!.env.example
+creds.json
+credentials.json
+client_secret*.json
+*.pem
+*.key
+
+# Local backups
+*.bak
+
 node_modules/

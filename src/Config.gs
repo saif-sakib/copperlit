@@ -66,7 +66,8 @@ const PROP = {
   LAST_SYNC:   'lastSyncSummary',
   HIDE_SOLVED: 'hideSolved',
   VJ_USER:     'vjudgeUser',
-  VJ_PASS:     'vjudgePass'
+  VJ_PASS:     'vjudgePass',
+  SHUFFLE:     'shuffleSeed'
 };
 
 // --- Settings sheet definition ---------------------------------------------
@@ -79,6 +80,7 @@ const S = {
   GOAL_DAY:     'Problems per day (drives the plan)',
   GOAL_WEEK:    'Weekly solve goal',
   PLAN_MODE:    'When new problems arrive',
+  PLAN_ORDER:   'Plan order',
   AUTO_SOLVE:   'Auto-mark solved from Codeforces',
   IMPORT_TRIED: 'Import my unsolved attempts (Codeforces)',
   TRIED_MIN:    'Unsolved attempts: min rating',
@@ -89,10 +91,17 @@ const S = {
 };
 
 const PLAN = { NEW_ONLY: 'Schedule only the new ones', REPLAN: 'Replan everything pending' };
+const PLAN_ORDER = {
+  NEWEST: 'Newest contest first',
+  HARD:   'Hardest first (high → low rating)',
+  EASY:   'Easiest first (low → high rating)',
+  RANDOM: 'Random'
+};
+const PLAN_ORDERS = [PLAN_ORDER.NEWEST, PLAN_ORDER.HARD, PLAN_ORDER.EASY, PLAN_ORDER.RANDOM];
 const YES_NO = ['Yes', 'No'];
 
 const SETTINGS_DEF = [
-  [S.HANDLE,       'Saif_Ahmed008',                          'Everything syncs from this handle.'],
+  [S.HANDLE,       '',                                       'Everything syncs from this handle.'],
   [S.FROM,         new Date(2025, 0, 1),                     'Contests before this date are ignored.'],
   [S.INDICES,      'C, C1, C2, D, D1, D2',                   'Your upsolve zone. A/B are too easy, E+ too rare.'],
   [S.INCLUDE,      'Div. 2, Div. 1 + Div. 2, Educational',   'A contest is tracked if its name contains any of these.'],
@@ -100,6 +109,7 @@ const SETTINGS_DEF = [
   [S.GOAL_DAY,     2,                                        'How many you plan to solve daily. Sets the pace of every "Do By" date.'],
   [S.GOAL_WEEK,    10,                                       'Used for the weekly goal bar on the Dashboard.'],
   [S.PLAN_MODE,    PLAN.NEW_ONLY,                            'Only the new ones get dates, or the whole backlog is re-dated from tomorrow.'],
+  [S.PLAN_ORDER,   PLAN_ORDER.NEWEST,                        'The order "Do By" dates are handed out in. Use CF Tracker -> Plan deadlines to apply it to the backlog.'],
   [S.AUTO_SOLVE,   'Yes',                                    'Solve it on Codeforces -> the row flips to Solved on the next sync.'],
   [S.IMPORT_TRIED, 'No',                                     'Pull in problems you submitted to but never got AC on.'],
   [S.TRIED_MIN,    1400,                                     'Ignore unsolved attempts easier than this.'],

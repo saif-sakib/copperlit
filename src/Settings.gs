@@ -30,6 +30,7 @@ function getSettings() {
 
   const from = val(S.FROM, new Date(2025, 0, 1));
   const fromDate = (from instanceof Date) ? from : new Date(from);
+  const order = String(val(S.PLAN_ORDER, PLAN_ORDER.NEWEST));
 
   _settingsCache = {
     handle:      String(val(S.HANDLE, '')).trim(),
@@ -40,6 +41,7 @@ function getSettings() {
     goalDay:     Math.max(1, num(S.GOAL_DAY, 2)),
     goalWeek:    num(S.GOAL_WEEK, 10),
     replanAll:   String(val(S.PLAN_MODE, PLAN.NEW_ONLY)) === PLAN.REPLAN,
+    planOrder:   PLAN_ORDERS.indexOf(order) !== -1 ? order : PLAN_ORDER.NEWEST,
     autoSolve:   bool(S.AUTO_SOLVE, 'Yes'),
     importTried: bool(S.IMPORT_TRIED, 'No'),
     triedMin:    num(S.TRIED_MIN, 1400),
@@ -52,6 +54,22 @@ function getSettings() {
 }
 
 function clearSettingsCache_() { _settingsCache = null; }
+
+/** Writes one value by its label, adding the row first on an older Settings sheet. */
+function setSetting_(label, value) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(SHEETS.SET) || buildSettingsSheet_(ss);
+  if (!(label.toLowerCase() in readSettingValues_(sh))) sh = buildSettingsSheet_(ss);
+
+  const labels = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+  for (let i = 0; i < labels.length; i++) {
+    if (String(labels[i][0]).trim().toLowerCase() === label.toLowerCase()) {
+      sh.getRange(i + 2, 2).setValue(value);
+      break;
+    }
+  }
+  clearSettingsCache_();
+}
 
 function readSettingValues_(sheet) {
   const last = sheet.getLastRow();
@@ -69,6 +87,9 @@ function buildSettingsSheet_(ss) {
   const previous = readSettingValues_(sh);
 
   sh.clear();
+  // clear() leaves dropdowns behind. When a new setting moves the rows down, an
+  // old Yes/No rule would reject the value now sitting under it.
+  sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).clearDataValidations();
   sh.getRange(1, 1, 1, 3).setValues([['Setting', 'Value', 'What it does']])
     .setFontWeight('bold').setFontColor(UI.HEADER_FG).setBackground(UI.HEADER_BG);
 
@@ -94,6 +115,7 @@ function buildSettingsSheet_(ss) {
     sh.getRange(rowOf(k), 2).setDataValidation(dropdown(YES_NO));
   });
   sh.getRange(rowOf(S.PLAN_MODE), 2).setDataValidation(dropdown([PLAN.NEW_ONLY, PLAN.REPLAN]));
+  sh.getRange(rowOf(S.PLAN_ORDER), 2).setDataValidation(dropdown(PLAN_ORDERS));
   sh.getRange(rowOf(S.FROM), 2).setNumberFormat('yyyy-mm-dd');
 
   sh.setColumnWidth(1, 270);

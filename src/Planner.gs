@@ -14,6 +14,10 @@
  *                                   fill the gaps in the days ahead.
  *   "Replan everything pending"   - the whole backlog, lagging problems included,
  *                                   is re-dated from tomorrow.
+ *
+ * The order those days are handed out in is the "Plan order" setting: newest
+ * contest, hardest first, easiest first, or random. In Progress problems always
+ * go first.
  */
 
 /**
@@ -30,6 +34,8 @@ function planDeadlines_(sheet, cfg, replanAll) {
   const rows = sheet.getRange(2, 1, n, N_COLS).getValues();
   const perDay = Math.max(1, Math.round(cfg.goalDay));
   const today = startOfDay_(new Date());
+  const order = cfg.planOrder;
+  const seed = shuffleSeed_();
 
   const used = {};        // day offset from today -> problems already parked there
   const queue = [];
@@ -49,7 +55,8 @@ function planDeadlines_(sheet, cfg, replanAll) {
       row: i,
       doing: st === STATUS.DOING,
       contestMs: row[C.CDATE - 1] instanceof Date ? row[C.CDATE - 1].getTime() : 0,
-      rating: Number(row[C.RATING - 1]) || 0
+      rating: Number(row[C.RATING - 1]) || 0,
+      key: String(row[C.KEY - 1])
     });
   });
 
@@ -57,6 +64,11 @@ function planDeadlines_(sheet, cfg, replanAll) {
 
   queue.sort(function (a, b) {
     if (a.doing !== b.doing) return a.doing ? -1 : 1;   // finish what you started
+    if (order !== PLAN_ORDER.NEWEST) {
+      const diff = planRank_(order, seed, a.rating, a.key) -
+                   planRank_(order, seed, b.rating, b.key);
+      if (diff) return diff;
+    }
     if (b.contestMs !== a.contestMs) return b.contestMs - a.contestMs;  // newest contest first
     return a.rating - b.rating;                         // then gentlest first
   });
@@ -73,19 +85,70 @@ function planDeadlines_(sheet, cfg, replanAll) {
   return queue.length;
 }
 
-/** Menu action: re-date the entire backlog from tomorrow, whatever the setting says. */
-function replanAllDeadlines() {
-  clearSettingsCache_();
-  const cfg = getSettings();
+/**
+ * Where a problem falls in the plan order, as a number in [0, 1): lower goes first.
+ * The planner uses it to hand out days, and the table uses it to order problems
+ * sharing a day, so the list always reads in the order the dates were given out.
+ * Unrated problems have no difficulty to compare, so they go last.
+ */
+function planRank_(order, seed, rating, key) {
+  if (order === PLAN_ORDER.RANDOM) return shuffleValue_(seed + '|' + key);
+  if (order === PLAN_ORDER.HARD) return (9999 - rating) / 10000;
+  return (rating || 9999) / 10000;                      // easy first; also the tie-break
+}
+
+/** The random order is derived from this seed, so it only changes when you ask. */
+function shuffleSeed_() {
+  return PropertiesService.getDocumentProperties().getProperty(PROP.SHUFFLE) || '';
+}
+
+/**
+ * Same text, same number. A plain Math.random() would reshuffle the whole backlog
+ * on every sync in "Replan everything pending" mode.
+ */
+function shuffleValue_(text) {
+  let h = 0x811c9dc5;                                   // FNV-1a
+  for (let i = 0; i < text.length; i++) {
+    h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  }
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);            // spreads out keys that differ
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);            // only in the last character
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** Menu actions: pick an order, save it to Settings, re-date the whole backlog. */
+function planHardestFirst() { replanInOrder_(PLAN_ORDER.HARD); }
+function planEasiestFirst() { replanInOrder_(PLAN_ORDER.EASY); }
+function planNewestFirst()  { replanInOrder_(PLAN_ORDER.NEWEST); }
+function planRandom() {
+  PropertiesService.getDocumentProperties()
+    .setProperty(PROP.SHUFFLE, Utilities.getUuid());
+  replanInOrder_(PLAN_ORDER.RANDOM);
+}
+
+/** Menu action: re-date the entire backlog from tomorrow in the order on Settings. */
+function replanAllDeadlines() { replanInOrder_(null); }
+
+function replanInOrder_(order) {
   const sheet = dataSheet_();
   if (!sheet) { toast_('Run "Rebuild sheets" first.', 'No tracker sheet', 6); return; }
 
-  const count = planDeadlines_(sheet, cfg, true);
-  if (!count) { toast_('Nothing pending to schedule.', 'All clear', 5); return; }
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(1000)) { toast_('A sync is already running.', 'Busy', 5); return; }
+  try {
+    if (order) setSetting_(S.PLAN_ORDER, order);
+    clearSettingsCache_();
+    const cfg = getSettings();
 
-  sortByPriority();
-  refreshDashboard();
-  const days = Math.ceil(count / cfg.goalDay);
-  toast_(count + ' problems replanned over the next ' + days + ' days at ' +
-         cfg.goalDay + '/day.', 'Replanned', 8);
+    const count = planDeadlines_(sheet, cfg, true);
+    if (!count) { toast_('Nothing pending to schedule.', 'All clear', 5); return; }
+
+    sortByPriority();
+    refreshDashboard();
+    const perDay = Math.max(1, Math.round(cfg.goalDay));
+    toast_(count + ' problems replanned over the next ' + Math.ceil(count / perDay) +
+           ' days at ' + perDay + '/day. Order: ' + cfg.planOrder + '.', 'Replanned', 8);
+  } finally {
+    lock.releaseLock();
+  }
 }
