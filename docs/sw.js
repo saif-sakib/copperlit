@@ -1,5 +1,13 @@
-const CACHE_NAME = 'upsolve-pwa-v1';
-const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icon.png'];
+const CACHE_NAME = 'upsolve-pwa-v2';
+const APP_SHELL = [
+  './',
+  './index.html',
+  './app.css',
+  './sync.js',
+  './app.js',
+  './manifest.webmanifest',
+  './icon.png',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

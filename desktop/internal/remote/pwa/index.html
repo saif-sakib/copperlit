@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d1117" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <link rel="apple-touch-icon" href="./icon.png" />
+  <link rel="stylesheet" href="./app.css" />
+  <title>Upsolve Tracker</title>
+</head>
+<body>
+  <!-- SETUP / PAIRING SCREEN -->
+  <div id="setup-screen" class="app hidden" style="justify-content:center; padding:18px;">
+    <div class="card">
+      <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+        <img src="./icon.png" alt="icon" style="width:34px; height:34px; border-radius:8px;" onerror="this.style.display='none'" />
+        <div>
+          <h2 style="margin:0; font-size:18px;">Upsolve Tracker Mobile</h2>
+          <div style="font-size:12px; color:var(--muted);">Works 100% offline &amp; syncs across your devices</div>
+        </div>
+      </div>
+
+      <div class="seg" id="setup-mode-seg">
+        <button id="setup-tab-cloud" class="active" type="button">☁ Cloud Sync</button>
+        <button id="setup-tab-lan" type="button">📡 LAN PC</button>
+      </div>
+
+      <div id="setup-cloud-pane">
+        <p style="color:var(--muted); margin:0 0 10px; font-size:13px; line-height:1.45;">
+          Sync securely via your own <strong>Private GitHub Gist</strong> — works offline on mobile and merges with your PC whenever online. Or start immediately without an account.
+        </p>
+        <input id="setup-gh-token" class="input" type="password" style="font-family:var(--mono); margin-bottom:8px;" placeholder="GitHub PAT (gist scope, e.g. ghp_...)" />
+        <input id="setup-gh-gist" class="input" style="font-family:var(--mono); margin-bottom:10px;" placeholder="Gist ID (optional — auto-created/found)" />
+        <button id="setup-cloud-btn" class="btn primary" style="width:100%; margin-bottom:8px;">Connect Private Cloud Sync</button>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:12px;">
+          <a href="https://github.com/settings/tokens/new?scopes=gist&description=Upsolve+Tracker+Sync" target="_blank" rel="noopener" style="color:var(--accent); text-decoration:none; font-weight:600;">Create GitHub Token (gist) ↗</a>
+          <span style="color:var(--muted);">Or scan QR from PC</span>
+        </div>
+        <button id="setup-offline-btn" class="btn" style="width:100%;">Use Offline Only (No Account)</button>
+      </div>
+
+      <div id="setup-lan-pane" class="hidden">
+        <p style="color:var(--muted); margin:0 0 10px; font-size:13px; line-height:1.45;">
+          When opened from your PC over Wi-Fi / Tailscale, enter the 12-character pairing token from Phone Remote Control:
+        </p>
+        <input id="setup-lan-token" class="input" style="font-family:var(--mono); text-transform:uppercase; margin-bottom:10px;" placeholder="e.g. ABCD2345EFGH" />
+        <button id="setup-lan-btn" class="btn primary" style="width:100%;">Connect to PC</button>
+      </div>
+
+      <div id="setup-err" style="color:var(--red); font-size:12px; margin-top:8px;"></div>
+    </div>
+  </div>
+
+  <!-- MAIN APP -->
+  <div id="main-app" class="app hidden">
+    <header>
+      <div class="brand">
+        <img src="./icon.png" alt="icon" onerror="this.style.display='none'" />
+        <div style="min-width:0;">
+          <div class="brand-title">Upsolve Tracker</div>
+          <div id="hdr-sub" style="font-size:11px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Offline Ready</div>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <span id="conn-pill" class="conn-pill">● LOCAL</span>
+        <button id="hdr-sync-btn" class="btn sm" title="Sync Now">↻</button>
+      </div>
+    </header>
+
+    <main>
+      <div id="install-banner" class="banner hidden">
+        <span>Install for full offline Home Screen use</span>
+        <div style="display:flex; gap:6px;">
+          <button id="install-btn" class="btn primary xs">Install</button>
+          <button id="install-dismiss" class="btn xs">✕</button>
+        </div>
+      </div>
+
+      <!-- TAB 1: TIMER -->
+      <section id="tab-timer">
+        <div class="card">
+          <div class="target-pill">
+            <span id="t-dot" class="dot" style="background:var(--accent);"></span>
+            <span id="t-name" style="font-weight:700; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Select topic or problem</span>
+            <span id="t-cat" style="font-size:11px; color:var(--muted); font-family:var(--mono);"></span>
+          </div>
+
+          <div class="seg">
+            <button id="mode-up" class="active" type="button">Stopwatch</button>
+            <button id="mode-down" type="button">Countdown</button>
+          </div>
+
+          <div id="presets-row" class="hidden" style="display:flex; gap:6px; margin-bottom:8px;">
+            <button class="btn sm preset" style="flex:1;" data-min="20">20m</button>
+            <button class="btn sm preset" style="flex:1;" data-min="30">30m</button>
+            <button class="btn sm preset" style="flex:1;" data-min="45">45m</button>
+            <button class="btn sm preset" style="flex:1;" data-min="60">60m</button>
+          </div>
+
+          <div class="ring-box">
+            <svg viewBox="0 0 210 210">
+              <circle cx="105" cy="105" r="90" fill="none" stroke="var(--surface2)" stroke-width="9"></circle>
+              <circle id="ring-fg" cx="105" cy="105" r="90" fill="none" stroke="var(--accent)" stroke-width="9" stroke-linecap="round" stroke-dasharray="565.48" stroke-dashoffset="0"></circle>
+            </svg>
+            <div id="t-badge" class="badge">○ READY</div>
+            <div id="t-clock" class="clock">00:00</div>
+          </div>
+
+          <div style="display:flex; gap:8px; margin-bottom:8px;">
+            <button id="btn-toggle" class="btn primary" style="flex:2;">▶ Start</button>
+            <button id="btn-reset" class="btn" style="flex:1;">↺ Reset</button>
+          </div>
+          <div id="save-row" style="display:flex; gap:8px;">
+            <button id="btn-save" class="btn success" style="flex:1;">✓ Save Session</button>
+            <button id="btn-save-solved" class="btn success hidden" style="flex:1;">✓ Save &amp; Solved</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Study Topics</span>
+            <button id="btn-new-topic-toggle" class="btn sm">+ New Topic</button>
+          </div>
+          <div id="new-topic-box" class="hidden" style="margin-bottom:10px; padding:10px; background:var(--surface2); border-radius:10px;">
+            <input id="nt-name" class="input" style="margin-bottom:6px;" placeholder="Topic (e.g. Backend Study)" />
+            <input id="nt-cat" class="input" style="margin-bottom:8px;" placeholder="Category (e.g. Engineering)" value="Engineering" />
+            <div id="nt-colors" style="display:flex; gap:8px; margin-bottom:8px;"></div>
+            <button id="nt-submit" class="btn primary sm" style="width:100%;">Create &amp; Load</button>
+          </div>
+          <div id="topics-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: TODAY -->
+      <section id="tab-today" class="hidden">
+        <div class="kpi-2">
+          <div class="kpi">
+            <div class="kpi-lbl">Studied Today</div>
+            <div id="k-today" class="kpi-val" style="color:var(--accent);">0m</div>
+            <div class="bar"><div id="k-today-bar" style="width:0%; background:var(--accent);"></div></div>
+            <div id="k-today-foot" style="font-size:11px; color:var(--muted); margin-top:4px;">Goal 2h/d</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-lbl">Study Streak</div>
+            <div id="k-streak" class="kpi-val" style="color:var(--amber);">🔥 0d</div>
+            <div id="k-streak-foot" style="font-size:11px; color:var(--muted);">Week: 0m · CF: 0</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Today's Breakdown</span>
+            <button id="btn-quick-log-toggle" class="btn sm">+ Log Study</button>
+          </div>
+          <div id="quick-log-box" class="hidden" style="margin-bottom:10px; padding:10px; background:var(--surface2); border-radius:10px;">
+            <select id="ql-target" class="select" style="margin-bottom:6px;"></select>
+            <input id="ql-custom" class="input hidden" style="margin-bottom:6px;" placeholder="Custom subject name" />
+            <div style="display:flex; gap:6px; margin-bottom:6px; align-items:center;">
+              <input id="ql-date" class="input" type="date" style="flex:1;" />
+              <input id="ql-min" class="input" type="number" min="1" max="1440" value="30" style="width:84px; font-family:var(--mono);" />
+            </div>
+            <div style="display:flex; gap:6px; margin-bottom:6px;">
+              <button class="btn sm ql-chip" style="flex:1;" data-m="15">15m</button>
+              <button class="btn sm ql-chip" style="flex:1;" data-m="30">30m</button>
+              <button class="btn sm ql-chip" style="flex:1;" data-m="45">45m</button>
+              <button class="btn sm ql-chip" style="flex:1;" data-m="60">1h</button>
+            </div>
+            <input id="ql-notes" class="input" style="margin-bottom:6px;" placeholder="Notes (optional)" />
+            <button id="ql-submit" class="btn primary sm" style="width:100%;">Save Study Session</button>
+          </div>
+          <div id="breakdown-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Last 7 Days</span>
+            <span style="font-size:10.5px; text-transform:none; letter-spacing:0;">
+              <span style="color:var(--amber);">■</span> CF &nbsp;<span style="color:var(--accent);">■</span> Study
+            </span>
+          </div>
+          <div id="bars-7d" class="bars-7d"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Recent Sessions</span></div>
+          <div id="sessions-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: QUEUE -->
+      <section id="tab-queue" class="hidden">
+        <div class="card">
+          <div class="card-title">
+            <span>Codeforces Problems</span>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <select id="q-sort" class="select" style="width:auto; padding:4px 8px; font-size:11.5px; font-weight:700; text-transform:none; letter-spacing:0;">
+                <option value="priority">Sort: Priority (PC)</option>
+                <option value="deadline">Sort: Do By</option>
+                <option value="rating_desc">Sort: Hard → Easy</option>
+                <option value="rating_asc">Sort: Easy → Hard</option>
+                <option value="newest">Sort: Newest</option>
+              </select>
+              <span id="q-count" style="font-family:var(--mono);">0</span>
+            </div>
+          </div>
+          <input id="q-search" class="input" style="margin-bottom:8px;" placeholder="Search problem name or contest key…" />
+          <div class="seg three" style="margin-bottom:10px;">
+            <button class="q-filter active" data-f="active" type="button">Pending</button>
+            <button class="q-filter" data-f="all" type="button">All</button>
+            <button class="q-filter" data-f="solved" type="button">Solved</button>
+          </div>
+          <div id="queue-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SYNC -->
+      <section id="tab-sync" class="hidden">
+        <div class="card">
+          <div class="card-title">
+            <span>Sync Status</span>
+            <button id="btn-sync-now" class="btn primary sm">↻ Sync Now</button>
+          </div>
+          <div id="sync-status-text" style="font-size:13px; line-height:1.5; color:var(--ink);"></div>
+          <div id="sync-pending-info" style="font-size:12px; color:var(--amber); margin-top:6px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Private Cloud Sync (GitHub Gist)</span></div>
+          <div id="cloud-cfg-connected" class="hidden">
+            <div style="font-size:13px; margin-bottom:8px; color:var(--muted);">
+              Connected to Private Gist: <a id="cloud-gist-link" href="#" target="_blank" rel="noopener" style="color:var(--accent); font-family:var(--mono);"></a>
+            </div>
+            <button id="btn-cloud-disconnect" class="btn danger sm">Disconnect Cloud Sync</button>
+          </div>
+          <div id="cloud-cfg-form">
+            <div style="font-size:12px; color:var(--muted); margin-bottom:8px; line-height:1.4;">
+              Connect a GitHub PAT with <code style="color:var(--ink);">gist</code> scope so your phone and PC stay in sync even when your PC is off.
+            </div>
+            <input id="cfg-gh-token" class="input" type="password" style="font-family:var(--mono); margin-bottom:6px;" placeholder="GitHub PAT (ghp_...)" />
+            <input id="cfg-gh-gist" class="input" style="font-family:var(--mono); margin-bottom:8px;" placeholder="Gist ID (optional)" />
+            <div style="display:flex; gap:8px; align-items:center;">
+              <button id="btn-cloud-connect" class="btn primary sm" style="flex:1;">Connect &amp; Sync</button>
+              <a href="https://github.com/settings/tokens/new?scopes=gist&description=Upsolve+Tracker+Sync" target="_blank" rel="noopener" class="btn sm" style="text-decoration:none;">Get PAT ↗</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Study Preferences</span></div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <label style="font-size:13px; flex:1;">Daily Study Goal (min)</label>
+            <input id="cfg-goal-min" class="input" type="number" min="15" max="960" step="15" style="width:90px; font-family:var(--mono);" />
+            <button id="btn-save-goal" class="btn sm">Save</button>
+          </div>
+        </div>
+
+        <div class="card" id="lan-cfg-card">
+          <div class="card-title"><span>LAN Direct PC Remote</span></div>
+          <div style="font-size:12px; color:var(--muted); margin-bottom:8px;">
+            Only available when opened directly from your PC's Wi-Fi/Tailscale URL.
+          </div>
+          <div style="display:flex; gap:8px;">
+            <input id="cfg-lan-token" class="input" style="font-family:var(--mono); text-transform:uppercase; flex:1;" placeholder="LAN Token" />
+            <button id="btn-save-lan" class="btn sm">Apply</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Local Data Backup</span></div>
+          <div style="display:flex; gap:8px;">
+            <button id="btn-export-json" class="btn sm" style="flex:1;">💾 Export JSON</button>
+            <button id="btn-import-json" class="btn sm" style="flex:1;">📂 Import JSON</button>
+            <input id="import-file" type="file" accept="application/json,.json" class="hidden" />
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <nav>
+      <button class="nav-btn active" data-tab="timer"><span class="ico">⏱</span><span>Timer</span></button>
+      <button class="nav-btn" data-tab="today"><span class="ico">◔</span><span>Today</span></button>
+      <button class="nav-btn" data-tab="queue"><span class="ico">☰</span><span>Queue</span></button>
+      <button class="nav-btn" data-tab="sync"><span class="ico">☁</span><span>Sync</span></button>
+    </nav>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./sync.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-.PHONY: build build-windows test test-cross sync-pwa install uninstall clean
+.PHONY: build build-windows test test-cross sync-pwa check-pwa install uninstall clean
 
 BINARY := desktop/build/bin/upsolve-tracker
 WEBKIT_TAG := $(shell pkg-config --exists webkit2gtk-4.1 2>/dev/null && echo ",webkit2_41")
@@ -8,9 +8,13 @@ LDFLAGS := -s -w
 all: build
 
 sync-pwa:
+	mkdir -p desktop/internal/remote/pwa
 	cp desktop/build/appicon.png docs/icon.png
-	cp docs/index.html desktop/internal/remote/mobile.html
-	cp docs/sw.js desktop/internal/remote/sw.js
+	cp docs/index.html docs/app.css docs/sync.js docs/app.js docs/sw.js desktop/internal/remote/pwa/
+
+check-pwa:
+	cmp -s desktop/build/appicon.png docs/icon.png
+	for f in index.html app.css sync.js app.js sw.js; do diff -u "docs/$$f" "desktop/internal/remote/pwa/$$f"; done
 
 frontend: sync-pwa
 	cd desktop/frontend && ([ -d node_modules ] || npm install) && npx tsc --noEmit && npm run build
@@ -26,7 +30,7 @@ build-windows: frontend
 	cd desktop && CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o dist/upsolve-tracker-windows-arm64.exe .
 	rm -f desktop/rsrc_windows_*.syso
 
-test:
+test: check-pwa
 	cd desktop && go test -v ./internal/...
 	cd desktop/frontend && ([ -d node_modules ] || npm install) && npx tsc --noEmit
 

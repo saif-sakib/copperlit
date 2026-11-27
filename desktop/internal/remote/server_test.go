@@ -169,12 +169,14 @@ func TestRemoteServerAuthAndLifecycle(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	// Service worker script served without auth
-	resp, err = http.Get(localBase + "/sw.js")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /sw.js failed: err=%v code=%v", err, resp)
+	// PWA shell assets and service worker script served without auth
+	for _, path := range []string{"/", "/app.css", "/sync.js", "/app.js", "/sw.js"} {
+		resp, err = http.Get(localBase + path)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed: err=%v code=%v", path, err, resp)
+		}
+		_ = resp.Body.Close()
 	}
-	_ = resp.Body.Close()
 
 	srv.Stop()
 	if srv.Status().Running {

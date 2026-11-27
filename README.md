@@ -87,22 +87,9 @@ Download `upsolve-tracker-darwin-arm64.tar.gz` from **GitHub Releases**, extract
 
 ---
 
-## Google Sheets + Apps Script Edition
+## Google Sheets + Apps Script Edition (Legacy / Standalone)
 
-The original Google Sheets tracker lives in `src/` and works without installing anything locally.
-
-### Install (clasp)
-
-```bash
-npm install -g @google/clasp
-clasp login
-cp .clasp.json.example .clasp.json     # paste your Script ID into it
-clasp push
-```
-
-Get the Script ID from **Extensions → Apps Script → Project Settings**, or paste the `.gs` and `.html` files from `src/` manually in the Apps Script editor.
-
-Reload the spreadsheet and run **🚀 CF Tracker → 🛠 Rebuild sheets & formatting**, set your handle on **Settings**, and hit **🔄 Sync Now**.
+The original spreadsheet edition is archived in [legacy/google-sheets/](legacy/google-sheets/README.md) with its `clasp` setup instructions if you prefer a zero-install Google Sheets version.
 
 ---
 

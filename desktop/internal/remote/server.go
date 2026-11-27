@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	_ "embed"
+	"embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,11 +20,8 @@ import (
 	"github.com/skip2/go-qrcode"
 )
 
-//go:embed mobile.html
-var mobileHTML []byte
-
-//go:embed sw.js
-var swJS []byte
+//go:embed pwa/*
+var pwaFS embed.FS
 
 type OfflineProblemStatus struct {
 	Key       string `json:"key"`
@@ -296,9 +293,12 @@ func renderQRDataURL(content string) string {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", s.handleMobileHTML)
-	mux.HandleFunc("GET /index.html", s.handleMobileHTML)
-	mux.HandleFunc("GET /sw.js", s.handleSW)
+	mux.HandleFunc("GET /{$}", s.servePWAFile("pwa/index.html", "text/html; charset=utf-8"))
+	mux.HandleFunc("GET /index.html", s.servePWAFile("pwa/index.html", "text/html; charset=utf-8"))
+	mux.HandleFunc("GET /app.css", s.servePWAFile("pwa/app.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /sync.js", s.servePWAFile("pwa/sync.js", "application/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /app.js", s.servePWAFile("pwa/app.js", "application/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /sw.js", s.servePWAFile("pwa/sw.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
 	mux.HandleFunc("GET /icon.png", s.handleIcon)
 
@@ -339,16 +339,17 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) handleMobileHTML(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(mobileHTML)
-}
-
-func (s *Server) handleSW(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(swJS)
+func (s *Server) servePWAFile(file, contentType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		data, err := pwaFS.ReadFile(file)
+		if err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(data)
+	}
 }
 
 func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {

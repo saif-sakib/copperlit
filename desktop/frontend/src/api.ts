@@ -15,9 +15,7 @@ import type {
   SyncResult,
   TimerSaveResult,
   TimerSnapshot,
-  TimerState,
   VjudgeStatus,
-  WorkLists,
 } from './types';
 
 interface WailsApp {
@@ -44,11 +42,6 @@ interface WailsApp {
   TimerSetMode(mode: string): Promise<TimerSnapshot>;
   TimerSetLimit(limitMin: number): Promise<TimerSnapshot>;
   TimerSaveCurrent(markSolved: boolean): Promise<TimerSaveResult>;
-  TimerStart(key: string): Promise<Problem>;
-  TimerSave(key: string, addMinutes: number, markSolved: boolean): Promise<Problem>;
-  TimerSetState(state: TimerState): Promise<void>;
-  TimerClearState(): Promise<void>;
-  GetTimerWorkLists(): Promise<WorkLists>;
   ListStudyTopics(): Promise<StudyTopic[]>;
   CreateStudyTopic(name: string, category: string, color: string): Promise<StudyTopic>;
   UpdateStudyTopic(id: string, name: string, category: string, color: string): Promise<StudyTopic>;
@@ -134,12 +127,6 @@ export const api = {
   timerSetMode: (mode: 'up' | 'down') => backend().TimerSetMode(mode),
   timerSetLimit: (limitMin: number) => backend().TimerSetLimit(limitMin),
   timerSaveCurrent: (markSolved: boolean) => backend().TimerSaveCurrent(markSolved),
-  timerStart: (key: string) => backend().TimerStart(key),
-  timerSave: (key: string, addMinutes: number, markSolved: boolean) =>
-    backend().TimerSave(key, addMinutes, markSolved),
-  timerSetState: (state: TimerState) => backend().TimerSetState(state),
-  timerClearState: () => backend().TimerClearState(),
-  getTimerWorkLists: () => backend().GetTimerWorkLists(),
   listStudyTopics: () => backend().ListStudyTopics(),
   createStudyTopic: (name: string, category: string, color: string) =>
     backend().CreateStudyTopic(name, category, color),

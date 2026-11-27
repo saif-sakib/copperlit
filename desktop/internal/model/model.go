@@ -350,11 +350,6 @@ type DashboardStats struct {
 	Last84Days         []DaySolveStat     `json:"last84Days"`
 }
 
-type WorkLists struct {
-	Active   []Problem `json:"active"`
-	Upcoming []Problem `json:"upcoming"`
-}
-
 type VjudgeStatus struct {
 	Connected bool   `json:"connected"`
 	Username  string `json:"username"`
