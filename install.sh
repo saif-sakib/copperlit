@@ -162,6 +162,12 @@ echo "    Binary:  ${BIN_PATH}"
 echo "    Desktop: ${DESKTOP_PATH}"
 echo "    Verify:  upsolve-tracker --version"
 
+if command -v pgrep >/dev/null 2>&1 && pgrep -x upsolve-tracker >/dev/null 2>&1; then
+  echo ""
+  echo "Note: An existing upsolve-tracker instance is still running."
+  echo "      Quit it (tray menu -> Quit, or 'pkill -x upsolve-tracker') and relaunch to use the updated binary."
+fi
+
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *)

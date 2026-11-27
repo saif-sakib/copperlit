@@ -55,3 +55,31 @@ func TestSaveSettingsPreservesCloudAndRemoteConfig(t *testing.T) {
 		t.Fatalf("expected UIZoom=1.25 applied, got %v", saved.UIZoom)
 	}
 }
+
+func TestQuitAppMarksQuittingAndAllowsBeforeClose(t *testing.T) {
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	cfg, err := store.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings: %v", err)
+	}
+	cfg.MinimizeToTray = true
+	if _, err := store.SaveSettings(cfg); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	app := NewApp(store, nil)
+	app.QuitApp()
+	app.QuitApp()
+
+	if !app.isQuitting() {
+		t.Fatal("expected QuitApp to set quitting=true")
+	}
+	if app.beforeClose(nil) {
+		t.Fatal("expected beforeClose to return false once quitting=true even with MinimizeToTray=true")
+	}
+}

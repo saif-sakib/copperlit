@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/cloudsync"
@@ -45,6 +48,7 @@ type App struct {
 	showGraceUntil   time.Time
 	stopAuto         chan struct{}
 	stopOnce         sync.Once
+	quitOnce         sync.Once
 }
 
 func NewApp(store *db.Store, appIconPNG []byte) *App {
@@ -94,6 +98,16 @@ func (a *App) startup(ctx context.Context) {
 	go a.minimizeWatcher()
 	go a.cloudPollLoop()
 	go a.autoSyncLoop()
+	go func() {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sigCh)
+		select {
+		case <-sigCh:
+			a.QuitApp()
+		case <-a.stopAuto:
+		}
+	}()
 	go func() {
 		select {
 		case <-time.After(4 * time.Second):
@@ -224,21 +238,22 @@ func (a *App) ToggleFloatFromTray() {
 }
 
 func (a *App) QuitApp() {
-	a.flushPendingCloudSync()
+	a.quitOnce.Do(func() {
+		a.winMu.Lock()
+		a.quitting = true
+		a.winMu.Unlock()
 
-	a.winMu.Lock()
-	a.quitting = true
-	a.winMu.Unlock()
-
-	a.stopOnce.Do(func() { close(a.stopAuto) })
-	a.stopCloudDebounce()
-	if a.remoteSrv != nil {
-		a.remoteSrv.Stop()
-	}
-	a.trayCtrl.Stop()
-	if a.ctx != nil {
-		runtime.Quit(a.ctx)
-	}
+		a.flushPendingCloudSync()
+		a.stopOnce.Do(func() { close(a.stopAuto) })
+		a.stopCloudDebounce()
+		if a.remoteSrv != nil {
+			a.remoteSrv.Stop()
+		}
+		a.trayCtrl.Stop()
+		if a.ctx != nil {
+			runtime.Quit(a.ctx)
+		}
+	})
 }
 
 func (a *App) minimizeWatcher() {
