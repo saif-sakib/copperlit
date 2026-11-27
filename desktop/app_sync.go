@@ -13,32 +13,25 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-func (a *App) autoSyncLoop() {
-	cfg, err := a.store.GetSettings()
-	if err == nil && a.cloudSync != nil && cfg.CloudSyncEnabled {
-		go func() {
-			select {
-			case <-time.After(2 * time.Second):
-				a.runBackgroundCloudSync(false)
-			case <-a.stopAuto:
-			}
-		}()
+func (a *App) syncedNow() time.Time {
+	if a.cloudSync != nil {
+		return a.cloudSync.ServerNow()
 	}
+	return time.Now()
+}
 
-	if err == nil && cfg.AutoSyncOnLaunch && strings.TrimSpace(cfg.Handle) != "" {
+func (a *App) cloudPollLoop() {
+	if cfg, err := a.store.GetSettings(); err == nil && a.cloudSync != nil && cfg.CloudSyncEnabled {
 		select {
 		case <-time.After(1500 * time.Millisecond):
-			a.runBackgroundSync()
+			a.runBackgroundCloudSync(false)
 		case <-a.stopAuto:
 			return
 		}
 	}
 
-	cloudPollTicker := time.NewTicker(15 * time.Second)
+	cloudPollTicker := time.NewTicker(6 * time.Second)
 	defer cloudPollTicker.Stop()
-
-	ticker := time.NewTicker(1 * time.Minute)
-	defer ticker.Stop()
 
 	for {
 		select {
@@ -49,6 +42,28 @@ func (a *App) autoSyncLoop() {
 			if err == nil && a.cloudSync != nil && cfg.CloudSyncEnabled {
 				a.runBackgroundCloudSync(true)
 			}
+		}
+	}
+}
+
+func (a *App) autoSyncLoop() {
+	cfg, err := a.store.GetSettings()
+	if err == nil && cfg.AutoSyncOnLaunch && strings.TrimSpace(cfg.Handle) != "" {
+		select {
+		case <-time.After(1500 * time.Millisecond):
+			a.runBackgroundSync()
+		case <-a.stopAuto:
+			return
+		}
+	}
+
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-a.stopAuto:
+			return
 		case <-ticker.C:
 			cfg, err := a.store.GetSettings()
 			if err != nil {
@@ -71,27 +86,28 @@ func (a *App) autoSyncLoop() {
 }
 
 func (a *App) applySyncedTimerState() {
+	now := a.syncedNow()
 	st, _ := a.store.GetTimerState()
 	if st == nil || strings.TrimSpace(st.Key) == "" {
-		a.timerEngine.Restore(nil, "", "", "", 0, time.Now())
+		a.timerEngine.Restore(nil, "", "", "", 0, now)
 		a.ensureDefaultTimerSelection()
 		a.emitTimerSnapshot()
 		return
 	}
 	if st.Kind == model.TimerKindTopic {
 		if t, err := a.store.GetStudyTopic(st.Key); err == nil {
-			a.timerEngine.Restore(st, t.Name, t.Category, t.Color, 0, time.Now())
+			a.timerEngine.Restore(st, t.Name, t.Category, t.Color, 0, now)
 			a.emitTimerSnapshot()
 			return
 		}
 	} else {
 		if p, err := a.store.GetProblem(st.Key); err == nil {
-			a.timerEngine.Restore(st, p.Name, "Codeforces", "#f59e0b", p.Rating, time.Now())
+			a.timerEngine.Restore(st, p.Name, "Codeforces", "#f59e0b", p.Rating, now)
 			a.emitTimerSnapshot()
 			return
 		}
 	}
-	a.timerEngine.Restore(nil, "", "", "", 0, time.Now())
+	a.timerEngine.Restore(nil, "", "", "", 0, now)
 	a.ensureDefaultTimerSelection()
 	a.emitTimerSnapshot()
 }
@@ -101,7 +117,7 @@ func (a *App) touchAndSaveTimerState() {
 	if a.cloudSync != nil {
 		devID = a.cloudSync.EnsureDeviceID()
 	}
-	st := a.timerEngine.Touch(time.Now(), devID)
+	st := a.timerEngine.Touch(a.syncedNow(), devID)
 	if st.Key == "" {
 		_ = a.store.ClearTimerState()
 	} else {
@@ -153,7 +169,24 @@ func (a *App) scheduleCloudSync() {
 }
 
 func (a *App) scheduleCloudSyncFast() {
-	a.scheduleCloudSyncDelay(800 * time.Millisecond)
+	a.scheduleCloudSyncDelay(500 * time.Millisecond)
+}
+
+func (a *App) flushPendingCloudSync() {
+	a.cloudDebounceMu.Lock()
+	pending := a.cloudDebounceTmr != nil
+	if a.cloudDebounceTmr != nil {
+		a.cloudDebounceTmr.Stop()
+		a.cloudDebounceTmr = nil
+	}
+	a.cloudDebounceMu.Unlock()
+
+	if !pending || a.cloudSync == nil || !a.cloudSync.Status().Connected {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	_, _ = a.cloudSync.SyncNow(ctx)
 }
 
 func (a *App) scheduleCloudSyncDelay(delay time.Duration) {
@@ -262,7 +295,8 @@ func (a *App) RemoteState() (remote.StatePayload, error) {
 	}
 	seed, _ := a.store.GetMeta("shuffle_seed")
 	planner.SortProblems(problems, model.SortPriority, cfg.PlanOrder, seed)
-	st := stats.Compute(problems, sessions, topics, cfg, seed, time.Now())
+	now := a.syncedNow()
+	st := stats.Compute(problems, sessions, topics, cfg, seed, now)
 
 	activeProblems := make([]model.Problem, 0, 200)
 	for _, p := range problems {
@@ -276,8 +310,13 @@ func (a *App) RemoteState() (remote.StatePayload, error) {
 
 	lastAt, _ := a.store.GetMeta("last_sync_at")
 	lastSum, _ := a.store.GetMeta("last_sync_summary")
-	now := time.Now()
+	tState := a.timerEngine.State()
+	var tStatePtr *model.TimerState
+	if tState.Key != "" {
+		tStatePtr = &tState
+	}
 	return remote.StatePayload{
+		TimerState:      tStatePtr,
 		TimerSnapshot:   a.timerEngine.Snapshot(now),
 		Stats:           st,
 		StudyTopics:     topics,

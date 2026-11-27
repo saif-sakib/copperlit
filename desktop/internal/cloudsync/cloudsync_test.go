@@ -379,3 +379,222 @@ func TestMergeTimerStateConflictAndTombstone(t *testing.T) {
 		t.Fatalf("expected tombstoned topic to clear TimerState, got %+v", mergedDel.TimerState)
 	}
 }
+
+func TestClockSkewCalibrationAndPersistence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Simulate server UTC being 30s behind local wall clock
+		w.Header().Set("Date", time.Now().UTC().Add(-30*time.Second).Format(http.TimeFormat))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	client := NewGistClient()
+	client.BaseURL = srv.URL
+	tok := "ghp_clocktest"
+	svc := NewServiceForTest(store, dir, client, &tok)
+
+	if err := client.ValidateToken(context.Background(), tok); err != nil {
+		t.Fatalf("ValidateToken: %v", err)
+	}
+	skew := time.Since(svc.ServerNow())
+	if skew < 27*time.Second || skew > 33*time.Second {
+		t.Fatalf("expected ServerNow calibrated ~30s behind local clock, got skew=%v", skew)
+	}
+	persisted, _ := store.GetMeta("cloud_clock_offset_ms")
+	if persisted == "" || persisted == "0" {
+		t.Fatalf("expected persisted cloud_clock_offset_ms, got %q", persisted)
+	}
+
+	// Reloading service must restore persisted clock offset before any HTTP request
+	svc2 := NewServiceForTest(store, dir, NewGistClient(), &tok)
+	skew2 := time.Since(svc2.ServerNow())
+	if skew2 < 27*time.Second || skew2 > 33*time.Second {
+		t.Fatalf("expected reloaded Service to restore offset ~30s, got skew=%v", skew2)
+	}
+}
+
+func TestMergeTimerStateRevBeatsSkewedClock(t *testing.T) {
+	now := time.Date(2026, 11, 27, 19, 0, 0, 0, time.UTC)
+	startMs := now.Add(-1 * time.Minute).UnixMilli()
+
+	// Higher Rev wins even when lower-Rev timer carries a +5m future timestamp from a skewed clock
+	local := SyncSnapshot{
+		StudyTopics: []model.StudyTopic{{ID: "topic:backend", Name: "Backend", UpdatedAt: "2026-11-27T18:00:00Z"}},
+		TimerState: &model.TimerState{
+			Kind:      model.TimerKindTopic,
+			Key:       "topic:backend",
+			ElapsedMs: 12000,
+			Mode:      "up",
+			LimitMin:  30,
+			Rev:       2,
+			UpdatedAt: "2026-11-27T18:00:00Z",
+			UpdatedBy: "mobile-1",
+		},
+	}
+	remote := SyncSnapshot{
+		StudyTopics: []model.StudyTopic{{ID: "topic:backend", Name: "Backend", UpdatedAt: "2026-11-27T18:00:00Z"}},
+		TimerState: &model.TimerState{
+			Kind:      model.TimerKindTopic,
+			Key:       "topic:backend",
+			ElapsedMs: 5000,
+			StartedAt: &startMs,
+			Mode:      "up",
+			LimitMin:  30,
+			Rev:       1,
+			UpdatedAt: "2026-11-27T18:05:00Z",
+			UpdatedBy: "pc-1",
+		},
+	}
+	merged, stats := MergeSnapshots(local, remote, now)
+	if stats.AdoptedTimer || merged.TimerState == nil || merged.TimerState.Rev != 2 || merged.TimerState.ElapsedMs != 12000 {
+		t.Fatalf("expected Rev=2 to beat skewed future UpdatedAt with Rev=1, got %+v stats=%+v", merged.TimerState, stats)
+	}
+
+	// Legacy TimerState with empty UpdatedAt synthesizes timestamp from StartedAt
+	legacyLocal := SyncSnapshot{
+		StudyTopics: local.StudyTopics,
+		TimerState: &model.TimerState{
+			Kind:      model.TimerKindTopic,
+			Key:       "topic:backend",
+			ElapsedMs: 1000,
+			StartedAt: &startMs,
+			Mode:      "up",
+			LimitMin:  30,
+		},
+	}
+	olderIdleRemote := SyncSnapshot{
+		StudyTopics: local.StudyTopics,
+		TimerState: &model.TimerState{
+			Kind:      model.TimerKindTopic,
+			Key:       "topic:backend",
+			ElapsedMs: 0,
+			Mode:      "up",
+			LimitMin:  30,
+			UpdatedAt: now.Add(-10 * time.Minute).UTC().Format(time.RFC3339),
+		},
+	}
+	mergedLegacy, _ := MergeSnapshots(legacyLocal, olderIdleRemote, now)
+	if mergedLegacy.TimerState == nil || mergedLegacy.TimerState.StartedAt == nil || mergedLegacy.TimerState.ElapsedMs != 1000 {
+		t.Fatalf("expected legacy timer with StartedAt to synthesize UpdatedAt and win over older idle timer, got %+v", mergedLegacy.TimerState)
+	}
+}
+
+func TestSyncPollDoesNotClobberInFlightTimerMutation(t *testing.T) {
+	const testGistID = "gist_inflight_1"
+	const testToken = "ghp_inflight"
+
+	dir := t.TempDir()
+	store, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	_ = store.SaveTimerState(&model.TimerState{
+		Kind:      model.TimerKindTopic,
+		Key:       "topic:backend",
+		ElapsedMs: 5000,
+		Mode:      "up",
+		LimitMin:  30,
+		Rev:       1,
+		UpdatedAt: "2026-11-27T18:00:00Z",
+		UpdatedBy: "pc-1",
+	})
+	cfg, _ := store.GetSettings()
+	cfg.CloudSyncEnabled = true
+	cfg.CloudGistID = testGistID
+	_, _ = store.SaveSettings(cfg)
+
+	remoteSnap := SyncSnapshot{
+		SchemaVersion: SchemaVersion,
+		StudyTopics: []model.StudyTopic{
+			{ID: "topic:backend", Name: "Backend Study", Category: "Engineering", Color: "#38bdf8", UpdatedAt: "2026-11-27T18:00:00Z"},
+		},
+		TimerState: &model.TimerState{
+			Kind:      model.TimerKindTopic,
+			Key:       "topic:backend",
+			ElapsedMs: 10000,
+			Mode:      "up",
+			LimitMin:  30,
+			Rev:       1,
+			UpdatedAt: "2026-11-27T18:01:00Z",
+			UpdatedBy: "mobile-1",
+		},
+	}
+	remoteRaw, _ := json.Marshal(remoteSnap)
+
+	var patchedSnap SyncSnapshot
+	var patchCount int
+	var mu sync.Mutex
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/gists/"+testGistID:
+			// Simulate user clicking Pause on PC WHILE GET is in flight!
+			_ = store.SaveTimerState(&model.TimerState{
+				Kind:      model.TimerKindTopic,
+				Key:       "topic:backend",
+				ElapsedMs: 99000,
+				Mode:      "up",
+				LimitMin:  30,
+				Rev:       2,
+				UpdatedAt: "2026-11-27T18:02:00Z",
+				UpdatedBy: "pc-1",
+			})
+			w.Header().Set("ETag", `"etag-get-1"`)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(gistPayload{
+				ID: testGistID,
+				Files: map[string]gistFile{
+					SyncFilename: {Content: string(remoteRaw)},
+				},
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/gists/"+testGistID:
+			patchCount++
+			body, _ := io.ReadAll(r.Body)
+			var req struct {
+				Files map[string]struct {
+					Content string `json:"content"`
+				} `json:"files"`
+			}
+			_ = json.Unmarshal(body, &req)
+			_ = json.Unmarshal([]byte(req.Files[SyncFilename].Content), &patchedSnap)
+			w.Header().Set("ETag", `"etag-patch-2"`)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(gistPayload{ID: testGistID})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewGistClient()
+	client.BaseURL = srv.URL
+	tok := testToken
+	svc := NewServiceForTest(store, dir, client, &tok)
+
+	res, err := svc.SyncPoll(context.Background())
+	if err != nil {
+		t.Fatalf("SyncPoll: %v", err)
+	}
+	if res.TimerUpdated {
+		t.Fatalf("expected local Rev=2 click NOT to be clobbered by remote Rev=1, res=%+v", res)
+	}
+	got, err := store.GetTimerState()
+	if err != nil || got == nil || got.Rev != 2 || got.ElapsedMs != 99000 {
+		t.Fatalf("expected SQLite timer Rev=2 ElapsedMs=99000 preserved, got %+v err=%v", got, err)
+	}
+	if patchCount != 1 || patchedSnap.TimerState == nil || patchedSnap.TimerState.Rev != 2 || patchedSnap.TimerState.ElapsedMs != 99000 {
+		t.Fatalf("expected Rev=2 timer pushed to Gist, patchCount=%d patched=%+v", patchCount, patchedSnap.TimerState)
+	}
+}

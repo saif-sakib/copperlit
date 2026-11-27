@@ -3,6 +3,8 @@ package timer
 import (
 	"testing"
 	"time"
+
+	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 )
 
 func TestEngineCountdownOvertimeSingleFireAndSave(t *testing.T) {
@@ -118,5 +120,22 @@ func TestEngineTopicSelectionAndConsume(t *testing.T) {
 	restored := eng2.State()
 	if restored.UpdatedAt != touched.UpdatedAt || restored.UpdatedBy != "pc-test1" {
 		t.Fatalf("expected Restore to preserve UpdatedAt/UpdatedBy, got %+v", restored)
+	}
+}
+
+func TestEngineTouchMonotonicRevAcrossRestoreNil(t *testing.T) {
+	eng := NewEngine()
+	_ = eng.Select("2042#C", "Competitive Fishing", 1800)
+	base := time.Unix(1700000000, 0)
+	s1 := eng.Touch(base, "pc-a")
+	if s1.Rev != 1 {
+		t.Fatalf("expected Rev=1 on first touch, got %d", s1.Rev)
+	}
+	eng.Restore(&model.TimerState{Kind: model.TimerKindProblem, Key: "2042#C", Mode: "up", LimitMin: 30, Rev: 5}, "Competitive Fishing", "Codeforces", "#f59e0b", 1800, base)
+	eng.Restore(nil, "", "", "", 0, base)
+	_ = eng.SelectTarget(model.TimerKindTopic, "topic:backend", "Backend Study", "Engineering", "#38bdf8", 0)
+	s2 := eng.Touch(base.Add(time.Second), "pc-a")
+	if s2.Rev != 6 {
+		t.Fatalf("expected monotonic Rev=6 after Restore(5)+Restore(nil), got %d", s2.Rev)
 	}
 }

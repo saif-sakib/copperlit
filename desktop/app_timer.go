@@ -12,16 +12,17 @@ import (
 )
 
 func (a *App) restoreInitialTimer() {
+	now := a.syncedNow()
 	st, _ := a.store.GetTimerState()
 	if st != nil && st.Key != "" {
 		if st.Kind == model.TimerKindTopic {
 			if t, err := a.store.GetStudyTopic(st.Key); err == nil {
-				a.timerEngine.Restore(st, t.Name, t.Category, t.Color, 0, time.Now())
+				a.timerEngine.Restore(st, t.Name, t.Category, t.Color, 0, now)
 				return
 			}
 		} else {
 			if p, err := a.store.GetProblem(st.Key); err == nil {
-				a.timerEngine.Restore(st, p.Name, "Codeforces", "#f59e0b", p.Rating, time.Now())
+				a.timerEngine.Restore(st, p.Name, "Codeforces", "#f59e0b", p.Rating, now)
 				return
 			}
 		}
@@ -62,8 +63,8 @@ func (a *App) timerLoop() {
 		select {
 		case <-a.stopAuto:
 			return
-		case now := <-ticker.C:
-			justTriggered, snap := a.timerEngine.CheckOvertime(now)
+		case <-ticker.C:
+			justTriggered, snap := a.timerEngine.CheckOvertime(a.syncedNow())
 			if !snap.Running {
 				continue
 			}
@@ -91,12 +92,12 @@ func (a *App) timerLoop() {
 }
 
 func (a *App) GetTimerSnapshot() model.TimerSnapshot {
-	return a.timerEngine.Snapshot(time.Now())
+	return a.timerEngine.Snapshot(a.syncedNow())
 }
 
 func (a *App) TimerSelect(key string) (model.TimerSnapshot, error) {
 	if key == "" {
-		return a.timerEngine.Snapshot(time.Now()), nil
+		return a.timerEngine.Snapshot(a.syncedNow()), nil
 	}
 	p, err := a.store.GetProblem(key)
 	if err != nil {
@@ -111,7 +112,7 @@ func (a *App) TimerSelect(key string) (model.TimerSnapshot, error) {
 
 func (a *App) TimerSelectTopic(topicID string) (model.TimerSnapshot, error) {
 	if topicID == "" {
-		return a.timerEngine.Snapshot(time.Now()), nil
+		return a.timerEngine.Snapshot(a.syncedNow()), nil
 	}
 	t, err := a.store.GetStudyTopic(topicID)
 	if err != nil {
@@ -133,7 +134,7 @@ func (a *App) TimerToggle() (model.TimerSnapshot, error) {
 			return model.TimerSnapshot{}, fmt.Errorf("no study topic or problem selected")
 		}
 	}
-	running, key, nextState := a.timerEngine.Toggle(time.Now())
+	running, key, nextState := a.timerEngine.Toggle(a.syncedNow())
 	if running && key != "" && nextState.Kind != model.TimerKindTopic {
 		if p, err := a.store.GetProblem(key); err == nil && (p.Status == "" || p.Status == model.StatusTodo) {
 			_, _ = a.store.SetProblemStatus(key, model.StatusDoing)
@@ -151,25 +152,26 @@ func (a *App) TimerReset() model.TimerSnapshot {
 }
 
 func (a *App) TimerSetMode(mode string) model.TimerSnapshot {
-	_ = a.timerEngine.SetMode(mode, time.Now())
+	_ = a.timerEngine.SetMode(mode, a.syncedNow())
 	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot()
 }
 
 func (a *App) TimerSetLimit(limitMin int) model.TimerSnapshot {
-	_ = a.timerEngine.SetLimit(limitMin, time.Now())
+	_ = a.timerEngine.SetLimit(limitMin, a.syncedNow())
 	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot()
 }
 
 func (a *App) TimerSaveCurrent(markSolved bool) (model.TimerSaveResult, error) {
+	now := a.syncedNow()
 	cur := a.timerEngine.State()
 	allowZero := markSolved && cur.Kind != model.TimerKindTopic
-	kind, key, _, _, _, mins, err := a.timerEngine.ConsumeTargetForSave(time.Now(), allowZero)
+	kind, key, _, _, _, mins, err := a.timerEngine.ConsumeTargetForSave(now, allowZero)
 	if err != nil {
 		return model.TimerSaveResult{}, err
 	}
-	today := time.Now().In(time.Local).Format("2006-01-02")
+	today := now.In(time.Local).Format("2006-01-02")
 
 	if kind == model.TimerKindTopic {
 		t, err := a.store.AddStudyTopicTime(key, mins)

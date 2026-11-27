@@ -462,7 +462,7 @@ func MergeSnapshots(local, remote SyncSnapshot, now time.Time) (SyncSnapshot, Me
 	var mergedTimer *model.TimerState
 	switch {
 	case lt != nil && rt != nil:
-		if compareRFC3339(rt.UpdatedAt, lt.UpdatedAt) > 0 {
+		if timerIsNewer(rt, lt) {
 			mergedTimer = copyTimerPtr(rt)
 		} else {
 			mergedTimer = copyTimerPtr(lt)
@@ -549,7 +549,31 @@ func normalizeTimerPtr(ts *model.TimerState) *model.TimerState {
 	if cp.ElapsedMs < 0 {
 		cp.ElapsedMs = 0
 	}
+	if cp.Rev < 0 {
+		cp.Rev = 0
+	}
+	if strings.TrimSpace(cp.UpdatedAt) == "" && cp.StartedAt != nil && *cp.StartedAt > 0 {
+		cp.UpdatedAt = time.UnixMilli(*cp.StartedAt).UTC().Format(time.RFC3339Nano)
+	}
 	return cp
+}
+
+func timerIsNewer(candidate, baseline *model.TimerState) bool {
+	nc := normalizeTimerPtr(candidate)
+	nb := normalizeTimerPtr(baseline)
+	if nc == nil {
+		return false
+	}
+	if nb == nil {
+		return true
+	}
+	if nc.Rev != nb.Rev {
+		return nc.Rev > nb.Rev
+	}
+	if cmp := compareRFC3339(nc.UpdatedAt, nb.UpdatedAt); cmp != 0 {
+		return cmp > 0
+	}
+	return nc.UpdatedBy > nb.UpdatedBy
 }
 
 func copyTimerPtr(ts *model.TimerState) *model.TimerState {
@@ -578,6 +602,7 @@ func timersEqual(a, b *model.TimerState) bool {
 		sameStart &&
 		na.Mode == nb.Mode &&
 		na.LimitMin == nb.LimitMin &&
+		na.Rev == nb.Rev &&
 		na.UpdatedAt == nb.UpdatedAt &&
 		na.UpdatedBy == nb.UpdatedBy
 }

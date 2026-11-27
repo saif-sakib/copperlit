@@ -35,10 +35,11 @@ func (a *App) GetBootstrap() (model.Bootstrap, error) {
 	}
 	seed, _ := a.store.GetMeta("shuffle_seed")
 	planner.SortProblems(problems, model.SortPriority, cfg.PlanOrder, seed)
-	st := stats.Compute(problems, sessions, topics, cfg, seed, time.Now())
+	now := a.syncedNow()
+	st := stats.Compute(problems, sessions, topics, cfg, seed, now)
 
 	a.ensureDefaultTimerSelection()
-	snap := a.timerEngine.Snapshot(time.Now())
+	snap := a.timerEngine.Snapshot(now)
 	tState := a.timerEngine.State()
 	var tStatePtr *model.TimerState
 	if tState.Key != "" {
@@ -264,9 +265,15 @@ func (a *App) GetSettings() (model.Settings, error) {
 }
 
 func (a *App) SaveSettings(cfg model.Settings) (model.Settings, error) {
+	if prev, err := a.store.GetSettings(); err == nil {
+		cfg.CloudSyncEnabled = prev.CloudSyncEnabled
+		cfg.CloudGistID = prev.CloudGistID
+		cfg.CloudPWAURL = prev.CloudPWAURL
+		cfg.RemoteEnabled = prev.RemoteEnabled
+		cfg.RemotePort = prev.RemotePort
+	}
 	saved, err := a.store.SaveSettings(cfg)
 	if err == nil {
-		a.applyRemoteSettings(saved)
 		a.scheduleCloudSync()
 	}
 	return saved, err

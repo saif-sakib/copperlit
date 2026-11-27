@@ -150,6 +150,9 @@ export interface TimerState {
   startedAt: number | null;
   mode: 'up' | 'down';
   limitMin: number;
+  rev?: number;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface TimerSnapshot {

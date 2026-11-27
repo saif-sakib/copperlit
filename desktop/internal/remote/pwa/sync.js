@@ -100,16 +100,44 @@ function sessKey(s) {
 function normalizeTimerObj(ts) {
   if (!ts || !String(ts.key || '').trim()) return null;
   const limit = Number(ts.limitMin) || 30;
+  const startedAt = (typeof ts.startedAt === 'number' && !Number.isNaN(ts.startedAt)) ? ts.startedAt : null;
+  let updatedAt = String(ts.updatedAt || '');
+  if (!updatedAt.trim() && startedAt && startedAt > 0) {
+    updatedAt = new Date(startedAt).toISOString();
+  }
   return {
     kind: ts.kind === 'topic' ? 'topic' : 'problem',
     key: String(ts.key).trim(),
     elapsedMs: Math.max(0, Number(ts.elapsedMs) || 0),
-    startedAt: (typeof ts.startedAt === 'number' && !Number.isNaN(ts.startedAt)) ? ts.startedAt : null,
+    startedAt,
     mode: ts.mode === 'down' ? 'down' : 'up',
     limitMin: (limit >= 1 && limit <= 300) ? limit : 30,
-    updatedAt: String(ts.updatedAt || ''),
+    rev: Math.max(0, Math.floor(Number(ts.rev) || 0)),
+    updatedAt,
     updatedBy: String(ts.updatedBy || ''),
   };
+}
+
+function isTouchedTimer(ts) {
+  return Boolean(
+    ts &&
+    String(ts.key || '').trim() &&
+    ((Number(ts.rev) || 0) > 0 ||
+      String(ts.updatedAt || '').trim() !== '' ||
+      (typeof ts.startedAt === 'number' && !Number.isNaN(ts.startedAt)) ||
+      (Number(ts.elapsedMs) || 0) > 0)
+  );
+}
+
+function timerIsNewer(candidate, baseline) {
+  const nc = normalizeTimerObj(candidate);
+  const nb = normalizeTimerObj(baseline);
+  if (!nc) return false;
+  if (!nb) return true;
+  if (nc.rev !== nb.rev) return nc.rev > nb.rev;
+  const tC = tsMs(nc.updatedAt), tB = tsMs(nb.updatedAt);
+  if (tC !== tB) return tC > tB;
+  return nc.updatedBy > nb.updatedBy;
 }
 
 function timersEqual(a, b) {
@@ -121,6 +149,7 @@ function timersEqual(a, b) {
     na.startedAt === nb.startedAt &&
     na.mode === nb.mode &&
     na.limitMin === nb.limitMin &&
+    na.rev === nb.rev &&
     na.updatedAt === nb.updatedAt &&
     na.updatedBy === nb.updatedBy;
 }
@@ -300,7 +329,7 @@ function mergeSnapshots(localSnap, remoteSnap, deviceId) {
   const rtTS = normalizeTimerObj(remoteSnap.timerState);
   let mergedTimer = null;
   if (ltTS && rtTS) {
-    mergedTimer = tsMs(rtTS.updatedAt) > tsMs(ltTS.updatedAt) ? { ...rtTS } : { ...ltTS };
+    mergedTimer = timerIsNewer(rtTS, ltTS) ? { ...rtTS } : { ...ltTS };
   } else if (rtTS) {
     mergedTimer = { ...rtTS };
   } else if (ltTS) {
@@ -338,6 +367,8 @@ if (typeof module !== 'undefined' && module.exports) {
     tsMs,
     sessKey,
     normalizeTimerObj,
+    isTouchedTimer,
+    timerIsNewer,
     timersEqual,
     normalizeSnapshot,
     snapshotBodySig,

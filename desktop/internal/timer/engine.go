@@ -18,6 +18,7 @@ type Engine struct {
 	color         string
 	problemRating int
 	overtimeFired bool
+	maxRev        int64
 }
 
 func NewEngine() *Engine {
@@ -71,8 +72,12 @@ func (e *Engine) Restore(st *model.TimerState, name, category, color string, rat
 		StartedAt: copyPtr(st.StartedAt),
 		Mode:      mode,
 		LimitMin:  limit,
+		Rev:       maxInt64(0, st.Rev),
 		UpdatedAt: st.UpdatedAt,
 		UpdatedBy: st.UpdatedBy,
+	}
+	if st.Rev > e.maxRev {
+		e.maxRev = st.Rev
 	}
 	e.problemName = name
 	e.category = category
@@ -222,10 +227,13 @@ func (e *Engine) State() model.TimerState {
 	return e.stateCopyLocked()
 }
 
-// Touch updates timer sync timestamps on explicit user timer mutations.
+// Touch updates timer sync revisions and timestamps on explicit user timer mutations.
 func (e *Engine) Touch(now time.Time, deviceID string) model.TimerState {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	nextRev := maxInt64(e.state.Rev, e.maxRev) + 1
+	e.state.Rev = nextRev
+	e.maxRev = nextRev
 	e.state.UpdatedAt = now.UTC().Format(time.RFC3339Nano)
 	e.state.UpdatedBy = deviceID
 	return e.stateCopyLocked()
@@ -296,6 +304,7 @@ func (e *Engine) stateCopyLocked() model.TimerState {
 		StartedAt: copyPtr(e.state.StartedAt),
 		Mode:      e.state.Mode,
 		LimitMin:  e.state.LimitMin,
+		Rev:       e.state.Rev,
 		UpdatedAt: e.state.UpdatedAt,
 		UpdatedBy: e.state.UpdatedBy,
 	}

@@ -92,6 +92,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	go a.timerLoop()
 	go a.minimizeWatcher()
+	go a.cloudPollLoop()
 	go a.autoSyncLoop()
 	go func() {
 		select {
@@ -130,6 +131,7 @@ func (a *App) stopCloudDebounce() {
 
 func (a *App) shutdown(ctx context.Context) {
 	a.stopOnce.Do(func() { close(a.stopAuto) })
+	a.flushPendingCloudSync()
 	a.stopCloudDebounce()
 	if a.remoteSrv != nil {
 		a.remoteSrv.Stop()
@@ -222,6 +224,8 @@ func (a *App) ToggleFloatFromTray() {
 }
 
 func (a *App) QuitApp() {
+	a.flushPendingCloudSync()
+
 	a.winMu.Lock()
 	a.quitting = true
 	a.winMu.Unlock()
@@ -273,12 +277,12 @@ func (a *App) minimizeWatcher() {
 }
 
 func (a *App) refreshTray(pulse bool) {
-	snap := a.timerEngine.Snapshot(time.Now())
+	snap := a.timerEngine.Snapshot(a.syncedNow())
 	a.trayCtrl.Update(snap, !a.isWindowHidden(), pulse)
 }
 
 func (a *App) emitTimerSnapshot() model.TimerSnapshot {
-	snap := a.timerEngine.Snapshot(time.Now())
+	snap := a.timerEngine.Snapshot(a.syncedNow())
 	a.trayCtrl.Update(snap, !a.isWindowHidden(), false)
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "timer:state", snap)

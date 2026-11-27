@@ -94,6 +94,7 @@ export function App() {
 
   // Authoritative backend-synchronized timer snapshot + smooth 250ms display tick
   const [timerSnap, setTimerSnap] = useState<TimerSnapshot>(EMPTY_TIMER);
+  const [snapReceivedAt, setSnapReceivedAt] = useState(Date.now());
   const [nowTick, setNowTick] = useState(Date.now());
   const [miniMode, setMiniMode] = useState(false);
   const [zoom, setZoomState] = useState(1.0);
@@ -101,6 +102,13 @@ export function App() {
   const settingsRef = useRef<Settings | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastIdRef = useRef(1);
+
+  const updateTimerSnap = useCallback((snap: TimerSnapshot) => {
+    setTimerSnap(snap);
+    const now = Date.now();
+    setSnapReceivedAt(now);
+    setNowTick(now);
+  }, []);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -112,6 +120,36 @@ export function App() {
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4800);
+  }, []);
+
+  const handleRemoteStatusChange = useCallback((next: RemoteStatus) => {
+    setRemoteStatus(next);
+    setSettings((prev) => {
+      if (!prev || (prev.remoteEnabled === next.running && prev.remotePort === next.port)) {
+        return prev;
+      }
+      return { ...prev, remoteEnabled: next.running, remotePort: next.port };
+    });
+  }, []);
+
+  const handleCloudStatusChange = useCallback((next: CloudSyncStatus) => {
+    setCloudStatus(next);
+    setSettings((prev) => {
+      if (
+        !prev ||
+        (prev.cloudSyncEnabled === next.enabled &&
+          prev.cloudGistId === next.gistId &&
+          prev.cloudPwaUrl === next.pwaUrl)
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        cloudSyncEnabled: next.enabled,
+        cloudGistId: next.gistId,
+        cloudPwaUrl: next.pwaUrl,
+      };
+    });
   }, []);
 
   const applyZoom = useCallback((nextRaw: number) => {
@@ -155,20 +193,19 @@ export function App() {
         setCloudStatus(boot.cloudSync || null);
         setLastSyncAt(boot.lastSyncAt);
         setLastSyncSummary(boot.lastSyncSummary);
-        setTimerSnap(boot.timerSnapshot || EMPTY_TIMER);
-        setNowTick(Date.now());
+        updateTimerSnap(boot.timerSnapshot || EMPTY_TIMER);
         const initialZoom = clampZoom(boot.settings.uiZoom || 1.0);
         setZoomState(initialZoom);
         applyRootZoom(initialZoom);
         document.documentElement.setAttribute('data-theme', boot.settings.theme || 'dark');
-        void api.getRemoteStatus().then(setRemoteStatus).catch(() => {});
+        void api.getRemoteStatus().then(handleRemoteStatusChange).catch(() => {});
       } catch (err: any) {
         notifyToast(err?.message || String(err), 'err', 'Startup Error');
       } finally {
         setLoading(false);
       }
     })();
-  }, [notifyToast]);
+  }, [handleRemoteStatusChange, notifyToast, updateTimerSnap]);
 
   // Listen to backend Wails events (sync, authoritative timer, tray mutations, mini mode)
   useEffect(() => {
@@ -190,12 +227,10 @@ export function App() {
       notifyToast(msg, 'err', 'Sync Failed');
     });
     const offTimer = onEvent<TimerSnapshot>('timer:state', (snap) => {
-      setTimerSnap(snap);
-      setNowTick(Date.now());
+      updateTimerSnap(snap);
     });
     const offOvertime = onEvent<TimerSnapshot>('timer:overtime', (snap) => {
-      setTimerSnap(snap);
-      setNowTick(Date.now());
+      updateTimerSnap(snap);
       playChime(settingsRef.current?.soundEnabled ?? true);
       notifyToast(
         snap.problemName ? `${snap.problemName} — now counting overtime.` : 'Countdown finished — now counting overtime.',
@@ -217,7 +252,8 @@ export function App() {
       );
     });
     const offCloudSynced = onEvent<CloudSyncStatus>('cloud:synced', (st) => {
-      setCloudStatus(st);
+      handleCloudStatusChange(st);
+      void api.getTimerSnapshot().then(updateTimerSnap).catch(() => {});
       void refreshData();
     });
     return () => {
@@ -231,15 +267,12 @@ export function App() {
       offTrayUnavail();
       offCloudSynced();
     };
-  }, [notifyToast, refreshData]);
+  }, [handleCloudStatusChange, notifyToast, refreshData, updateTimerSnap]);
 
   // Resync timer snapshot when window wakes from tray or regains focus
   useEffect(() => {
     const resync = () => {
-      void api.getTimerSnapshot().then((snap) => {
-        setTimerSnap(snap);
-        setNowTick(Date.now());
-      }).catch(() => {});
+      void api.getTimerSnapshot().then(updateTimerSnap).catch(() => {});
     };
     const onVis = () => {
       if (!document.hidden) resync();
@@ -250,15 +283,15 @@ export function App() {
       window.removeEventListener('focus', resync);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, []);
+  }, [updateTimerSnap]);
 
   useEffect(() => {
-    if (!timerSnap.startedAt) return;
+    if (!timerSnap.running) return;
     const id = setInterval(() => setNowTick(Date.now()), 250);
     return () => clearInterval(id);
-  }, [timerSnap.startedAt]);
+  }, [timerSnap.running]);
 
-  const totalTimerMs = timerSnap.elapsedMs + (timerSnap.startedAt ? Math.max(0, nowTick - timerSnap.startedAt) : 0);
+  const totalTimerMs = timerSnap.totalMs + (timerSnap.running ? Math.max(0, nowTick - snapReceivedAt) : 0);
   const timerOvertime = timerSnap.mode === 'down' && totalTimerMs > timerSnap.limitMin * 60000;
   const timerDisplayMs = timerSnap.mode === 'up'
     ? totalTimerMs
@@ -326,30 +359,28 @@ export function App() {
     async (key: string) => {
       try {
         const snap = await api.timerSelect(key);
-        setTimerSnap(snap);
-        setNowTick(Date.now());
+        updateTimerSnap(snap);
         setTab('timer');
       } catch (err: any) {
         notifyToast(err?.message || String(err), 'err', 'Timer Running');
         setTab('timer');
       }
     },
-    [notifyToast],
+    [notifyToast, updateTimerSnap],
   );
 
   const handleSelectTopic = useCallback(
     async (topicId: string) => {
       try {
         const snap = await api.timerSelectTopic(topicId);
-        setTimerSnap(snap);
-        setNowTick(Date.now());
+        updateTimerSnap(snap);
         setTab('timer');
       } catch (err: any) {
         notifyToast(err?.message || String(err), 'err', 'Timer Running');
         setTab('timer');
       }
     },
-    [notifyToast],
+    [notifyToast, updateTimerSnap],
   );
 
   const handleCreateTopic = useCallback(
@@ -358,14 +389,13 @@ export function App() {
         const created = await api.createStudyTopic(name, category, color);
         await refreshData();
         const snap = await api.timerSelectTopic(created.id);
-        setTimerSnap(snap);
-        setNowTick(Date.now());
+        updateTimerSnap(snap);
         notifyToast(`Created "${created.name}" (${created.category})`, 'ok', 'Study Topic Added');
       } catch (err: any) {
         notifyToast(err?.message || String(err), 'err', 'Topic Error');
       }
     },
-    [notifyToast, refreshData],
+    [notifyToast, refreshData, updateTimerSnap],
   );
 
   const handleDeleteTopic = useCallback(
@@ -373,14 +403,14 @@ export function App() {
       try {
         await api.deleteStudyTopic(topicId);
         const snap = await api.getTimerSnapshot();
-        setTimerSnap(snap);
+        updateTimerSnap(snap);
         await refreshData();
         notifyToast('Topic removed (past sessions kept in Dashboard).', 'info');
       } catch (err: any) {
         notifyToast(err?.message || String(err), 'err');
       }
     },
-    [notifyToast, refreshData],
+    [notifyToast, refreshData, updateTimerSnap],
   );
 
   const handleLogManualSession = useCallback(
@@ -434,18 +464,16 @@ export function App() {
     }
     try {
       const snap = await api.timerToggle();
-      setTimerSnap(snap);
-      setNowTick(Date.now());
+      updateTimerSnap(snap);
     } catch (err: any) {
       notifyToast(err?.message || String(err), 'err');
     }
-  }, [notifyToast, timerProblem, timerTopic, timerSnap.key, timerSnap.running]);
+  }, [notifyToast, timerProblem, timerTopic, timerSnap.key, timerSnap.running, updateTimerSnap]);
 
   const handleResetTimer = useCallback(async () => {
     const snap = await api.timerReset();
-    setTimerSnap(snap);
-    setNowTick(Date.now());
-  }, []);
+    updateTimerSnap(snap);
+  }, [updateTimerSnap]);
 
   const handleSaveTimer = useCallback(
     async (markSolved: boolean) => {
@@ -453,8 +481,7 @@ export function App() {
       try {
         const res = await api.timerSaveCurrent(markSolved);
         const snap = await api.getTimerSnapshot();
-        setTimerSnap(snap);
-        setNowTick(Date.now());
+        updateTimerSnap(snap);
         await refreshData();
         notifyToast(
           res.markedSolved
@@ -467,8 +494,14 @@ export function App() {
         notifyToast(err?.message || String(err), 'err', 'Save Time');
       }
     },
-    [notifyToast, refreshData, timerSnap.key],
+    [notifyToast, refreshData, timerSnap.key, updateTimerSnap],
   );
+
+  const handleModalCloudSynced = useCallback(async () => {
+    await refreshData();
+    const snap = await api.getTimerSnapshot();
+    updateTimerSnap(snap);
+  }, [refreshData, updateTimerSnap]);
 
   const handleToggleTheme = useCallback(async () => {
     if (!settings) return;
@@ -843,8 +876,7 @@ export function App() {
             onSelectKey={async (k) => {
               try {
                 const snap = await api.timerSelect(k);
-                setTimerSnap(snap);
-                setNowTick(Date.now());
+                updateTimerSnap(snap);
               } catch (err: any) {
                 notifyToast(err?.message || String(err), 'err');
               }
@@ -855,13 +887,11 @@ export function App() {
             onRefreshList={() => refreshData()}
             onSetMode={async (m) => {
               const snap = await api.timerSetMode(m);
-              setTimerSnap(snap);
-              setNowTick(Date.now());
+              updateTimerSnap(snap);
             }}
             onSetLimit={async (min) => {
               const snap = await api.timerSetLimit(min);
-              setTimerSnap(snap);
-              setNowTick(Date.now());
+              updateTimerSnap(snap);
             }}
             onToggleRun={handleToggleTimerRun}
             onReset={handleResetTimer}
@@ -950,9 +980,9 @@ export function App() {
         open={remoteOpen}
         status={remoteStatus}
         cloudStatus={cloudStatus}
-        onStatusChange={setRemoteStatus}
-        onCloudStatusChange={setCloudStatus}
-        onCloudSynced={refreshData}
+        onStatusChange={handleRemoteStatusChange}
+        onCloudStatusChange={handleCloudStatusChange}
+        onCloudSynced={handleModalCloudSynced}
         onClose={() => setRemoteOpen(false)}
         notifyToast={notifyToast}
       />

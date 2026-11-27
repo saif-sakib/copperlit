@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/db"
@@ -27,6 +29,8 @@ type Service struct {
 	loadToken   func(dataDir string) (string, error)
 	deleteToken func(dataDir string)
 
+	clockOffsetMs atomic.Int64
+
 	syncMu             sync.Mutex
 	lastETag           string
 	lastSyncedLocalSig string
@@ -38,7 +42,7 @@ type Service struct {
 }
 
 func NewService(store *db.Store, dataDir string) *Service {
-	return &Service{
+	s := &Service{
 		store:       store,
 		dataDir:     dataDir,
 		client:      NewGistClient(),
@@ -46,6 +50,9 @@ func NewService(store *db.Store, dataDir string) *Service {
 		loadToken:   secrets.LoadGitHubToken,
 		deleteToken: secrets.DeleteGitHubToken,
 	}
+	s.client.OnServerTime = s.observeServerTime
+	s.loadClockOffset()
+	return s
 }
 
 // NewServiceForTest constructs an isolated Service for tests (never touching the OS keyring).
@@ -53,7 +60,7 @@ func NewServiceForTest(store *db.Store, dataDir string, client *GistClient, toke
 	if client == nil {
 		client = NewGistClient()
 	}
-	return &Service{
+	s := &Service{
 		store:   store,
 		dataDir: dataDir,
 		client:  client,
@@ -71,6 +78,9 @@ func NewServiceForTest(store *db.Store, dataDir string, client *GistClient, toke
 			*tokenPtr = ""
 		},
 	}
+	s.client.OnServerTime = s.observeServerTime
+	s.loadClockOffset()
+	return s
 }
 
 type pairPayload struct {
@@ -123,6 +133,55 @@ func (s *Service) EnsureDeviceID() string {
 	id := fmt.Sprintf("pc-%x", time.Now().UnixNano())
 	_ = s.store.SetMeta("device_id", id)
 	return id
+}
+
+func (s *Service) loadClockOffset() {
+	if s.store == nil {
+		return
+	}
+	if raw, err := s.store.GetMeta("cloud_clock_offset_ms"); err == nil && strings.TrimSpace(raw) != "" {
+		if v, pErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); pErr == nil {
+			s.clockOffsetMs.Store(v)
+		}
+	}
+}
+
+func abs64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func (s *Service) observeServerTime(serverTime time.Time, reqStart, reqEnd time.Time) {
+	rtt := reqEnd.Sub(reqStart)
+	cur := s.clockOffsetMs.Load()
+	if rtt < 0 || (rtt > 5*time.Second && cur != 0) {
+		return
+	}
+	mid := reqStart.Add(rtt / 2)
+	serverCenter := serverTime.Add(500 * time.Millisecond)
+	rawMs := serverCenter.Sub(mid).Milliseconds()
+	if abs64(rawMs) < 1500 {
+		if cur != 0 {
+			s.clockOffsetMs.Store(0)
+			if s.store != nil {
+				_ = s.store.SetMeta("cloud_clock_offset_ms", "0")
+			}
+		}
+		return
+	}
+	if cur == 0 || abs64(rawMs-cur) >= 2000 {
+		s.clockOffsetMs.Store(rawMs)
+		if s.store != nil {
+			_ = s.store.SetMeta("cloud_clock_offset_ms", strconv.FormatInt(rawMs, 10))
+		}
+	}
+}
+
+// ServerNow returns local wall time adjusted by the observed GitHub server Date offset.
+func (s *Service) ServerNow() time.Time {
+	return time.Now().Add(time.Duration(s.clockOffsetMs.Load()) * time.Millisecond)
 }
 
 func (s *Service) setLastError(msg string) {
@@ -225,7 +284,7 @@ func (s *Service) Connect(ctx context.Context, token, gistID, pwaURL string) (mo
 	}
 
 	if gistID == "" {
-		snap, _, err := s.buildLocalSnapshot(time.Now())
+		snap, _, err := s.buildLocalSnapshot(s.ServerNow())
 		if err != nil {
 			s.setLastError(err.Error())
 			return s.Status(), err
@@ -361,8 +420,8 @@ func (s *Service) syncInternal(ctx context.Context, pollOnly bool) (model.CloudS
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	now := time.Now()
-	localSnap, localCfg, err := s.buildLocalSnapshot(now)
+	preNow := s.ServerNow()
+	preSnap, localCfg, err := s.buildLocalSnapshot(preNow)
 	if err != nil {
 		s.setLastError(err.Error())
 		return model.CloudSyncResult{}, err
@@ -377,7 +436,7 @@ func (s *Service) syncInternal(ctx context.Context, pollOnly bool) (model.CloudS
 		return model.CloudSyncResult{}, errors.New(errMsg)
 	}
 
-	localSig := snapshotSignature(localSnap)
+	localSig := snapshotSignature(preSnap)
 	condETag := ""
 	if pollOnly && s.lastETag != "" && localSig == s.lastSyncedLocalSig {
 		condETag = s.lastETag
@@ -393,7 +452,7 @@ func (s *Service) syncInternal(ctx context.Context, pollOnly bool) (model.CloudS
 		return model.CloudSyncResult{
 			NotModified: true,
 			Summary:     "Up to date",
-			LastSyncAt:  now.UTC().Format(time.RFC3339),
+			LastSyncAt:  s.ServerNow().UTC().Format(time.RFC3339),
 		}, nil
 	}
 
@@ -406,6 +465,13 @@ func (s *Service) syncInternal(ctx context.Context, pollOnly bool) (model.CloudS
 			return model.CloudSyncResult{}, errors.New(errMsg)
 		}
 		normalizeSnapshot(&remoteSnap)
+	}
+
+	now := s.ServerNow()
+	localSnap, localCfg, err := s.buildLocalSnapshot(now)
+	if err != nil {
+		s.setLastError(err.Error())
+		return model.CloudSyncResult{}, err
 	}
 
 	merged, mStats := MergeSnapshots(localSnap, remoteSnap, now)
@@ -432,7 +498,11 @@ func (s *Service) syncInternal(ctx context.Context, pollOnly bool) (model.CloudS
 			_ = s.store.SetMeta("shuffle_seed", merged.Settings.ShuffleSeed)
 		}
 		if mStats.AdoptedTimer {
-			if merged.TimerState == nil {
+			if latestTimer, lErr := s.store.GetTimerState(); lErr == nil && !timersEqual(latestTimer, localSnap.TimerState) &&
+				latestTimer != nil && timerIsNewer(latestTimer, merged.TimerState) {
+				merged.TimerState = normalizeTimerPtr(latestTimer)
+				mStats.AdoptedTimer = false
+			} else if merged.TimerState == nil {
 				if err := s.store.ClearTimerState(); err != nil {
 					s.setLastError(err.Error())
 					return model.CloudSyncResult{}, err
@@ -457,9 +527,7 @@ func (s *Service) syncInternal(ctx context.Context, pollOnly bool) (model.CloudS
 			s.setLastError(err.Error())
 			return model.CloudSyncResult{}, err
 		}
-		if newETag != "" {
-			finalETag = newETag
-		}
+		finalETag = newETag
 		pushed = true
 	}
 

@@ -15,8 +15,9 @@ import (
 const defaultGitHubAPIBase = "https://api.github.com"
 
 type GistClient struct {
-	BaseURL    string
-	HTTPClient *http.Client
+	BaseURL      string
+	HTTPClient   *http.Client
+	OnServerTime func(serverTime time.Time, reqStart, reqEnd time.Time)
 }
 
 func NewGistClient() *GistClient {
@@ -98,11 +99,21 @@ func (c *GistClient) doReqWithHeaders(
 		}
 	}
 
+	reqStart := time.Now()
 	resp, err := c.httpClient().Do(req)
+	reqEnd := time.Now()
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	defer resp.Body.Close()
+
+	if c.OnServerTime != nil && resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		if hdrDate := strings.TrimSpace(resp.Header.Get("Date")); hdrDate != "" {
+			if parsedDate, parseErr := http.ParseTime(hdrDate); parseErr == nil {
+				c.OnServerTime(parsedDate.UTC(), reqStart, reqEnd)
+			}
+		}
+	}
 
 	if resp.StatusCode == http.StatusNotModified {
 		return nil, resp.StatusCode, resp.Header, nil

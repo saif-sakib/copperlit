@@ -46,6 +46,7 @@ type OfflinePushResult struct {
 }
 
 type StatePayload struct {
+	TimerState      *model.TimerState    `json:"timerState,omitempty"`
 	TimerSnapshot   model.TimerSnapshot  `json:"timerSnapshot"`
 	Stats           model.DashboardStats `json:"stats"`
 	StudyTopics     []model.StudyTopic   `json:"studyTopics"`

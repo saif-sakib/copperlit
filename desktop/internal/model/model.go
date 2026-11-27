@@ -255,6 +255,7 @@ type TimerState struct {
 	StartedAt *int64 `json:"startedAt"` // unix ms when running, nil when paused
 	Mode      string `json:"mode"`      // "up" or "down"
 	LimitMin  int    `json:"limitMin"`
+	Rev       int64  `json:"rev,omitempty"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
 	UpdatedBy string `json:"updatedBy,omitempty"`
 }

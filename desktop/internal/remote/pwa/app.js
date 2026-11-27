@@ -84,6 +84,9 @@ function loadDB() {
       cloudGistId: '',
       lastCloudEtag: '',
       lastSyncedSig: '',
+      clockOffsetMs: 0,
+      maxTimerRev: 0,
+      lastSyncError: '',
       lanToken: localStorage.getItem(LEGACY_LAN_KEY) || '',
       queueSort: 'priority',
       lastSyncAt: '',
@@ -100,7 +103,7 @@ function loadDB() {
         tombstones: [],
       },
       pendingLanQueue: { topics: [], sessions: [], problemStatuses: [], deletedSessionClientIds: [] },
-      localTimer: { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, updatedAt: '', updatedBy: '' },
+      localTimer: { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' },
     };
   }
   d.snapshot = d.snapshot || {};
@@ -110,12 +113,16 @@ function loadDB() {
   d.snapshot.tombstones = Array.isArray(d.snapshot.tombstones) ? d.snapshot.tombstones : [];
   d.snapshot.settings = d.snapshot.settings || { goalStudyMin: 120, goalDay: 2, planOrder: 'newest', shuffleSeed: '', updatedAt: '' };
   d.pendingLanQueue = d.pendingLanQueue || { topics: [], sessions: [], problemStatuses: [], deletedSessionClientIds: [] };
-  d.localTimer = d.localTimer || { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, updatedAt: '', updatedBy: '' };
+  d.localTimer = d.localTimer || { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' };
+  if (typeof d.localTimer.rev !== 'number' || Number.isNaN(d.localTimer.rev)) d.localTimer.rev = 0;
   if (typeof d.localTimer.updatedAt !== 'string') d.localTimer.updatedAt = '';
   if (typeof d.localTimer.updatedBy !== 'string') d.localTimer.updatedBy = '';
   if (!d.queueSort) d.queueSort = 'priority';
   if (!d.lastCloudEtag) d.lastCloudEtag = '';
   if (!d.lastSyncedSig) d.lastSyncedSig = '';
+  if (typeof d.clockOffsetMs !== 'number' || Number.isNaN(d.clockOffsetMs)) d.clockOffsetMs = 0;
+  if (typeof d.maxTimerRev !== 'number' || Number.isNaN(d.maxTimerRev)) d.maxTimerRev = 0;
+  if (typeof d.lastSyncError !== 'string') d.lastSyncError = '';
   if (!d.deviceId) d.deviceId = genId('mobile');
   return d;
 }
@@ -143,8 +150,34 @@ let queueSearch = '';
 let queueLimit = 200;
 let newTopicColor = '#38bdf8';
 let syncInFlight = false;
+let syncPendingAgain = false;
+let syncPendingOpts = { silent: true, pollOnly: true };
 let cloudSyncDebounce = null;
 let deferredInstallPrompt = null;
+
+function syncedNowMs() {
+  return Date.now() + (Number(db.clockOffsetMs) || 0);
+}
+
+function calibrateClock(serverMs, reqStartMs, reqEndMs) {
+  if (typeof serverMs !== 'number' || Number.isNaN(serverMs) || serverMs <= 0) return;
+  const rtt = reqEndMs - reqStartMs;
+  const cur = Number(db.clockOffsetMs) || 0;
+  if (rtt < 0 || (rtt > 5000 && cur !== 0)) return;
+  const mid = reqStartMs + rtt / 2;
+  const rawMs = Math.round(serverMs - mid);
+  if (Math.abs(rawMs) < 1500) {
+    if (cur !== 0) {
+      db.clockOffsetMs = 0;
+      saveDB();
+    }
+    return;
+  }
+  if (cur === 0 || Math.abs(rawMs - cur) >= 2000) {
+    db.clockOffsetMs = rawMs;
+    saveDB();
+  }
+}
 
 function activeSortConfig() {
   if (isUsingLiveLAN() && lanState) {
@@ -207,6 +240,7 @@ function pendingQueueCount() {
 // --- GitHub Gist Client ---
 async function ghFetchRaw(pathOrUrl, token, opts = {}) {
   const url = pathOrUrl.startsWith('https://') ? pathOrUrl : 'https://api.github.com' + pathOrUrl;
+  const reqStartMs = Date.now();
   const res = await fetch(url, {
     ...opts,
     cache: 'no-store',
@@ -218,15 +252,26 @@ async function ghFetchRaw(pathOrUrl, token, opts = {}) {
       ...(opts.headers || {}),
     },
   });
+  const reqEndMs = Date.now();
   if (res.status === 304) {
-    return { notModified: true, etag: res.headers.get('ETag') || '', data: null };
+    const dateHdr = res.headers.get('Date');
+    if (dateHdr) {
+      const ms = Date.parse(dateHdr);
+      if (!Number.isNaN(ms)) calibrateClock(ms + 500, reqStartMs, reqEndMs);
+    }
+    return { notModified: true, etag: res.headers.get('ETag') || '', data: null, reqStartMs, reqEndMs };
   }
   if (!res.ok) {
     let msg = 'GitHub HTTP ' + res.status;
     try { const e = await res.json(); if (e?.message) msg = e.message; } catch {}
     throw new Error(msg);
   }
-  return { notModified: false, etag: res.headers.get('ETag') || '', data: await res.json() };
+  const dateHdr = res.headers.get('Date');
+  if (dateHdr) {
+    const ms = Date.parse(dateHdr);
+    if (!Number.isNaN(ms)) calibrateClock(ms + 500, reqStartMs, reqEndMs);
+  }
+  return { notModified: false, etag: res.headers.get('ETag') || '', data: await res.json(), reqStartMs, reqEndMs };
 }
 
 async function ghRequest(pathOrUrl, token, opts = {}) {
@@ -245,8 +290,8 @@ async function connectCloud(token, gistIdInput) {
     if (found) gistId = found.id;
   }
   if (!gistId) {
-    db.snapshot.timerState = normalizeTimerObj(db.localTimer);
-    const created = await ghRequest('/gists', token, {
+    db.snapshot.timerState = isTouchedTimer(db.localTimer) ? normalizeTimerObj(db.localTimer) : null;
+    const cRes = await ghFetchRaw('/gists', token, {
       method: 'POST',
       body: JSON.stringify({
         description: 'Upsolve Tracker Cloud Sync (Private)',
@@ -254,12 +299,17 @@ async function connectCloud(token, gistIdInput) {
         files: { [GIST_FILE]: { content: JSON.stringify(normalizeSnapshot(db.snapshot), null, 2) } },
       }),
     });
-    gistId = created.id;
+    if (cRes.data?.updated_at) {
+      const ms = Date.parse(cRes.data.updated_at);
+      if (!Number.isNaN(ms)) calibrateClock(ms + 500, cRes.reqStartMs, cRes.reqEndMs);
+    }
+    gistId = cRes.data.id;
   }
   db.cloudToken = token;
   db.cloudGistId = gistId;
   db.lastCloudEtag = '';
   db.lastSyncedSig = '';
+  db.lastSyncError = '';
   if (db.mode === 'local') db.mode = 'cloud';
   db.setupDismissed = true;
   saveDB();
@@ -268,7 +318,15 @@ async function connectCloud(token, gistIdInput) {
 
 async function syncCloudNow(opts = {}) {
   const { silent = false, pollOnly = false } = opts;
-  if (syncInFlight || !db.cloudToken || !db.cloudGistId) return;
+  if (!db.cloudToken || !db.cloudGistId) return;
+  if (syncInFlight) {
+    syncPendingAgain = true;
+    syncPendingOpts = {
+      silent: Boolean(syncPendingOpts.silent && silent),
+      pollOnly: Boolean(syncPendingOpts.pollOnly && pollOnly),
+    };
+    return;
+  }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     renderAll();
     return;
@@ -276,7 +334,7 @@ async function syncCloudNow(opts = {}) {
   syncInFlight = true;
   if (!pollOnly) updateConnPill();
   try {
-    db.snapshot.timerState = normalizeTimerObj(db.localTimer);
+    db.snapshot.timerState = isTouchedTimer(db.localTimer) ? normalizeTimerObj(db.localTimer) : null;
     const localSig = snapshotBodySig(db.snapshot);
     const headers = {};
     if (pollOnly && db.lastCloudEtag && localSig === db.lastSyncedSig) {
@@ -284,8 +342,8 @@ async function syncCloudNow(opts = {}) {
     }
     const gRes = await ghFetchRaw('/gists/' + db.cloudGistId, db.cloudToken, { headers });
     if (gRes.notModified) {
-      syncInFlight = false;
-      updateConnPill();
+      db.lastSyncError = '';
+      saveDB();
       return;
     }
     const g = gRes.data;
@@ -304,6 +362,10 @@ async function syncCloudNow(opts = {}) {
         remoteEmpty = false;
       }
     }
+
+    db.snapshot.timerState = isTouchedTimer(db.localTimer) ? normalizeTimerObj(db.localTimer) : null;
+    const timerAtMerge = normalizeTimerObj(db.localTimer);
+
     const merged = mergeSnapshots(db.snapshot, remoteSnap, db.deviceId);
     const localChanged = snapshotBodySig(db.snapshot) !== snapshotBodySig(merged);
     const remoteNeedsPush = remoteEmpty || snapshotBodySig(remoteSnap) !== snapshotBodySig(merged);
@@ -314,29 +376,51 @@ async function syncCloudNow(opts = {}) {
           files: { [GIST_FILE]: { content: JSON.stringify(merged, null, 2) } },
         }),
       });
-      if (pRes.etag) finalETag = pRes.etag;
-    }
-
-    if (!timersEqual(merged.timerState, db.localTimer)) {
-      if (merged.timerState) {
-        db.localTimer = { ...merged.timerState };
-      } else {
-        db.localTimer = { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, updatedAt: '', updatedBy: '' };
+      finalETag = pRes.etag || '';
+      if (pRes.data?.updated_at) {
+        const ms = Date.parse(pRes.data.updated_at);
+        if (!Number.isNaN(ms)) calibrateClock(ms + 500, pRes.reqStartMs, pRes.reqEndMs);
       }
     }
 
+    const currentTimerNorm = normalizeTimerObj(db.localTimer);
+    const timerMutatedDuringPatch = !timersEqual(currentTimerNorm, timerAtMerge);
+    if (timerMutatedDuringPatch) {
+      merged.timerState = currentTimerNorm;
+      syncPendingAgain = true;
+      syncPendingOpts = { silent: true, pollOnly: false };
+    } else if (!timersEqual(merged.timerState, db.localTimer)) {
+      if (merged.timerState) {
+        db.localTimer = { ...merged.timerState };
+        db.maxTimerRev = Math.max(db.maxTimerRev || 0, merged.timerState.rev || 0);
+      } else {
+        db.localTimer = { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' };
+      }
+    } else if (merged.timerState?.rev) {
+      db.maxTimerRev = Math.max(db.maxTimerRev || 0, merged.timerState.rev);
+    }
+
     db.snapshot = merged;
-    db.lastCloudEtag = finalETag;
-    db.lastSyncedSig = snapshotBodySig(merged);
-    db.lastSyncAt = new Date().toISOString();
+    db.lastCloudEtag = timerMutatedDuringPatch ? '' : finalETag;
+    db.lastSyncedSig = timerMutatedDuringPatch ? '' : snapshotBodySig(merged);
+    db.lastSyncAt = new Date(syncedNowMs()).toISOString();
     db.lastSyncSummary = remoteNeedsPush ? 'Synced & pushed to cloud' : (localChanged ? 'Updated from cloud' : 'Cloud up to date');
+    db.lastSyncError = '';
     saveDB();
     ensureDefaultTimerTarget();
     if (!silent) showToast(db.lastSyncSummary);
   } catch (err) {
-    if (!silent) showToast('Cloud sync failed: ' + err.message);
+    db.lastSyncError = err?.message || 'Cloud sync failed';
+    saveDB();
+    if (!silent) showToast('Cloud sync failed: ' + db.lastSyncError);
   } finally {
     syncInFlight = false;
+    if (syncPendingAgain) {
+      const nextOpts = syncPendingOpts;
+      syncPendingAgain = false;
+      syncPendingOpts = { silent: true, pollOnly: true };
+      queueMicrotask(() => { void syncCloudNow(nextOpts); });
+    }
     renderAll();
   }
 }
@@ -388,11 +472,39 @@ function cacheLANState(st) {
   lanState = st;
   lanLastPollAt = Date.now();
   const s = db.snapshot;
-  s.studyTopics = st.studyTopics || s.studyTopics;
-  s.problems = st.problems || s.problems;
-  if (st.stats?.recentSessions) s.studySessions = st.stats.recentSessions;
+  const hasCloud = Boolean(db.cloudToken && db.cloudGistId);
+  if (hasCloud) {
+    const tMap = new Map((s.studyTopics || []).map((t) => [t.id, t]));
+    (st.studyTopics || []).forEach((t) => tMap.set(t.id, t));
+    s.studyTopics = Array.from(tMap.values());
+
+    const pMap = new Map((s.problems || []).map((p) => [p.key, p]));
+    (st.problems || []).forEach((p) => pMap.set(p.key, p));
+    s.problems = Array.from(pMap.values());
+
+    if (st.stats?.recentSessions) {
+      const sessMap = new Map((s.studySessions || []).map((x) => [sessKey(x), x]));
+      st.stats.recentSessions.forEach((x) => sessMap.set(sessKey(x), x));
+      s.studySessions = Array.from(sessMap.values());
+    }
+  } else {
+    s.studyTopics = st.studyTopics || s.studyTopics;
+    s.problems = st.problems || s.problems;
+    if (st.stats?.recentSessions) s.studySessions = st.stats.recentSessions;
+  }
+  s.settings = s.settings || {};
   if (st.stats?.goalStudyMin) s.settings.goalStudyMin = st.stats.goalStudyMin;
-  db.lastSyncAt = new Date().toISOString();
+  if (st.planOrder) s.settings.planOrder = st.planOrder;
+  if (typeof st.shuffleSeed === 'string') s.settings.shuffleSeed = st.shuffleSeed;
+  if (st.timerState) {
+    const norm = normalizeTimerObj(st.timerState);
+    if (norm) {
+      s.timerState = norm;
+      db.localTimer = { ...norm };
+      db.maxTimerRev = Math.max(db.maxTimerRev || 0, norm.rev || 0);
+    }
+  }
+  db.lastSyncAt = new Date(syncedNowMs()).toISOString();
   db.lastSyncSummary = st.lastSyncSummary || 'Connected to PC';
   saveDB();
 }
@@ -537,18 +649,21 @@ function ensureDefaultTimerTarget() {
 }
 
 function touchLocalTimer() {
-  const nowISO = new Date().toISOString();
+  const nowISO = new Date(syncedNowMs()).toISOString();
+  const nextRev = Math.max(db.maxTimerRev || 0, db.localTimer.rev || 0, db.snapshot.timerState?.rev || 0) + 1;
+  db.localTimer.rev = nextRev;
+  db.maxTimerRev = nextRev;
   db.localTimer.updatedAt = nowISO;
   db.localTimer.updatedBy = db.deviceId;
   db.snapshot.timerState = normalizeTimerObj(db.localTimer);
   saveDB();
-  scheduleCloudSync(800);
+  scheduleCloudSync(400);
 }
 
 function getLocalTimerSnapshot() {
   ensureDefaultTimerTarget();
   const lt = db.localTimer;
-  const now = Date.now();
+  const now = syncedNowMs();
   const totalMs = (lt.elapsedMs || 0) + (lt.startedAt ? Math.max(0, now - lt.startedAt) : 0);
   const limitMs = (lt.limitMin || 30) * 60000;
   const overtime = lt.mode === 'down' && totalMs > limitMs;
@@ -580,7 +695,7 @@ function currentTimerSnap() {
 }
 
 function recordSessionLocally(sess) {
-  const nowISO = new Date().toISOString();
+  const nowISO = new Date(syncedNowMs()).toISOString();
   const clientId = sess.clientId || genId('mob');
   const fullSess = {
     clientId,
@@ -641,9 +756,15 @@ function updateConnPill() {
     sub.textContent = 'PC unreachable — saving locally';
   } else if (db.cloudToken && db.cloudGistId) {
     const off = typeof navigator !== 'undefined' && navigator.onLine === false;
-    pill.textContent = off ? '◐ OFFLINE' : '● CLOUD';
-    pill.className = off ? 'conn-pill warn' : 'conn-pill cloud';
-    sub.textContent = db.lastSyncAt ? 'Synced ' + new Date(db.lastSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Cloud Sync configured';
+    if (!off && db.lastSyncError) {
+      pill.textContent = '⚠ SYNC ERR';
+      pill.className = 'conn-pill err';
+      sub.textContent = db.lastSyncError;
+    } else {
+      pill.textContent = off ? '◐ OFFLINE' : '● CLOUD';
+      pill.className = off ? 'conn-pill warn' : 'conn-pill cloud';
+      sub.textContent = db.lastSyncAt ? 'Synced ' + new Date(db.lastSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Cloud Sync configured';
+    }
   } else {
     pill.textContent = '● LOCAL';
     pill.className = 'conn-pill';
@@ -894,6 +1015,7 @@ function renderAll() {
   $('sync-status-text').innerHTML = `
     <div><strong>Active Mode:</strong> ${isUsingLiveLAN() ? 'LAN Live PC' : (db.cloudToken && db.cloudGistId ? 'Offline-First + Private GitHub Gist Cloud' : 'Local Offline Storage')}</div>
     <div style="color:var(--muted); margin-top:3px;"><strong>Last Sync:</strong> ${esc(db.lastSyncSummary || 'Not synced yet')} ${db.lastSyncAt ? '(' + esc(new Date(db.lastSyncAt).toLocaleString()) + ')' : ''}</div>
+    ${db.lastSyncError ? `<div style="color:var(--red); margin-top:4px;"><strong>Error:</strong> ${esc(db.lastSyncError)}</div>` : ''}
   `;
   const pq = pendingQueueCount();
   $('sync-pending-info').textContent = pq > 0 ? `${pq} offline change(s) queued to push when PC reconnects.` : '';
@@ -918,7 +1040,7 @@ function renderAll() {
 
 // --- Actions ---
 function deleteSession(s) {
-  const nowISO = new Date().toISOString();
+  const nowISO = new Date(syncedNowMs()).toISOString();
   const cid = s.clientId || sessKey(s);
   db.snapshot.studySessions = db.snapshot.studySessions.filter((x) => sessKey(x) !== cid);
   if (s.refKey && s.minutes > 0) {
@@ -951,7 +1073,7 @@ function deleteSession(s) {
 async function cycleProblemStatus(p) {
   const order = { 'Todo': 'In Progress', 'In Progress': 'Solved', 'Solved': 'Todo', 'Skipped': 'Todo' };
   const next = order[p.status] || 'Todo';
-  const nowISO = new Date().toISOString();
+  const nowISO = new Date(syncedNowMs()).toISOString();
   const solvedAt = next === 'Solved' ? (p.solvedAt || nowISO) : '';
   p.status = next;
   p.solvedAt = solvedAt;
@@ -1073,15 +1195,16 @@ $('btn-toggle').onclick = async () => {
   } else {
     const lt = db.localTimer;
     if (!lt.key) return showToast('Select a topic or problem first');
+    const nowMs = syncedNowMs();
     if (lt.startedAt) {
-      lt.elapsedMs = (lt.elapsedMs || 0) + Math.max(0, Date.now() - lt.startedAt);
+      lt.elapsedMs = (lt.elapsedMs || 0) + Math.max(0, nowMs - lt.startedAt);
       lt.startedAt = null;
     } else {
-      lt.startedAt = Date.now();
+      lt.startedAt = nowMs;
       if (lt.kind !== 'topic') {
         const p = db.snapshot.problems.find((x) => x.key === lt.key);
         if (p && (!p.status || p.status === 'Todo')) {
-          const nowISO = new Date().toISOString();
+          const nowISO = new Date(nowMs).toISOString();
           p.status = 'In Progress';
           p.updatedAt = nowISO;
           if (isLANOriginCapable()) {
@@ -1268,6 +1391,7 @@ $('btn-cloud-disconnect').onclick = () => {
   db.cloudGistId = '';
   db.lastCloudEtag = '';
   db.lastSyncedSig = '';
+  db.lastSyncError = '';
   if (db.mode === 'cloud') db.mode = isLANOriginCapable() ? 'lan' : 'local';
   saveDB();
   renderAll();
@@ -1278,7 +1402,7 @@ $('btn-save-goal').onclick = () => {
   const m = Math.max(15, Math.min(960, Number($('cfg-goal-min').value) || 120));
   db.snapshot.settings = db.snapshot.settings || {};
   db.snapshot.settings.goalStudyMin = m;
-  db.snapshot.settings.updatedAt = new Date().toISOString();
+  db.snapshot.settings.updatedAt = new Date(syncedNowMs()).toISOString();
   saveDB();
   scheduleCloudSync();
   renderAll();
@@ -1366,6 +1490,6 @@ setInterval(() => {
   if (!document.hidden && db.cloudToken && db.cloudGistId && !isUsingLiveLAN()) {
     void syncCloudNow({ silent: true, pollOnly: true });
   }
-}, 10000);
+}, 5000);
 if (isLANOriginCapable()) void pollLAN();
 if (db.cloudToken && db.cloudGistId) void syncCloudNow({ silent: true, pollOnly: false });
