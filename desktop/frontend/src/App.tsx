@@ -1,16 +1,13 @@
+import { lazy, Suspense } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, onEvent } from './api';
 import { AddProblemModal } from './components/AddProblemModal';
 import { CommandAction, CommandPalette } from './components/CommandPalette';
-import { DashboardView } from './components/DashboardView';
-import { LogStudyModal } from './components/LogStudyModal';
 import { MiniTimer } from './components/MiniTimer';
-import { PhoneRemoteModal } from './components/PhoneRemoteModal';
 import { ProblemDrawer } from './components/ProblemDrawer';
-import { SettingsView } from './components/SettingsView';
-import { TimerView } from './components/TimerView';
 import { ToastStack } from './components/Toast';
-import { TrackerView } from './components/TrackerView';
+import { TrackerView, type TrackerFilters } from './components/TrackerView';
+import { useTimerClock, type TimerReading } from './hooks/useTimerClock';
 import { VjudgeModal } from './components/VjudgeModal';
 import type {
   CloudSyncStatus,
@@ -20,17 +17,21 @@ import type {
   ProblemStatus,
   RemoteStatus,
   Settings,
-  SortBy,
-  StudyTopic,
   SyncProgress,
   SyncResult,
   TimerKind,
   TimerSnapshot,
   ToastItem,
   VjudgeStatus,
-  WorkLists,
+  Workspace,
 } from './types';
-import { formatClock, formatDuration, formatRelativeTime, playChime, unlockAudioContext } from './utils/format';
+import { formatClock, formatDuration, formatHoursShort, formatRelativeTime, playChime, todayISO, unlockAudioContext } from './utils/format';
+
+const DashboardView = lazy(() => import('./components/DashboardView').then((module) => ({ default: module.DashboardView })));
+const LogStudyModal = lazy(() => import('./components/LogStudyModal').then((module) => ({ default: module.LogStudyModal })));
+const PhoneRemoteModal = lazy(() => import('./components/PhoneRemoteModal').then((module) => ({ default: module.PhoneRemoteModal })));
+const SettingsView = lazy(() => import('./components/SettingsView').then((module) => ({ default: module.SettingsView })));
+const TimerView = lazy(() => import('./components/TimerView').then((module) => ({ default: module.TimerView })));
 
 type Tab = 'tracker' | 'dashboard' | 'timer' | 'settings';
 
@@ -71,18 +72,26 @@ export function App() {
 
   const [appVersion, setAppVersion] = useState('1.0.0');
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [problems, setProblems] = useState<Problem[]>([]);
-  const [studyTopics, setStudyTopics] = useState<StudyTopic[]>([]);
+  const [workspace, setWorkspace] = useState<Workspace>({ problems: [], studyTopics: [] });
+  const { problems, studyTopics } = workspace;
   const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [dashboardError, setDashboardError] = useState('');
+  const [dashboardRetry, setDashboardRetry] = useState(0);
+  const [localDay, setLocalDay] = useState(todayISO);
+  const statsSource = useRef<{ workspace: Workspace; day: string } | null>(null);
   const [vjudge, setVjudge] = useState<VjudgeStatus>({ connected: false, username: '' });
   const [lastSyncAt, setLastSyncAt] = useState('');
   const [lastSyncSummary, setLastSyncSummary] = useState('');
-  const [sortBy, setSortBy] = useState<SortBy>('priority');
+  const [filters, setFilters] = useState<TrackerFilters>({ search: '', filter: 'active', ratingBand: 'all', sortBy: 'priority', page: 0 });
+  const [bootError, setBootError] = useState('');
+  const bootReady = useRef(false);
+  const workspaceLoad = useRef<{ pending: boolean; again: boolean }>({ pending: false, again: false });
 
   const [syncing, setSyncing] = useState(false);
   const [syncStageMsg, setSyncStageMsg] = useState('');
 
-  const [selectedProblem, setSelectedProblem] = useState<Problem | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const selectedProblem = useMemo(() => problems.find((p) => p.key === selectedKey) ?? null, [problems, selectedKey]);
   const [addOpen, setAddOpen] = useState(false);
   const [logStudyOpen, setLogStudyOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
@@ -92,10 +101,8 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  // Authoritative backend-synchronized timer snapshot + smooth 250ms display tick
-  const [timerSnap, setTimerSnap] = useState<TimerSnapshot>(EMPTY_TIMER);
-  const [snapReceivedAt, setSnapReceivedAt] = useState(Date.now());
-  const [nowTick, setNowTick] = useState(Date.now());
+  const [timer, setTimer] = useState<TimerReading>(() => ({ snapshot: EMPTY_TIMER, receivedAt: performance.now() }));
+  const timerSnap = timer.snapshot;
   const [miniMode, setMiniMode] = useState(false);
   const [zoom, setZoomState] = useState(1.0);
   const zoomSaveTimerRef = useRef<number | null>(null);
@@ -104,10 +111,7 @@ export function App() {
   const toastIdRef = useRef(1);
 
   const updateTimerSnap = useCallback((snap: TimerSnapshot) => {
-    setTimerSnap(snap);
-    const now = Date.now();
-    setSnapReceivedAt(now);
-    setNowTick(now);
+    setTimer({ snapshot: snap, receivedAt: performance.now() });
   }, []);
 
   useEffect(() => {
@@ -168,44 +172,94 @@ export function App() {
     }, 250);
   }, []);
 
-  const refreshData = useCallback(async (activeSort?: SortBy) => {
-    const [probs, st, topics] = await Promise.all([
-      api.listProblems(activeSort || sortBy),
-      api.getDashboardStats(),
-      api.listStudyTopics(),
-    ]);
-    setProblems(probs);
-    setStats(st);
-    setStudyTopics(topics || []);
-    setSelectedProblem((prev) => (prev ? probs.find((p) => p.key === prev.key) || null : null));
-  }, [sortBy]);
+  const refreshData = useCallback(async () => {
+    const request = workspaceLoad.current;
+    request.again = true;
+    if (!bootReady.current || request.pending) return;
+    request.pending = true;
+    try {
+      do {
+        request.again = false;
+        const next = await api.getWorkspace();
+        if (!request.again) {
+          setWorkspace(next);
+          setSelectedKey((key) => key && next.problems.some((p) => p.key === key) ? key : null);
+        }
+      } while (request.again);
+    } catch (error) {
+      notifyToast(String(error), 'err', 'Refresh failed');
+    } finally {
+      request.pending = false;
+    }
+  }, [notifyToast]);
+
+  const loadBootstrap = useCallback(async () => {
+    setLoading(true);
+    setBootError('');
+    try {
+      const boot = await api.getBootstrap();
+      setAppVersion(boot.appVersion);
+      setSettings(boot.settings);
+      setWorkspace({ problems: boot.problems, studyTopics: boot.studyTopics });
+      setFilters((previous) => ({ ...previous, filter: boot.settings.hideSolved ? 'active' : 'all' }));
+      setVjudge(boot.vjudge);
+      setLastSyncAt(boot.lastSyncAt);
+      setLastSyncSummary(boot.lastSyncSummary);
+      updateTimerSnap(boot.timerSnapshot || EMPTY_TIMER);
+      const initialZoom = clampZoom(boot.settings.uiZoom || 1.0);
+      setZoomState(initialZoom);
+      applyRootZoom(initialZoom);
+      document.documentElement.setAttribute('data-theme', boot.settings.theme || 'dark');
+      bootReady.current = true;
+      if (workspaceLoad.current.again) void refreshData();
+    } catch (error) {
+      setBootError(String(error));
+    } finally {
+      setLoading(false);
+    }
+  }, [refreshData, updateTimerSnap]);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const boot = await api.getBootstrap();
-        setAppVersion(boot.appVersion);
-        setSettings(boot.settings);
-        setProblems(boot.problems);
-        setStudyTopics(boot.studyTopics || []);
-        setStats(boot.stats);
-        setVjudge(boot.vjudge);
-        setCloudStatus(boot.cloudSync || null);
-        setLastSyncAt(boot.lastSyncAt);
-        setLastSyncSummary(boot.lastSyncSummary);
-        updateTimerSnap(boot.timerSnapshot || EMPTY_TIMER);
-        const initialZoom = clampZoom(boot.settings.uiZoom || 1.0);
-        setZoomState(initialZoom);
-        applyRootZoom(initialZoom);
-        document.documentElement.setAttribute('data-theme', boot.settings.theme || 'dark');
-        void api.getRemoteStatus().then(handleRemoteStatusChange).catch(() => {});
-      } catch (err: any) {
-        notifyToast(err?.message || String(err), 'err', 'Startup Error');
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [handleRemoteStatusChange, notifyToast, updateTimerSnap]);
+    void loadBootstrap();
+  }, [loadBootstrap]);
+
+  useEffect(() => {
+    if (tab !== 'dashboard' || !settingsRef.current) return;
+    if (statsSource.current?.workspace === workspace && statsSource.current.day === localDay) return;
+    let active = true;
+    setDashboardError('');
+    void api.getDashboardStats().then((next) => {
+      if (!active) return;
+      statsSource.current = { workspace, day: localDay };
+      setStats(next);
+    }).catch((error) => {
+      if (active) setDashboardError(String(error));
+    });
+    return () => { active = false; };
+  }, [tab, workspace, localDay, dashboardRetry]);
+
+  useEffect(() => {
+    let timeout: number | undefined;
+    const update = () => {
+      window.clearTimeout(timeout);
+      setLocalDay(todayISO());
+      const midnight = new Date();
+      midnight.setHours(24, 0, 0, 0);
+      timeout = window.setTimeout(update, Math.max(1000, midnight.getTime() - Date.now() + 100));
+    };
+    update();
+    window.addEventListener('focus', update);
+    return () => {
+      window.clearTimeout(timeout);
+      window.removeEventListener('focus', update);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'settings') return;
+    void api.getRemoteStatus().then(handleRemoteStatusChange).catch(() => {});
+    void api.getCloudSyncStatus().then(handleCloudStatusChange).catch(() => {});
+  }, [tab, handleRemoteStatusChange, handleCloudStatusChange]);
 
   // Listen to backend Wails events (sync, authoritative timer, tray mutations, mini mode)
   useEffect(() => {
@@ -213,13 +267,12 @@ export function App() {
       setSyncing(true);
       setSyncStageMsg(p.message);
     });
-    const offDone = onEvent<SyncResult>('sync:completed', async (res) => {
+    const offDone = onEvent<SyncResult>('sync:completed', (res) => {
       setSyncing(false);
       setSyncStageMsg('');
       setLastSyncAt(res.lastSyncAt);
       setLastSyncSummary(res.summary);
-      await refreshData();
-      notifyToast(res.summary, 'ok', 'Sync Complete');
+      notifyToast(res.summary, res.warnings?.length ? 'info' : 'ok', 'Sync Complete');
     });
     const offErr = onEvent<string>('sync:error', (msg) => {
       setSyncing(false);
@@ -251,10 +304,13 @@ export function App() {
         'Tray',
       );
     });
-    const offCloudSynced = onEvent<CloudSyncStatus>('cloud:synced', (st) => {
-      handleCloudStatusChange(st);
-      void api.getTimerSnapshot().then(updateTimerSnap).catch(() => {});
-      void refreshData();
+    const offCloudSynced = onEvent<CloudSyncStatus>('cloud:synced', handleCloudStatusChange);
+    const offSettings = onEvent<Settings>('settings:changed', (cfg) => {
+      setSettings(cfg);
+      const nextZoom = clampZoom(cfg.uiZoom || 1.0);
+      setZoomState(nextZoom);
+      applyRootZoom(nextZoom);
+      document.documentElement.setAttribute('data-theme', cfg.theme);
     });
     return () => {
       offProg();
@@ -266,6 +322,7 @@ export function App() {
       offMini();
       offTrayUnavail();
       offCloudSynced();
+      offSettings();
     };
   }, [handleCloudStatusChange, notifyToast, refreshData, updateTimerSnap]);
 
@@ -285,18 +342,6 @@ export function App() {
     };
   }, [updateTimerSnap]);
 
-  useEffect(() => {
-    if (!timerSnap.running) return;
-    const id = setInterval(() => setNowTick(Date.now()), 250);
-    return () => clearInterval(id);
-  }, [timerSnap.running]);
-
-  const totalTimerMs = timerSnap.totalMs + (timerSnap.running ? Math.max(0, nowTick - snapReceivedAt) : 0);
-  const timerOvertime = timerSnap.mode === 'down' && totalTimerMs > timerSnap.limitMin * 60000;
-  const timerDisplayMs = timerSnap.mode === 'up'
-    ? totalTimerMs
-    : Math.abs(timerSnap.limitMin * 60000 - totalTimerMs);
-
   const timerProblem = useMemo(
     () => (timerSnap.kind !== 'topic' ? problems.find((p) => p.key === timerSnap.key) || null : null),
     [problems, timerSnap.key, timerSnap.kind],
@@ -311,18 +356,15 @@ export function App() {
     setSyncing(true);
     setSyncStageMsg('Talking to Codeforces…');
     try {
-      const res = await api.syncNow();
-      setLastSyncAt(res.lastSyncAt);
-      setLastSyncSummary(res.summary);
-      await refreshData();
-      notifyToast(res.summary, res.warnings?.length ? 'info' : 'ok', 'Sync Complete');
-    } catch (err: any) {
-      notifyToast(err?.message || String(err), 'err', 'Sync Failed');
-    } finally {
-      setSyncing(false);
-      setSyncStageMsg('');
+      await api.syncNow();
+    } catch (error) {
+      if (!window.runtime || !settingsRef.current?.handle || String(error).includes('already running')) {
+        setSyncing(false);
+        setSyncStageMsg('');
+        if (!window.runtime) notifyToast(String(error), 'err', 'Sync Failed');
+      }
     }
-  }, [notifyToast, refreshData, syncing]);
+  }, [notifyToast, syncing]);
 
   const handleReplan = useCallback(
     async (order: PlanOrder | '', reshuffle: boolean) => {
@@ -330,7 +372,6 @@ export function App() {
         const count = await api.replan(order, reshuffle);
         const cfg = await api.getSettings();
         setSettings(cfg);
-        await refreshData();
         notifyToast(
           count > 0 ? `${count} pending problems scheduled (${cfg.planOrder}).` : 'Nothing pending to schedule.',
           'ok',
@@ -340,19 +381,18 @@ export function App() {
         notifyToast(err?.message || String(err), 'err', 'Replan Failed');
       }
     },
-    [notifyToast, refreshData],
+    [notifyToast],
   );
 
   const handleStatusChange = useCallback(
     async (key: string, status: ProblemStatus) => {
       try {
         await api.updateStatus(key, status);
-        await refreshData();
       } catch (err: any) {
         notifyToast(err?.message || String(err), 'err');
       }
     },
-    [notifyToast, refreshData],
+    [notifyToast],
   );
 
   const handleStartTimerFor = useCallback(
@@ -387,7 +427,6 @@ export function App() {
     async (name: string, category: string, color: string) => {
       try {
         const created = await api.createStudyTopic(name, category, color);
-        await refreshData();
         const snap = await api.timerSelectTopic(created.id);
         updateTimerSnap(snap);
         notifyToast(`Created "${created.name}" (${created.category})`, 'ok', 'Study Topic Added');
@@ -395,22 +434,19 @@ export function App() {
         notifyToast(err?.message || String(err), 'err', 'Topic Error');
       }
     },
-    [notifyToast, refreshData, updateTimerSnap],
+    [notifyToast, updateTimerSnap],
   );
 
   const handleDeleteTopic = useCallback(
     async (topicId: string) => {
       try {
         await api.deleteStudyTopic(topicId);
-        const snap = await api.getTimerSnapshot();
-        updateTimerSnap(snap);
-        await refreshData();
         notifyToast('Topic removed (past sessions kept in Dashboard).', 'info');
       } catch (err: any) {
         notifyToast(err?.message || String(err), 'err');
       }
     },
-    [notifyToast, refreshData, updateTimerSnap],
+    [notifyToast, updateTimerSnap],
   );
 
   const handleLogManualSession = useCallback(
@@ -434,27 +470,25 @@ export function App() {
         payload.minutes,
         payload.notes,
       );
-      await refreshData();
       notifyToast(
         `${formatDuration(sess.minutes)} logged on ${sess.title}`,
         'ok',
         'Study Logged',
       );
     },
-    [notifyToast, refreshData],
+    [notifyToast],
   );
 
   const handleDeleteSession = useCallback(
     async (id: number) => {
       try {
         await api.deleteStudySession(id);
-        await refreshData();
         notifyToast('Study session removed.', 'info');
       } catch (err: any) {
         notifyToast(err?.message || String(err), 'err');
       }
     },
-    [notifyToast, refreshData],
+    [notifyToast],
   );
 
   const handleToggleTimerRun = useCallback(async () => {
@@ -480,9 +514,6 @@ export function App() {
       if (!timerSnap.key) return;
       try {
         const res = await api.timerSaveCurrent(markSolved);
-        const snap = await api.getTimerSnapshot();
-        updateTimerSnap(snap);
-        await refreshData();
         notifyToast(
           res.markedSolved
             ? `Solved · ${formatDuration(res.totalMinutes)} total logged`
@@ -494,14 +525,8 @@ export function App() {
         notifyToast(err?.message || String(err), 'err', 'Save Time');
       }
     },
-    [notifyToast, refreshData, timerSnap.key, updateTimerSnap],
+    [notifyToast, timerSnap.key],
   );
-
-  const handleModalCloudSynced = useCallback(async () => {
-    await refreshData();
-    const snap = await api.getTimerSnapshot();
-    updateTimerSnap(snap);
-  }, [refreshData, updateTimerSnap]);
 
   const handleToggleTheme = useCallback(async () => {
     if (!settings) return;
@@ -528,10 +553,20 @@ export function App() {
     }
   }, [notifyToast]);
 
-  const workLists: WorkLists = useMemo(() => {
-    const active = problems.filter((p) => p.status === 'In Progress');
-    const upcoming = problems.filter((p) => p.status === 'Todo').slice(0, 8);
-    return { active, upcoming };
+  const { workLists, pendingCount } = useMemo(() => {
+    const active: Problem[] = [];
+    const upcoming: Problem[] = [];
+    let pendingCount = 0;
+    for (const problem of problems) {
+      if (problem.status === 'In Progress') {
+        active.push(problem);
+        pendingCount += 1;
+      } else if (problem.status === 'Todo') {
+        pendingCount += 1;
+        if (upcoming.length < 8) upcoming.push(problem);
+      }
+    }
+    return { workLists: { active, upcoming }, pendingCount };
   }, [problems]);
 
   const handleSyncCloudNow = useCallback(async () => {
@@ -539,12 +574,11 @@ export function App() {
       const res = await api.syncCloudNow();
       const st = await api.getCloudSyncStatus();
       setCloudStatus(st);
-      await refreshData();
       notifyToast(res.summary || 'Cloud sync complete.', 'ok', 'Cloud Sync');
     } catch (err: any) {
       notifyToast(err?.message || String(err), 'err', 'Cloud Sync Failed');
     }
-  }, [notifyToast, refreshData]);
+  }, [notifyToast]);
 
   const commandActions: CommandAction[] = useMemo(
     () => [
@@ -611,11 +645,13 @@ export function App() {
         if (paletteOpen) setPaletteOpen(false);
         else if (remoteOpen) setRemoteOpen(false);
         else if (logStudyOpen) setLogStudyOpen(false);
-        else if (selectedProblem) setSelectedProblem(null);
+        else if (addOpen) setAddOpen(false);
+        else if (vjudgeOpen) setVjudgeOpen(false);
+        else if (selectedKey) setSelectedKey(null);
         return;
       }
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (paletteOpen || remoteOpen || logStudyOpen || addOpen || vjudgeOpen || selectedKey || miniMode) return;
+      if ((e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable]')) return;
       if (e.key === '/') {
         e.preventDefault();
         setTab('tracker');
@@ -640,13 +676,15 @@ export function App() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [applyZoom, handleHideToTray, handleSyncNow, logStudyOpen, paletteOpen, remoteOpen, selectedProblem, zoom]);
+  }, [applyZoom, handleHideToTray, handleSyncNow, addOpen, logStudyOpen, miniMode, paletteOpen, remoteOpen, selectedKey, vjudgeOpen, zoom]);
 
-  if (loading || !settings || !stats) {
+  if (loading) return <ViewMessage>Loading Upsolve Tracker…</ViewMessage>;
+  if (!settings) {
     return (
-      <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: 'var(--ink-secondary)' }}>
-        Loading Upsolve Tracker…
-      </div>
+      <ViewMessage>
+        <p>{bootError || 'Could not load the tracker.'}</p>
+        <button class="btn primary" onClick={loadBootstrap}>Try Again</button>
+      </ViewMessage>
     );
   }
 
@@ -654,12 +692,9 @@ export function App() {
     return (
       <>
         <MiniTimer
-          timerSnap={timerSnap}
+          timer={timer}
           problem={timerProblem}
           topic={timerTopic}
-          displayMs={timerDisplayMs}
-          overtime={timerOvertime}
-          running={timerSnap.running}
           theme={settings.theme}
           onToggleRun={handleToggleTimerRun}
           onReset={handleResetTimer}
@@ -696,13 +731,13 @@ export function App() {
           <button class={`nav-btn ${tab === 'tracker' ? 'active' : ''}`} onClick={() => setTab('tracker')} title="Tracker (1)">
             <span>☰</span>
             {!sidebarCollapsed && <span>Tracker</span>}
-            {!sidebarCollapsed && <span class="nav-badge">{stats.pending}</span>}
+            {!sidebarCollapsed && <span class="nav-badge">{pendingCount}</span>}
           </button>
           <button class={`nav-btn ${tab === 'dashboard' ? 'active' : ''}`} onClick={() => setTab('dashboard')} title="Dashboard (2)">
             <span>◔</span>
             {!sidebarCollapsed && <span>Dashboard</span>}
-            {!sidebarCollapsed && stats.studiedTodayMin > 0 && (
-              <span class="nav-badge">{formatHoursShortBadge(stats.studiedTodayMin)}</span>
+            {!sidebarCollapsed && statsSource.current?.day === localDay && (stats?.studiedTodayMin ?? 0) > 0 && (
+              <span class="nav-badge">{formatHoursShort(stats?.studiedTodayMin ?? 0)}</span>
             )}
           </button>
           <button class={`nav-btn ${tab === 'timer' ? 'active' : ''}`} onClick={() => setTab('timer')} title="Timer (3)">
@@ -732,9 +767,7 @@ export function App() {
                 <button class="btn ghost sm" title="Float Always-On-Top" onClick={handleEnterMini}>📌</button>
               </div>
             </div>
-            <div class={`docked-timer-clock ${timerOvertime ? 'over' : timerSnap.running ? 'running' : ''}`}>
-              {(timerOvertime ? '+' : '') + formatClock(timerDisplayMs)}
-            </div>
+            <DockedClock timer={timer} />
             <div style={{ display: 'flex', gap: '0.4rem' }}>
               <button class="btn sm primary" style={{ flex: 1 }} onClick={handleToggleTimerRun}>
                 {timerSnap.running ? 'Pause' : 'Resume'}
@@ -774,13 +807,13 @@ export function App() {
           <button
             class="btn ghost sm"
             title={
-              cloudStatus?.connected
+              (cloudStatus?.connected ?? settings.cloudSyncEnabled)
                 ? `Cloud Sync Active${remoteStatus?.running ? ` · LAN :${remoteStatus.port}` : ''}`
-                : remoteStatus?.running
-                  ? `LAN Remote Active (:${remoteStatus.port})`
+                : (remoteStatus?.running ?? settings.remoteEnabled)
+                  ? `LAN Remote Active (:${remoteStatus?.port ?? settings.remotePort})`
                   : 'Phone & Cloud Sync (QR Code)'
             }
-            style={cloudStatus?.connected || remoteStatus?.running ? { color: 'var(--done-fg)' } : undefined}
+            style={(cloudStatus?.connected ?? settings.cloudSyncEnabled) || (remoteStatus?.running ?? settings.remoteEnabled) ? { color: 'var(--done-fg)' } : undefined}
             onClick={() => setRemoteOpen(true)}
           >
             📱
@@ -811,149 +844,142 @@ export function App() {
 
       {/* Main Content */}
       <main class="main">
-        {tab === 'tracker' && (
-          <TrackerView
-            problems={problems}
-            settings={settings}
-            syncing={syncing}
-            selectedKey={selectedProblem?.key || null}
-            searchInputRef={searchInputRef}
-            onSelectProblem={(p) => setSelectedProblem(p)}
-            onStatusChange={handleStatusChange}
-            onStartTimer={handleStartTimerFor}
-            onSortChange={async (s) => {
-              setSortBy(s);
-              await refreshData(s);
-            }}
-            onReplan={handleReplan}
-            onOpenAdd={() => setAddOpen(true)}
-            onOpenSettings={() => setTab('settings')}
-            onSyncNow={handleSyncNow}
-            onQuickSaveHandle={async (handle) => {
-              const saved = await api.saveSettings({ ...settings, handle });
-              setSettings(saved);
-            }}
-            onToggleHideSolved={async (hide) => {
-              if (settings.hideSolved !== hide) {
-                const saved = await api.saveSettings({ ...settings, hideSolved: hide });
+        <Suspense fallback={<ViewMessage>Loading…</ViewMessage>}>
+          {tab === 'tracker' && (
+            <TrackerView
+              problems={problems}
+              settings={settings}
+              syncing={syncing}
+              selectedKey={selectedKey}
+              filters={filters}
+              onFiltersChange={setFilters}
+              today={localDay}
+              searchInputRef={searchInputRef}
+              onSelectProblem={(p) => setSelectedKey(p.key)}
+              onStatusChange={handleStatusChange}
+              onStartTimer={handleStartTimerFor}
+              onReplan={handleReplan}
+              onOpenAdd={() => setAddOpen(true)}
+              onOpenSettings={() => setTab('settings')}
+              onSyncNow={handleSyncNow}
+              onQuickSaveHandle={async (handle) => {
+                const saved = await api.saveSettings({ ...settings, handle });
                 setSettings(saved);
-              }
-            }}
-          />
-        )}
+              }}
+              onToggleHideSolved={async (hide) => {
+                if (settings.hideSolved !== hide) {
+                  const saved = await api.saveSettings({ ...settings, hideSolved: hide });
+                  setSettings(saved);
+                }
+              }}
+            />
+          )}
 
-        {tab === 'dashboard' && (
-          <DashboardView
-            stats={stats}
-            settings={settings}
-            studyTopics={studyTopics}
-            liveTimerMs={totalTimerMs}
-            liveTimerRunning={timerSnap.running}
-            lastSyncAt={lastSyncAt}
-            lastSyncSummary={lastSyncSummary}
-            onStartTimer={handleStartTimerFor}
-            onStartTopicTimer={handleSelectTopic}
-            onOpenLogStudy={() => setLogStudyOpen(true)}
-            onDeleteSession={handleDeleteSession}
-          />
-        )}
+          {tab === 'dashboard' && (dashboardError || !stats ? (
+            <ViewMessage>
+              {dashboardError ? (
+                <>
+                  <p>{dashboardError}</p>
+                  <button class="btn" onClick={() => setDashboardRetry((count) => count + 1)}>Retry Dashboard</button>
+                </>
+              ) : 'Loading Dashboard…'}
+            </ViewMessage>
+          ) : (
+            <DashboardView
+              stats={stats}
+              settings={settings}
+              studyTopics={studyTopics}
+              timer={timer}
+              lastSyncAt={lastSyncAt}
+              lastSyncSummary={lastSyncSummary}
+              onStartTimer={handleStartTimerFor}
+              onStartTopicTimer={handleSelectTopic}
+              onOpenLogStudy={() => setLogStudyOpen(true)}
+              onDeleteSession={handleDeleteSession}
+            />
+          ))}
 
-        {tab === 'timer' && (
-          <TimerView
-            workLists={workLists}
-            studyTopics={studyTopics}
-            timerSnap={timerSnap}
-            currentProblem={timerProblem}
-            currentTopic={timerTopic}
-            displayMs={timerDisplayMs}
-            overtime={timerOvertime}
-            running={timerSnap.running}
-            elapsedMs={timerSnap.elapsedMs}
-            mode={timerSnap.mode}
-            limitMin={timerSnap.limitMin}
-            soundEnabled={settings.soundEnabled}
-            theme={settings.theme}
-            onSelectKey={async (k) => {
-              try {
-                const snap = await api.timerSelect(k);
+          {tab === 'timer' && (
+            <TimerView
+              workLists={workLists}
+              studyTopics={studyTopics}
+              timer={timer}
+              currentProblem={timerProblem}
+              currentTopic={timerTopic}
+              soundEnabled={settings.soundEnabled}
+              theme={settings.theme}
+              onSelectKey={async (k) => {
+                try {
+                  const snap = await api.timerSelect(k);
+                  updateTimerSnap(snap);
+                } catch (err: any) {
+                  notifyToast(err?.message || String(err), 'err');
+                }
+              }}
+              onSelectTopic={handleSelectTopic}
+              onCreateTopic={handleCreateTopic}
+              onDeleteTopic={handleDeleteTopic}
+              onRefreshList={() => refreshData()}
+              onSetMode={async (m) => {
+                const snap = await api.timerSetMode(m);
                 updateTimerSnap(snap);
-              } catch (err: any) {
-                notifyToast(err?.message || String(err), 'err');
-              }
-            }}
-            onSelectTopic={handleSelectTopic}
-            onCreateTopic={handleCreateTopic}
-            onDeleteTopic={handleDeleteTopic}
-            onRefreshList={() => refreshData()}
-            onSetMode={async (m) => {
-              const snap = await api.timerSetMode(m);
-              updateTimerSnap(snap);
-            }}
-            onSetLimit={async (min) => {
-              const snap = await api.timerSetLimit(min);
-              updateTimerSnap(snap);
-            }}
-            onToggleRun={handleToggleTimerRun}
-            onReset={handleResetTimer}
-            onSave={handleSaveTimer}
-            onToggleSound={async () => {
-              const saved = await api.saveSettings({ ...settings, soundEnabled: !settings.soundEnabled });
-              setSettings(saved);
-            }}
-            onEnterMini={handleEnterMini}
-            onHideToTray={handleHideToTray}
-            onOpenLogStudy={() => setLogStudyOpen(true)}
-          />
-        )}
+              }}
+              onSetLimit={async (min) => {
+                const snap = await api.timerSetLimit(min);
+                updateTimerSnap(snap);
+              }}
+              onToggleRun={handleToggleTimerRun}
+              onReset={handleResetTimer}
+              onSave={handleSaveTimer}
+              onToggleSound={async () => {
+                const saved = await api.saveSettings({ ...settings, soundEnabled: !settings.soundEnabled });
+                setSettings(saved);
+              }}
+              onEnterMini={handleEnterMini}
+              onHideToTray={handleHideToTray}
+              onOpenLogStudy={() => setLogStudyOpen(true)}
+            />
+          )}
 
-        {tab === 'settings' && (
-          <SettingsView
-            settings={settings}
-            vjudge={vjudge}
-            remoteStatus={remoteStatus}
-            cloudStatus={cloudStatus}
-            appVersion={appVersion}
-            onPreviewZoom={applyZoom}
-            onSave={async (next) => {
-              const saved = await api.saveSettings(next);
-              setSettings(saved);
-              const nextZoom = clampZoom(saved.uiZoom || 1.0);
-              setZoomState(nextZoom);
-              applyRootZoom(nextZoom);
-              document.documentElement.setAttribute('data-theme', saved.theme);
-              await refreshData();
-              void api.getRemoteStatus().then(setRemoteStatus).catch(() => {});
-              void api.getCloudSyncStatus().then(setCloudStatus).catch(() => {});
-              notifyToast('Settings saved.', 'ok');
-            }}
-            onOpenVjudgeModal={() => setVjudgeOpen(true)}
-            onDisconnectVjudge={async () => {
-              await api.disconnectVjudge();
-              setVjudge({ connected: false, username: '' });
-              notifyToast('Vjudge account disconnected.', 'info');
-            }}
-            onOpenRemote={() => setRemoteOpen(true)}
-            onSyncCloud={handleSyncCloudNow}
-            onImported={() => refreshData()}
-            notifyToast={notifyToast}
-          />
-        )}
+          {tab === 'settings' && (
+            <SettingsView
+              settings={settings}
+              vjudge={vjudge}
+              remoteStatus={remoteStatus}
+              cloudStatus={cloudStatus}
+              appVersion={appVersion}
+              onPreviewZoom={applyZoom}
+              onSave={async (next) => {
+                const saved = await api.saveSettings(next);
+                setSettings(saved);
+                const nextZoom = clampZoom(saved.uiZoom || 1.0);
+                setZoomState(nextZoom);
+                applyRootZoom(nextZoom);
+                document.documentElement.setAttribute('data-theme', saved.theme);
+                notifyToast('Settings saved.', 'ok');
+              }}
+              onOpenVjudgeModal={() => setVjudgeOpen(true)}
+              onDisconnectVjudge={async () => {
+                await api.disconnectVjudge();
+                setVjudge({ connected: false, username: '' });
+                notifyToast('Vjudge account disconnected.', 'info');
+              }}
+              onOpenRemote={() => setRemoteOpen(true)}
+              onSyncCloud={handleSyncCloudNow}
+              notifyToast={notifyToast}
+            />
+          )}
+        </Suspense>
       </main>
 
       <ProblemDrawer
         problem={selectedProblem}
         theme={settings.theme}
-        onClose={() => setSelectedProblem(null)}
-        onUpdated={async () => {
-          await refreshData();
-          notifyToast('Problem updated.', 'ok');
-        }}
-        onDeleted={async () => {
-          await refreshData();
-          notifyToast('Problem removed from tracker.', 'info');
-        }}
+        onClose={() => setSelectedKey(null)}
+        onUpdated={() => notifyToast('Problem updated.', 'ok')}
+        onDeleted={() => notifyToast('Problem removed from tracker.', 'info')}
         onStartTimer={(k) => {
-          setSelectedProblem(null);
+          setSelectedKey(null);
           handleStartTimerFor(k);
         }}
       />
@@ -961,31 +987,32 @@ export function App() {
       <AddProblemModal
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        onAdded={async (p) => {
-          await refreshData();
-          notifyToast(`Added ${p.name} (${p.key})`, 'ok');
-        }}
+        onAdded={(p) => notifyToast(`Added ${p.name} (${p.key})`, 'ok')}
       />
 
-      <LogStudyModal
-        open={logStudyOpen}
-        topics={studyTopics}
-        problems={problems}
-        initialTopicId={timerSnap.kind === 'topic' ? timerSnap.key : undefined}
-        onClose={() => setLogStudyOpen(false)}
-        onSubmit={handleLogManualSession}
-      />
-
-      <PhoneRemoteModal
-        open={remoteOpen}
-        status={remoteStatus}
-        cloudStatus={cloudStatus}
-        onStatusChange={handleRemoteStatusChange}
-        onCloudStatusChange={handleCloudStatusChange}
-        onCloudSynced={handleModalCloudSynced}
-        onClose={() => setRemoteOpen(false)}
-        notifyToast={notifyToast}
-      />
+      <Suspense fallback={null}>
+        {logStudyOpen && (
+          <LogStudyModal
+            open
+            topics={studyTopics}
+            problems={problems}
+            initialTopicId={timerSnap.kind === 'topic' ? timerSnap.key : undefined}
+            onClose={() => setLogStudyOpen(false)}
+            onSubmit={handleLogManualSession}
+          />
+        )}
+        {remoteOpen && (
+          <PhoneRemoteModal
+            open
+            status={remoteStatus}
+            cloudStatus={cloudStatus}
+            onStatusChange={handleRemoteStatusChange}
+            onCloudStatusChange={handleCloudStatusChange}
+            onClose={() => setRemoteOpen(false)}
+            notifyToast={notifyToast}
+          />
+        )}
+      </Suspense>
 
       <VjudgeModal
         open={vjudgeOpen}
@@ -1010,8 +1037,15 @@ export function App() {
   );
 }
 
-function formatHoursShortBadge(mins: number): string {
-  if (mins < 60) return `${mins}m`;
-  const h = mins / 60;
-  return `${Number.isInteger(h) ? h : h.toFixed(1)}h`;
+function DockedClock({ timer }: { timer: TimerReading }) {
+  const { displayMs, overtime } = useTimerClock(timer);
+  return (
+    <div class={`docked-timer-clock ${overtime ? 'over' : timer.snapshot.running ? 'running' : ''}`}>
+      {(overtime ? '+' : '') + formatClock(displayMs)}
+    </div>
+  );
+}
+
+function ViewMessage({ children }: { children: import('preact').ComponentChildren }) {
+  return <div class="view-message" role="status">{children}</div>;
 }

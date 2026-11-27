@@ -3,7 +3,33 @@ import { api } from '../api';
 import type { PlanOrder, Problem, ProblemStatus, Settings, SortBy } from '../types';
 import { dayOffsetFromToday, dueUrgency, formatDueShort, ratingColor } from '../utils/format';
 
-type QuickFilter = 'active' | 'all' | 'overdue' | 'soon' | 'doing' | 'solved';
+type QuickFilter = 'active' | 'all' | 'overdue' | 'today' | 'soon' | 'doing' | 'solved';
+
+export interface TrackerFilters {
+  search: string;
+  filter: QuickFilter;
+  ratingBand: string;
+  sortBy: SortBy;
+  page: number;
+}
+
+const PAGE_SIZE = 50;
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareProblems(a: Problem, b: Problem, sortBy: SortBy): number {
+  const byDueDate = compareText(a.deadline || '9999-99-99', b.deadline || '9999-99-99');
+  const byRating = (a.rating > 0 ? a.rating : 99999) - (b.rating > 0 ? b.rating : 99999);
+  switch (sortBy) {
+    case 'deadline': return byDueDate || byRating || compareText(a.key, b.key);
+    case 'rating_asc': return byRating || byDueDate;
+    case 'rating_desc': return b.rating - a.rating || byDueDate;
+    case 'newest': return compareText(b.contestDate, a.contestDate) || b.contestId - a.contestId || compareText(a.index, b.index);
+    default: return 0;
+  }
+}
 
 const STATUSES: ProblemStatus[] = ['In Progress', 'Todo', 'Solved', 'Skipped'];
 
@@ -12,11 +38,13 @@ export function TrackerView({
   settings,
   syncing,
   selectedKey,
+  filters,
+  onFiltersChange,
+  today,
   searchInputRef,
   onSelectProblem,
   onStatusChange,
   onStartTimer,
-  onSortChange,
   onReplan,
   onOpenAdd,
   onOpenSettings,
@@ -28,11 +56,13 @@ export function TrackerView({
   settings: Settings;
   syncing: boolean;
   selectedKey: string | null;
+  filters: TrackerFilters;
+  onFiltersChange: (filters: TrackerFilters) => void;
+  today: string;
   searchInputRef: { current: HTMLInputElement | null };
   onSelectProblem: (p: Problem) => void;
   onStatusChange: (key: string, status: ProblemStatus) => void;
   onStartTimer: (key: string) => void;
-  onSortChange: (sortBy: SortBy) => void;
   onReplan: (order: PlanOrder | '', reshuffle: boolean) => void;
   onOpenAdd: () => void;
   onOpenSettings: () => void;
@@ -40,54 +70,64 @@ export function TrackerView({
   onQuickSaveHandle: (handle: string) => Promise<void>;
   onToggleHideSolved: (hide: boolean) => void;
 }) {
-  const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<QuickFilter>(settings.hideSolved ? 'active' : 'all');
-  const [ratingBand, setRatingBand] = useState('all');
-  const [sortBy, setSortBy] = useState<SortBy>('priority');
+  const { search, filter, ratingBand, sortBy } = filters;
+  const tableWrap = useRef<HTMLDivElement>(null);
+  const changeFilters = (next: Partial<TrackerFilters>) => {
+    onFiltersChange({ ...filters, page: 0, ...next });
+    tableWrap.current?.scrollTo(0, 0);
+  };
   const [planMenuOpen, setPlanMenuOpen] = useState(false);
   const [quickHandle, setQuickHandle] = useState('');
-  const menuWrapRef = useRef<HTMLDivElement>(null);
 
   const counts = useMemo(() => {
-    let active = 0, doing = 0, overdue = 0, soon = 0, solved = 0;
+    let active = 0, doing = 0, overdue = 0, dueToday = 0, soon = 0, solved = 0;
     for (const p of problems) {
       if (p.status === 'Solved') {
         solved++;
       } else if (p.status !== 'Skipped') {
         active++;
         if (p.status === 'In Progress') doing++;
-        const u = dueUrgency(p.deadline, p.status);
+        const u = dueUrgency(p.deadline, p.status, today);
         if (u === 'overdue') overdue++;
         else if (u === 'today' || u === 'soon') soon++;
+        if (u === 'today') dueToday++;
       }
     }
-    return { active, all: problems.length, doing, overdue, soon, solved };
-  }, [problems]);
+    return { active, all: problems.length, doing, overdue, dueToday, soon, solved };
+  }, [problems, today]);
 
+  const query = search.trim().toLowerCase();
+  const hasQuery = Boolean(query);
+  const indexedText = useMemo(() => {
+    if (!hasQuery) return null;
+    const index = new Map<string, string>();
+    for (const p of problems) {
+      index.set(p.key, `${p.name} ${p.contestName} ${p.key} ${p.index} ${p.tags.join(' ')} ${p.notes}`.toLowerCase());
+    }
+    return index;
+  }, [problems, hasQuery]);
+  const sorted = useMemo(() => sortBy === 'priority' ? problems :
+    [...problems].sort((a, b) => compareProblems(a, b, sortBy)), [problems, sortBy]);
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return problems.filter((p) => {
+    const [minRating, maxRating] = ratingBand === 'all' ? [0, Infinity] : ratingBand.split('-').map(Number);
+    return sorted.filter((p) => {
       if (filter === 'active' && (p.status === 'Solved' || p.status === 'Skipped')) return false;
       if (filter === 'doing' && p.status !== 'In Progress') return false;
       if (filter === 'solved' && p.status !== 'Solved') return false;
-      if (filter === 'overdue' && dueUrgency(p.deadline, p.status) !== 'overdue') return false;
-      if (filter === 'soon') {
-        const u = dueUrgency(p.deadline, p.status);
-        if (u !== 'today' && u !== 'soon') return false;
+      if (filter === 'overdue' || filter === 'today' || filter === 'soon') {
+        const urgency = dueUrgency(p.deadline, p.status, today);
+        if (urgency !== filter && !(filter === 'soon' && urgency === 'today')) return false;
       }
-
-      if (ratingBand !== 'all') {
-        const [minS, maxS] = ratingBand.split('-').map(Number);
-        if (p.rating < minS || p.rating >= maxS) return false;
-      }
-
-      if (q) {
-        const hay = `${p.name} ${p.contestName} ${p.key} ${p.index} ${p.tags.join(' ')} ${p.notes}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      if (ratingBand !== 'all' && (p.rating < minRating || p.rating >= maxRating)) return false;
+      return !query || indexedText?.get(p.key)?.includes(query);
     });
-  }, [problems, filter, ratingBand, search]);
+  }, [sorted, filter, ratingBand, query, indexedText, today]);
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const page = Math.min(filters.page, pageCount - 1);
+  const start = page * PAGE_SIZE;
+  const end = Math.min(start + PAGE_SIZE, filtered.length);
+  const visible = filtered.slice(start, end);
 
   if (problems.length === 0 && !settings.handle) {
     return (
@@ -137,7 +177,7 @@ export function TrackerView({
   };
 
   const dueTitle = (p: Problem) => {
-    const diff = dayOffsetFromToday(p.deadline);
+    const diff = dayOffsetFromToday(p.deadline, today);
     if (diff === null || p.status === 'Solved' || p.status === 'Skipped') return p.deadline || '';
     if (diff < 0) return `${Math.abs(diff)}d overdue (${p.deadline})`;
     if (diff === 0) return `Due today (${p.deadline})`;
@@ -155,7 +195,7 @@ export function TrackerView({
               class="input"
               placeholder="Search problem, contest, tag, note…"
               value={search}
-              onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
+              onInput={(e) => changeFilters({ search: (e.target as HTMLInputElement).value })}
             />
             <span class="kbd-hint">/</span>
           </div>
@@ -163,7 +203,7 @@ export function TrackerView({
           <select
             class="select"
             value={ratingBand}
-            onChange={(e) => setRatingBand((e.target as HTMLSelectElement).value)}
+            onChange={(e) => changeFilters({ ratingBand: (e.target as HTMLSelectElement).value })}
             title="Filter by rating band"
           >
             <option value="all">All ratings</option>
@@ -179,11 +219,7 @@ export function TrackerView({
           <select
             class="select"
             value={sortBy}
-            onChange={(e) => {
-              const next = (e.target as HTMLSelectElement).value as SortBy;
-              setSortBy(next);
-              onSortChange(next);
-            }}
+            onChange={(e) => changeFilters({ sortBy: (e.target as HTMLSelectElement).value as SortBy })}
             title="Sort rows"
           >
             <option value="priority">Sort: Priority (next up)</option>
@@ -193,7 +229,7 @@ export function TrackerView({
             <option value="newest">Sort: Newest contest</option>
           </select>
 
-          <div class="dropdown-wrap" ref={menuWrapRef} onClick={(e) => e.stopPropagation()}>
+          <div class="dropdown-wrap" onClick={(e) => e.stopPropagation()}>
             <button class="btn" onClick={() => setPlanMenuOpen((o) => !o)}>
               📅 Plan deadlines ▾
             </button>
@@ -234,6 +270,7 @@ export function TrackerView({
               ['all', 'All', counts.all],
               ['doing', 'In Progress', counts.doing],
               ['overdue', 'Overdue', counts.overdue],
+              ['today', 'Due Today', counts.dueToday],
               ['soon', 'Due ≤3d', counts.soon],
               ['solved', 'Solved', counts.solved],
             ] as [QuickFilter, string, number][]).map(([id, label, cnt]) => (
@@ -241,7 +278,7 @@ export function TrackerView({
                 key={id}
                 class={`filter-pill ${filter === id ? 'active' : ''}`}
                 onClick={() => {
-                  setFilter(id);
+                  changeFilters({ filter: id });
                   if (id === 'active') onToggleHideSolved(true);
                   else if (id === 'all') onToggleHideSolved(false);
                 }}
@@ -252,13 +289,13 @@ export function TrackerView({
             ))}
           </div>
 
-          <span style={{ marginLeft: 'auto', fontSize: '0.84rem', color: 'var(--ink-muted)' }} class="mono">
-            Showing {filtered.length} of {problems.length}
+          <span class="tracker-count mono" aria-live="polite">
+            {filtered.length ? `${start + 1}–${end} of ${filtered.length}` : '0 matches'}
           </span>
         </div>
       </div>
 
-      <div class="table-wrap">
+      <div class="table-wrap" ref={tableWrap}>
         <table class="table">
           <thead>
             <tr>
@@ -281,9 +318,9 @@ export function TrackerView({
                 </td>
               </tr>
             ) : (
-              filtered.map((p) => {
+              visible.map((p) => {
                 const rColor = ratingColor(p.rating, settings.theme);
-                const urg = dueUrgency(p.deadline, p.status);
+                const urg = dueUrgency(p.deadline, p.status, today);
                 const nameCls =
                   p.status === 'Solved' ? 'prob-name solved' : p.status === 'Skipped' ? 'prob-name skipped' : 'prob-name';
                 return (
@@ -294,9 +331,10 @@ export function TrackerView({
                   >
                     <td>
                       <div class="prob-cell">
-                        <span class={nameCls} style={{ color: rColor }} title={p.name}>
+                        <button class={`${nameCls} prob-details`} style={{ color: rColor }} title={p.name} type="button"
+                          onClick={(event) => { event.stopPropagation(); onSelectProblem(p); }}>
                           {p.name}
-                        </span>
+                        </button>
                         {p.notes && (
                           <span title="Has notes" style={{ fontSize: '0.8rem', color: 'var(--ink-muted)', flexShrink: 0 }}>
                             📝
@@ -331,6 +369,7 @@ export function TrackerView({
                     <td onClick={(e) => e.stopPropagation()}>
                       <select
                         class={`status-select ${statusClass(p.status)}`}
+                        aria-label={`Status of ${p.name}`}
                         value={p.status}
                         onChange={(e) => onStatusChange(p.key, (e.target as HTMLSelectElement).value as ProblemStatus)}
                       >
@@ -353,7 +392,7 @@ export function TrackerView({
                     <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
                       <button
                         class="btn ghost sm"
-                        title="Start timer for this problem"
+                        title="Open in timer"
                         onClick={() => onStartTimer(p.key)}
                       >
                         ⏱
@@ -366,6 +405,13 @@ export function TrackerView({
           </tbody>
         </table>
       </div>
+      {pageCount > 1 && (
+        <nav class="tracker-pages" aria-label="Problem pages">
+          <button class="btn sm" disabled={page === 0} onClick={() => changeFilters({ page: page - 1 })}>Previous</button>
+          <span class="mono">Page {page + 1} of {pageCount}</span>
+          <button class="btn sm" disabled={page + 1 === pageCount} onClick={() => changeFilters({ page: page + 1 })}>Next</button>
+        </nav>
+      )}
     </div>
   );
 }

@@ -25,9 +25,11 @@ export function ProblemDrawer({
   const [timeMinutes, setTimeMinutes] = useState(0);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (problem) {
+      setError('');
       setStatus(problem.status);
       setDeadline(problem.deadline || '');
       setTimeMinutes(problem.timeMinutes || 0);
@@ -41,19 +43,30 @@ export function ProblemDrawer({
 
   const handleSave = async () => {
     setSaving(true);
+    setError('');
     try {
       const updated = await api.updateDetails(problem.key, notes, deadline, timeMinutes, status);
       onUpdated(updated);
       onClose();
+    } catch (error) {
+      setError(String(error));
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async () => {
-    await api.deleteProblem(problem.key);
-    onDeleted(problem.key);
-    onClose();
+    setSaving(true);
+    setError('');
+    try {
+      await api.deleteProblem(problem.key);
+      onDeleted(problem.key);
+      onClose();
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -76,7 +89,7 @@ export function ProblemDrawer({
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button class="btn primary sm" onClick={() => onStartTimer(problem.key)}>
-            ⏱ Start Timer
+            ⏱ Open in Timer
           </button>
           <button class="btn sm" onClick={() => api.openExternalURL(problem.problemUrl)}>
             Open Problem ↗
@@ -86,6 +99,7 @@ export function ProblemDrawer({
           </button>
         </div>
 
+        {error && <p class="field-help" role="alert" style={{ color: 'var(--overdue-fg)' }}>{error}</p>}
         <div class="form-grid">
           <div class="field">
             <label class="field-label">Status</label>

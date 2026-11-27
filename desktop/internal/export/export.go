@@ -33,7 +33,7 @@ func ExportJSON(store *db.Store) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	topics, err := store.ListStudyTopics()
+	topics, err := store.ListAllStudyTopics()
 	if err != nil {
 		return nil, err
 	}
@@ -76,34 +76,62 @@ func ImportJSON(store *db.Store, data []byte) (model.ImportResult, error) {
 		}
 		if err := store.UpsertStudyTopic(t); err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("topic %s: %v", t.Name, err))
+			res.Skipped++
+		} else {
+			res.Imported++
 		}
 	}
 	if len(payload.StudySessions) > 0 {
-		existing, _ := store.ListStudySessions()
-		seen := make(map[string]bool, len(existing))
-		sessionSig := func(s model.StudySession) string {
-			return fmt.Sprintf("%s|%s|%s|%d|%s", s.Kind, s.RefKey, s.StudyDate, s.Minutes, s.CreatedAt)
+		existing, err := store.ListStudySessions()
+		if err != nil {
+			return res, err
 		}
+		seenIDs := make(map[string]bool, len(existing))
+		seenLegacy := make(map[string]bool, len(existing))
 		for _, s := range existing {
-			seen[sessionSig(s)] = true
+			seenIDs[s.ClientID] = true
+			seenLegacy[model.LegacyStudySessionID(s)] = true
 		}
 		for _, s := range payload.StudySessions {
 			if s.Minutes <= 0 {
 				continue
 			}
-			sig := sessionSig(s)
-			if seen[sig] {
+			legacyID := model.LegacyStudySessionID(s)
+			s.ClientID = strings.TrimSpace(s.ClientID)
+			if s.ClientID == "" {
+				if seenLegacy[legacyID] {
+					continue
+				}
+				s.ClientID = legacyID
+			}
+			if seenIDs[s.ClientID] {
 				continue
 			}
-			seen[sig] = true
-			if _, err := store.AddStudySession(s); err != nil {
+			_, inserted, err := store.InsertStudySessionIfAbsent(s)
+			if err != nil {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("session %s: %v", s.Title, err))
+				res.Skipped++
+				continue
+			}
+			seenIDs[s.ClientID] = true
+			seenLegacy[legacyID] = true
+			if inserted {
+				res.Imported++
 			}
 		}
 	}
 	if payload.Settings.Handle != "" || payload.Settings.GoalDay > 0 {
-		if _, err := store.SaveSettings(payload.Settings); err != nil {
+		existing, err := store.GetSettings()
+		if err != nil {
+			return res, err
+		}
+		next := payload.Settings
+		next.CloudSyncEnabled, next.CloudGistID, next.CloudPWAURL = existing.CloudSyncEnabled, existing.CloudGistID, existing.CloudPWAURL
+		next.RemoteEnabled, next.RemotePort = existing.RemoteEnabled, existing.RemotePort
+		if _, err := store.SaveSettings(next); err != nil {
 			res.Warnings = append(res.Warnings, "settings not restored: "+err.Error())
+		} else {
+			res.SettingsRestored = true
 		}
 	}
 	return res, nil

@@ -27,25 +27,39 @@ func (a *App) restoreInitialTimer() {
 			}
 		}
 	}
-	a.ensureDefaultTimerSelection()
+}
+
+func (a *App) selectTimerFromWorkspace(workspace model.Workspace) {
+	for _, problem := range workspace.Problems {
+		if problem.Status == model.StatusTodo || problem.Status == model.StatusDoing {
+			_ = a.timerEngine.Select(problem.Key, problem.Name, problem.Rating)
+			return
+		}
+	}
+	if len(workspace.StudyTopics) > 0 {
+		topic := workspace.StudyTopics[0]
+		_ = a.timerEngine.SelectTarget(model.TimerKindTopic, topic.ID, topic.Name, topic.Category, topic.Color, 0)
+	}
 }
 
 func (a *App) ensureDefaultTimerSelection() {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
+	a.selectDefaultTimer()
+}
+
+func (a *App) selectDefaultTimer() {
 	cur := a.timerEngine.State()
 	if cur.Key != "" {
 		return
 	}
 	cfg, err := a.store.GetSettings()
 	if err == nil {
-		if problems, err := a.store.ListProblems(); err == nil && len(problems) > 0 {
+		if problems, err := a.store.ListPendingProblems(); err == nil && len(problems) > 0 {
 			seed, _ := a.store.GetMeta("shuffle_seed")
-			planner.SortProblems(problems, model.SortPriority, cfg.PlanOrder, seed)
-			for _, p := range problems {
-				if p.Status == model.StatusDoing || p.Status == model.StatusTodo {
-					_ = a.timerEngine.SelectTarget(model.TimerKindProblem, p.Key, p.Name, "Codeforces", "#f59e0b", p.Rating)
-					return
-				}
-			}
+			p := planner.NextProblems(problems, cfg.PlanOrder, seed, 1)[0]
+			_ = a.timerEngine.SelectTarget(model.TimerKindProblem, p.Key, p.Name, "Codeforces", "#f59e0b", p.Rating)
+			return
 		}
 	}
 	if topics, err := a.store.ListStudyTopics(); err == nil && len(topics) > 0 {
@@ -55,17 +69,32 @@ func (a *App) ensureDefaultTimerSelection() {
 }
 
 func (a *App) timerLoop() {
-	ticker := time.NewTicker(1 * time.Second)
+	ticker := time.NewTicker(time.Second)
+	ticker.Stop()
 	defer ticker.Stop()
-
+	var tick <-chan time.Time
+	updateTicker := func() {
+		running := a.timerEngine.Running()
+		if running && tick == nil {
+			ticker.Reset(time.Second)
+			tick = ticker.C
+		} else if !running && tick != nil {
+			ticker.Stop()
+			tick = nil
+		}
+	}
+	updateTicker()
 	pulse := false
 	for {
 		select {
 		case <-a.stopAuto:
 			return
-		case <-ticker.C:
+		case <-a.timerWake:
+			updateTicker()
+		case <-tick:
 			justTriggered, snap := a.timerEngine.CheckOvertime(a.syncedNow())
 			if !snap.Running {
+				updateTicker()
 				continue
 			}
 			pulse = !pulse
@@ -96,6 +125,8 @@ func (a *App) GetTimerSnapshot() model.TimerSnapshot {
 }
 
 func (a *App) TimerSelect(key string) (model.TimerSnapshot, error) {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	if key == "" {
 		return a.timerEngine.Snapshot(a.syncedNow()), nil
 	}
@@ -111,6 +142,8 @@ func (a *App) TimerSelect(key string) (model.TimerSnapshot, error) {
 }
 
 func (a *App) TimerSelectTopic(topicID string) (model.TimerSnapshot, error) {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	if topicID == "" {
 		return a.timerEngine.Snapshot(a.syncedNow()), nil
 	}
@@ -126,9 +159,11 @@ func (a *App) TimerSelectTopic(topicID string) (model.TimerSnapshot, error) {
 }
 
 func (a *App) TimerToggle() (model.TimerSnapshot, error) {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	st := a.timerEngine.State()
 	if st.Key == "" {
-		a.ensureDefaultTimerSelection()
+		a.selectDefaultTimer()
 		st = a.timerEngine.State()
 		if st.Key == "" {
 			return model.TimerSnapshot{}, fmt.Errorf("no study topic or problem selected")
@@ -146,101 +181,57 @@ func (a *App) TimerToggle() (model.TimerSnapshot, error) {
 }
 
 func (a *App) TimerReset() model.TimerSnapshot {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	_ = a.timerEngine.Reset()
 	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot()
 }
 
 func (a *App) TimerSetMode(mode string) model.TimerSnapshot {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	_ = a.timerEngine.SetMode(mode, a.syncedNow())
 	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot()
 }
 
 func (a *App) TimerSetLimit(limitMin int) model.TimerSnapshot {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	_ = a.timerEngine.SetLimit(limitMin, a.syncedNow())
 	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot()
 }
 
 func (a *App) TimerSaveCurrent(markSolved bool) (model.TimerSaveResult, error) {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	now := a.syncedNow()
-	cur := a.timerEngine.State()
-	allowZero := markSolved && cur.Kind != model.TimerKindTopic
-	kind, key, _, _, _, mins, err := a.timerEngine.ConsumeTargetForSave(now, allowZero)
-	if err != nil {
-		return model.TimerSaveResult{}, err
-	}
 	today := now.In(time.Local).Format("2006-01-02")
-
-	if kind == model.TimerKindTopic {
-		t, err := a.store.AddStudyTopicTime(key, mins)
-		if err != nil {
-			return model.TimerSaveResult{}, err
-		}
-		var sessPtr *model.StudySession
-		if mins > 0 {
-			if sess, sErr := a.store.AddStudySession(model.StudySession{
-				Kind:      model.TimerKindTopic,
-				RefKey:    key,
-				Title:     t.Name,
-				Category:  t.Category,
-				Color:     t.Color,
-				StudyDate: today,
-				Minutes:   mins,
-			}); sErr == nil {
-				sessPtr = &sess
-			}
-		}
-		a.timerEngine.UpdateTargetMeta(model.TimerKindTopic, key, t.Name, t.Category, t.Color, 0)
-		a.touchAndSaveTimerState()
-		a.emitTimerSnapshot()
-		a.emitDataRefresh()
-		return model.TimerSaveResult{
-			Kind:         kind,
-			MinutesSaved: mins,
-			TotalMinutes: t.TotalMinutes,
-			Title:        t.Name,
-			MarkedSolved: false,
-			Topic:        &t,
-			Session:      sessPtr,
-		}, nil
-	}
-
-	p, err := a.store.AddProblemTime(key, mins, markSolved)
+	var result model.TimerSaveResult
+	err := a.timerEngine.Save(now, markSolved, a.cloudSync.EnsureDeviceID(), func(next model.TimerState, minutes int, solved bool) error {
+		var err error
+		result, err = a.store.SaveTimerStudy(next, minutes, solved, today)
+		return err
+	})
 	if err != nil {
 		return model.TimerSaveResult{}, err
 	}
-	var sessPtr *model.StudySession
-	if mins > 0 {
-		if sess, sErr := a.store.AddStudySession(model.StudySession{
-			Kind:      model.TimerKindProblem,
-			RefKey:    p.Key,
-			Title:     p.Name,
-			Category:  "Codeforces",
-			Color:     "#f59e0b",
-			StudyDate: today,
-			Minutes:   mins,
-		}); sErr == nil {
-			sessPtr = &sess
-		}
-	}
-	if markSolved {
+	if result.MarkedSolved {
 		_ = a.timerEngine.Select("", "", 0)
-		a.ensureDefaultTimerSelection()
+		a.selectDefaultTimer()
+		if a.timerEngine.State().Key == "" {
+			problem := result.Problem
+			_ = a.timerEngine.Select(problem.Key, problem.Name, problem.Rating)
+		}
+		a.touchAndSaveTimerState()
+	} else {
+		a.scheduleCloudSyncFast()
 	}
-	a.touchAndSaveTimerState()
 	a.emitTimerSnapshot()
 	a.emitDataRefresh()
-	return model.TimerSaveResult{
-		Kind:         kind,
-		MinutesSaved: mins,
-		TotalMinutes: p.TimeMinutes,
-		Title:        p.Name,
-		MarkedSolved: markSolved,
-		Problem:      &p,
-		Session:      sessPtr,
-	}, nil
+	return result, nil
 }
 
 func (a *App) ListStudyTopics() ([]model.StudyTopic, error) {
@@ -268,6 +259,8 @@ func (a *App) UpdateStudyTopic(id, name, category, color string) (model.StudyTop
 }
 
 func (a *App) DeleteStudyTopic(id string) error {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	if err := a.store.DeleteStudyTopic(id); err != nil {
 		return err
 	}
@@ -275,8 +268,8 @@ func (a *App) DeleteStudyTopic(id string) error {
 	if st.Kind == model.TimerKindTopic && st.Key == id {
 		a.timerEngine.Reset()
 		_ = a.timerEngine.Select("", "", 0)
-		_ = a.store.ClearTimerState()
-		a.ensureDefaultTimerSelection()
+		a.selectDefaultTimer()
+		a.touchAndSaveTimerState()
 		a.emitTimerSnapshot()
 	}
 	a.emitDataRefresh()
@@ -289,43 +282,18 @@ func (a *App) LogManualStudySession(
 	minutes int,
 	notes string,
 ) (model.StudySession, error) {
-	if minutes <= 0 {
-		return model.StudySession{}, fmt.Errorf("minutes must be positive")
-	}
-	if strings.TrimSpace(studyDate) == "" {
-		studyDate = time.Now().In(time.Local).Format("2006-01-02")
-	}
-
-	if kind == model.TimerKindProblem && refKey != "" {
-		if p, err := a.store.GetProblem(refKey); err == nil {
-			title = p.Name
-			category = "Codeforces"
-			color = "#f59e0b"
-			_, _ = a.store.AddProblemTime(refKey, minutes, false)
-		}
-	} else {
+	if kind != model.TimerKindProblem || strings.TrimSpace(refKey) == "" {
 		kind = model.TimerKindTopic
-		if refKey != "" {
-			if t, err := a.store.GetStudyTopic(refKey); err == nil {
-				title = t.Name
-				category = t.Category
-				color = t.Color
-				_, _ = a.store.AddStudyTopicTime(refKey, minutes)
-			}
-		}
 	}
-
-	sess, err := a.store.AddStudySession(model.StudySession{
-		Kind:      kind,
-		RefKey:    refKey,
-		Title:     title,
-		Category:  category,
-		Color:     color,
-		StudyDate: studyDate,
-		Minutes:   minutes,
-		Notes:     notes,
+	return a.LogRemoteStudySession(model.StudySession{
+		Kind: kind, RefKey: refKey, Title: title, Category: category, Color: color,
+		StudyDate: studyDate, Minutes: minutes, Notes: notes,
 	})
-	if err == nil {
+}
+
+func (a *App) LogRemoteStudySession(session model.StudySession) (model.StudySession, error) {
+	sess, inserted, err := a.store.RecordStudySession(session)
+	if inserted {
 		a.emitDataRefresh()
 		a.scheduleCloudSync()
 	}

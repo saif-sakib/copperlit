@@ -86,15 +86,16 @@ type statusRow struct {
 }
 
 type statusResp struct {
-	Data []statusRow `json:"data"`
+	Data            []statusRow `json:"data"`
+	RecordsFiltered int         `json:"recordsFiltered"`
 }
 
 var cfProbNumRe = regexp.MustCompile(`^(\d+)([A-Z][0-9]?)$`)
 
-func (c *Client) FetchAttempts(username, password string) (solved map[string]bool, tried map[string]bool, err error) {
+func (c *Client) FetchAttempts(username, password string) (solved map[string]bool, tried map[string]bool, complete bool, err error) {
 	cookie, err := c.Login(username, password)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	solved = make(map[string]bool)
 	tried = make(map[string]bool)
@@ -105,7 +106,7 @@ func (c *Client) FetchAttempts(username, password string) (solved map[string]boo
 			strings.TrimRight(c.BaseURL, "/"), page*pageSize, pageSize, url.QueryEscape(username))
 		req, err := http.NewRequest(http.MethodGet, u, nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		req.Header.Set("Cookie", cookie)
 		req.Header.Set("Accept", "application/json")
@@ -113,23 +114,23 @@ func (c *Client) FetchAttempts(username, password string) (solved map[string]boo
 
 		resp, err := c.HTTP.Do(req)
 		if err != nil {
-			return nil, nil, fmt.Errorf("vjudge status: %w", err)
+			return nil, nil, false, fmt.Errorf("vjudge status: %w", err)
 		}
 		body, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return nil, nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+			return nil, nil, false, fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
 		if readErr != nil {
-			return nil, nil, readErr
+			return nil, nil, false, readErr
 		}
 
 		var parsed statusResp
 		if err := json.Unmarshal(body, &parsed); err != nil {
-			return nil, nil, errors.New("unexpected Vjudge response")
+			return nil, nil, false, errors.New("unexpected Vjudge response")
 		}
-		if len(parsed.Data) == 0 {
-			break
+		if parsed.Data == nil {
+			return nil, nil, false, errors.New("Vjudge returned no submission history")
 		}
 		for _, r := range parsed.Data {
 			if !strings.EqualFold(r.OJ, "codeforces") {
@@ -141,14 +142,22 @@ func (c *Client) FetchAttempts(username, password string) (solved map[string]boo
 			}
 			key := m[1] + "#" + m[2]
 			tried[key] = true
-			if strings.Contains(strings.ToLower(r.Status), "accepted") {
+			if strings.EqualFold(strings.TrimSpace(r.Status), "accepted") {
 				solved[key] = true
 			}
 		}
+		if len(parsed.Data) == 0 ||
+			(parsed.RecordsFiltered > 0 && page*pageSize+len(parsed.Data) >= parsed.RecordsFiltered) ||
+			(parsed.RecordsFiltered == 0 && len(parsed.Data) < pageSize) {
+			return solved, tried, true, nil
+		}
 		if len(parsed.Data) < pageSize {
+			// The server capped the requested page and reported more history.
 			break
 		}
-		time.Sleep(300 * time.Millisecond)
+		if page < 5 {
+			time.Sleep(300 * time.Millisecond)
+		}
 	}
-	return solved, tried, nil
+	return solved, tried, false, nil
 }

@@ -14,7 +14,6 @@ export function SettingsView({
   onDisconnectVjudge,
   onOpenRemote,
   onSyncCloud,
-  onImported,
   notifyToast,
 }: {
   settings: Settings;
@@ -28,7 +27,6 @@ export function SettingsView({
   onDisconnectVjudge: () => Promise<void>;
   onOpenRemote: () => void;
   onSyncCloud: () => Promise<void>;
-  onImported: () => Promise<void>;
   notifyToast: (msg: string, kind?: 'info' | 'ok' | 'err', title?: string) => void;
 }) {
   const [form, setForm] = useState<Settings>(settings);
@@ -43,6 +41,8 @@ export function SettingsView({
     setSaving(true);
     try {
       await onSave(form);
+    } catch (error) {
+      notifyToast(String(error), 'err', 'Settings save failed');
     } finally {
       setSaving(false);
     }
@@ -421,7 +421,6 @@ export function SettingsView({
                 try {
                   const res = await api.importSheetsCSV();
                   if (res.imported > 0 || res.skipped > 0) {
-                    await onImported();
                     notifyToast(`Imported ${res.imported} problems (${res.skipped} skipped)`, 'ok', 'Sheets CSV Imported');
                   }
                 } catch (err: any) {
@@ -453,9 +452,11 @@ export function SettingsView({
               onClick={async () => {
                 try {
                   const res = await api.importBackupJSON();
-                  if (res.imported > 0 || res.skipped > 0) {
-                    await onImported();
-                    notifyToast(`Restored ${res.imported} problems`, 'ok', 'Backup Restored');
+                  const warnings = res.warnings || [];
+                  if (res.imported > 0 || res.settingsRestored || res.skipped > 0 || warnings.length > 0) {
+                    const restored = [res.imported > 0 ? `${res.imported} records` : '', res.settingsRestored ? 'settings' : ''].filter(Boolean).join(' and ');
+                    const message = [restored ? `Restored ${restored}` : 'No records restored', ...warnings].join(' · ');
+                    notifyToast(message, warnings.length > 0 || res.skipped > 0 ? 'info' : 'ok', 'Backup Restore');
                   }
                 } catch (err: any) {
                   notifyToast(err?.message || String(err), 'err', 'Restore Failed');

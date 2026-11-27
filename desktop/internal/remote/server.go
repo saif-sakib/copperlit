@@ -45,9 +45,14 @@ type OfflinePushResult struct {
 	State           StatePayload `json:"state"`
 }
 
+type LiveState struct {
+	TimerState    *model.TimerState   `json:"timerState"`
+	TimerSnapshot model.TimerSnapshot `json:"timerSnapshot"`
+	DataVersion   string              `json:"dataVersion"`
+}
+
 type StatePayload struct {
-	TimerState      *model.TimerState    `json:"timerState,omitempty"`
-	TimerSnapshot   model.TimerSnapshot  `json:"timerSnapshot"`
+	LiveState
 	Stats           model.DashboardStats `json:"stats"`
 	StudyTopics     []model.StudyTopic   `json:"studyTopics"`
 	Problems        []model.Problem      `json:"problems"`
@@ -60,6 +65,7 @@ type StatePayload struct {
 
 type Backend interface {
 	RemoteState() (StatePayload, error)
+	RemoteLiveState() LiveState
 	TimerToggle() (model.TimerSnapshot, error)
 	TimerReset() model.TimerSnapshot
 	TimerSetMode(mode string) model.TimerSnapshot
@@ -68,11 +74,7 @@ type Backend interface {
 	TimerSelectTopic(topicID string) (model.TimerSnapshot, error)
 	TimerSaveCurrent(markSolved bool) (model.TimerSaveResult, error)
 	CreateStudyTopic(name, category, color string) (model.StudyTopic, error)
-	LogManualStudySession(
-		kind, refKey, title, category, color, studyDate string,
-		minutes int,
-		notes string,
-	) (model.StudySession, error)
+	LogRemoteStudySession(model.StudySession) (model.StudySession, error)
 	PushOfflineBatch(batch OfflinePushBatch) (OfflinePushResult, error)
 	SyncNow() (model.SyncResult, error)
 }
@@ -106,7 +108,7 @@ func GenerateToken() string {
 	if _, err := rand.Read(rnd); err != nil {
 		now := time.Now().UnixNano()
 		for i := range buf {
-			buf[i] = alphabet[(int(now>>(uint(i)*3))&31)]
+			buf[i] = alphabet[(int(now>>(uint(i)*3)) & 31)]
 		}
 		return string(buf)
 	}
@@ -304,6 +306,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /icon.png", s.handleIcon)
 
 	mux.HandleFunc("GET /api/state", s.requireAuth(s.handleGetState))
+	mux.HandleFunc("GET /api/live", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.backend.RemoteLiveState())
+	}))
 	mux.HandleFunc("POST /api/timer/toggle", s.requireAuth(s.handleTimerToggle))
 	mux.HandleFunc("POST /api/timer/reset", s.requireAuth(s.handleTimerReset))
 	mux.HandleFunc("POST /api/timer/save", s.requireAuth(s.handleTimerSave))
@@ -486,23 +491,14 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogSession(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Kind      string `json:"kind"`
-		RefKey    string `json:"refKey"`
-		Title     string `json:"title"`
-		Category  string `json:"category"`
-		Color     string `json:"color"`
-		StudyDate string `json:"studyDate"`
-		Minutes   int    `json:"minutes"`
-		Notes     string `json:"notes"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&body); err != nil {
+	var session model.StudySession
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&session); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	sess, err := s.backend.LogManualStudySession(
-		body.Kind, body.RefKey, body.Title, body.Category, body.Color, body.StudyDate, body.Minutes, body.Notes,
-	)
+	session.ID = 0
+	session.CreatedAt = ""
+	sess, err := s.backend.LogRemoteStudySession(session)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -525,6 +521,7 @@ func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 	res, err := s.backend.SyncNow()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

@@ -1,9 +1,13 @@
 package main
 
 import (
+	"net"
 	"testing"
+	"time"
 
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/db"
+	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
+	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/remote"
 )
 
 func TestSaveSettingsPreservesCloudAndRemoteConfig(t *testing.T) {
@@ -81,5 +85,64 @@ func TestQuitAppMarksQuittingAndAllowsBeforeClose(t *testing.T) {
 	}
 	if app.beforeClose(nil) {
 		t.Fatal("expected beforeClose to return false once quitting=true even with MinimizeToTray=true")
+	}
+}
+
+func TestOfflineSolveAndStudySessionSurviveRetry(t *testing.T) {
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	app := NewApp(store, nil)
+
+	now := time.Now()
+	const key = "2042#C"
+	problem := model.Problem{
+		Key: key, ContestID: 2042, Index: "C", Name: "Test Problem",
+		Status: model.StatusTodo, UpdatedAt: now.Add(-time.Hour).UTC().Format(time.RFC3339),
+	}
+	if _, err := store.InsertProblemsIgnore([]model.Problem{problem}); err != nil {
+		t.Fatal(err)
+	}
+	timestamp := now.Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+	batch := remote.OfflinePushBatch{
+		ProblemStatuses: []remote.OfflineProblemStatus{{Key: key, Status: model.StatusSolved, UpdatedAt: timestamp, SolvedAt: timestamp}},
+		Sessions:        []model.StudySession{{ClientID: "phone-session", RefKey: key, Kind: model.TimerKindProblem, Minutes: 30}},
+	}
+	initialVersion := app.RemoteLiveState().DataVersion
+	first, err := app.PushOfflineBatch(batch)
+	if err != nil || first.AppliedSessions != 1 || first.AppliedProblems != 1 || first.State.DataVersion == initialVersion {
+		t.Fatalf("first push: %+v, %v", first, err)
+	}
+	retry, err := app.PushOfflineBatch(batch)
+	if err != nil || retry.AppliedSessions != 0 || retry.AppliedProblems != 0 {
+		t.Fatalf("retry: %+v, %v", retry, err)
+	}
+	saved, err := store.GetProblem(key)
+	if err != nil || saved.Status != model.StatusSolved || saved.TimeMinutes != 30 {
+		t.Fatalf("saved problem: %+v, %v", saved, err)
+	}
+}
+
+func TestUnavailableRemotePortDoesNotSaveBrokenConfiguration(t *testing.T) {
+	busy, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	app := NewApp(store, nil)
+	defer app.remoteSrv.Stop()
+	if _, err := app.SetRemoteConfig(true, busy.Addr().(*net.TCPAddr).Port); err == nil {
+		t.Fatal("occupied port was accepted")
+	}
+	settings, err := store.GetSettings()
+	if err != nil || settings.RemoteEnabled || app.GetRemoteStatus().Running {
+		t.Fatalf("failed bind changed remote configuration: %+v, %v", settings, err)
 	}
 }

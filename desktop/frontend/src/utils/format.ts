@@ -30,27 +30,26 @@ export function todayISO(): string {
   return `${y}-${m}-${day}`;
 }
 
-export function dayOffsetFromToday(isoDate: string): number | null {
+export function dayOffsetFromToday(isoDate: string, today = todayISO()): number | null {
   if (!isoDate) return null;
-  const parts = isoDate.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(isNaN)) return null;
-  const now = new Date();
-  const a = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  const b = Date.UTC(parts[0], parts[1] - 1, parts[2]);
-  return Math.round((b - a) / 86400000);
+  const a = Date.parse(today);
+  const b = Date.parse(isoDate);
+  return Number.isFinite(b) ? Math.round((b - a) / 86400000) : null;
 }
+
+const dueDateFormatter = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: '2-digit', month: 'short' });
 
 export function formatDueShort(isoDate: string): string {
   if (!isoDate) return '—';
   const parts = isoDate.split('-').map(Number);
   if (parts.length !== 3 || parts.some(isNaN)) return isoDate;
   const d = new Date(parts[0], parts[1] - 1, parts[2]);
-  return d.toLocaleDateString(undefined, { weekday: 'short', day: '2-digit', month: 'short' });
+  return dueDateFormatter.format(d);
 }
 
-export function dueUrgency(isoDate: string, status: string): 'overdue' | 'today' | 'soon' | 'normal' | 'muted' {
+export function dueUrgency(isoDate: string, status: string, today?: string): 'overdue' | 'today' | 'soon' | 'normal' | 'muted' {
   if (status === 'Solved' || status === 'Skipped') return 'muted';
-  const diff = dayOffsetFromToday(isoDate);
+  const diff = dayOffsetFromToday(isoDate, today);
   if (diff === null) return 'normal';
   if (diff < 0) return 'overdue';
   if (diff === 0) return 'today';

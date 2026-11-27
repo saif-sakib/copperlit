@@ -133,20 +133,20 @@ func portableSettingsChanged(a, b model.Settings) bool {
 
 func (s *Store) SaveSettings(cfg model.Settings) (model.Settings, error) {
 	prev, prevErr := s.GetSettings()
-	saved, err := s.saveSettingsRaw(cfg)
+	saved, err := saveSettingsRaw(s.db, cfg)
 	if err != nil {
 		return saved, err
 	}
 	existingTS, _ := s.GetMeta("settings_updated_at")
 	if prevErr != nil || existingTS == "" || portableSettingsChanged(prev, saved) {
-		_ = s.SetMeta("settings_updated_at", time.Now().UTC().Format(time.RFC3339))
+		_ = s.SetMeta("settings_updated_at", time.Now().UTC().Format(time.RFC3339Nano))
 	}
 	return saved, nil
 }
 
 // SaveSettingsPreserveTimestamp updates settings during cloud sync without artificially bumping settings_updated_at.
 func (s *Store) SaveSettingsPreserveTimestamp(cfg model.Settings, updatedAt string) (model.Settings, error) {
-	saved, err := s.saveSettingsRaw(cfg)
+	saved, err := saveSettingsRaw(s.db, cfg)
 	if err != nil {
 		return saved, err
 	}
@@ -156,8 +156,9 @@ func (s *Store) SaveSettingsPreserveTimestamp(cfg model.Settings, updatedAt stri
 	return saved, nil
 }
 
-func (s *Store) saveSettingsRaw(cfg model.Settings) (model.Settings, error) {
+func saveSettingsRaw(exec executor, cfg model.Settings) (model.Settings, error) {
 	cfg.Handle = strings.TrimSpace(cfg.Handle)
+	cfg.TrackFrom = strings.TrimSpace(cfg.TrackFrom)
 	if cfg.TrackFrom == "" {
 		cfg.TrackFrom = "2025-01-01"
 	}
@@ -191,7 +192,7 @@ func (s *Store) saveSettingsRaw(cfg model.Settings) (model.Settings, error) {
 		cfg.CloudPWAURL = model.DefaultCloudPWAURL
 	}
 
-	_, err := s.db.Exec(`
+	_, err := exec.Exec(`
 UPDATE settings SET
 	handle = ?, track_from = ?, indices = ?, include_contests = ?, exclude_contests = ?,
 	goal_day = ?, goal_week = ?, goal_study_min = ?, plan_mode = ?, plan_order = ?, auto_solve = ?,
@@ -211,5 +212,5 @@ WHERE id = 1`,
 	if err != nil {
 		return cfg, fmt.Errorf("save settings: %w", err)
 	}
-	return s.GetSettings()
+	return cfg, nil
 }

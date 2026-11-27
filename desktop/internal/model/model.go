@@ -1,6 +1,8 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -8,6 +10,13 @@ import (
 const AppVersion = "1.0.0"
 const CFBaseURL = "https://codeforces.com"
 const DefaultCloudPWAURL = "https://saif-sakib.github.io/upsolve_tracker/"
+
+// LegacyStudySessionID identifies a session created before client IDs were stored.
+func LegacyStudySessionID(s StudySession) string {
+	key := fmt.Sprintf("%s|%s|%s|%d|%s", s.Kind, s.RefKey, s.StudyDate, s.Minutes, s.CreatedAt)
+	sum := sha256.Sum256([]byte(key))
+	return "legacy-" + hex.EncodeToString(sum[:8])
+}
 
 const (
 	StatusTodo    = "Todo"
@@ -93,24 +102,24 @@ type Problem struct {
 }
 
 type Settings struct {
-	Handle               string `json:"handle"`
-	TrackFrom            string `json:"trackFrom"`
-	Indices              string `json:"indices"`
-	IncludeContests      string `json:"includeContests"`
-	ExcludeContests      string `json:"excludeContests"`
+	Handle               string  `json:"handle"`
+	TrackFrom            string  `json:"trackFrom"`
+	Indices              string  `json:"indices"`
+	IncludeContests      string  `json:"includeContests"`
+	ExcludeContests      string  `json:"excludeContests"`
 	GoalDay              int     `json:"goalDay"`
 	GoalWeek             int     `json:"goalWeek"`
 	GoalStudyMin         int     `json:"goalStudyMin"`
 	PlanMode             string  `json:"planMode"`
-	PlanOrder            string `json:"planOrder"`
-	AutoSolve            bool   `json:"autoSolve"`
-	ImportTried          bool   `json:"importTried"`
-	TriedMinRating       int    `json:"triedMinRating"`
-	ImportVjudge         bool   `json:"importVjudge"`
-	HideSolved           bool   `json:"hideSolved"`
-	Theme                string `json:"theme"`
-	AutoSyncOnLaunch     bool   `json:"autoSyncOnLaunch"`
-	AutoSyncMinutes      int    `json:"autoSyncMinutes"`
+	PlanOrder            string  `json:"planOrder"`
+	AutoSolve            bool    `json:"autoSolve"`
+	ImportTried          bool    `json:"importTried"`
+	TriedMinRating       int     `json:"triedMinRating"`
+	ImportVjudge         bool    `json:"importVjudge"`
+	HideSolved           bool    `json:"hideSolved"`
+	Theme                string  `json:"theme"`
+	AutoSyncOnLaunch     bool    `json:"autoSyncOnLaunch"`
+	AutoSyncMinutes      int     `json:"autoSyncMinutes"`
 	NotificationsEnabled bool    `json:"notificationsEnabled"`
 	SoundEnabled         bool    `json:"soundEnabled"`
 	MinimizeToTray       bool    `json:"minimizeToTray"`
@@ -152,21 +161,22 @@ type CloudSyncStatus struct {
 }
 
 type CloudSyncResult struct {
-	PulledProblems int    `json:"pulledProblems"`
-	PulledTopics   int    `json:"pulledTopics"`
-	PulledSessions int    `json:"pulledSessions"`
-	PushedChanges  bool   `json:"pushedChanges"`
-	DeletedItems   int    `json:"deletedItems"`
-	TimerUpdated   bool   `json:"timerUpdated"`
-	NotModified    bool   `json:"notModified,omitempty"`
-	Summary        string `json:"summary"`
-	LastSyncAt     string `json:"lastSyncAt"`
+	PulledProblems  int    `json:"pulledProblems"`
+	PulledTopics    int    `json:"pulledTopics"`
+	PulledSessions  int    `json:"pulledSessions"`
+	PushedChanges   bool   `json:"pushedChanges"`
+	DeletedItems    int    `json:"deletedItems"`
+	TimerUpdated    bool   `json:"timerUpdated"`
+	SettingsUpdated bool   `json:"settingsUpdated"`
+	NotModified     bool   `json:"notModified,omitempty"`
+	Summary         string `json:"summary"`
+	LastSyncAt      string `json:"lastSyncAt"`
 }
 
 type Tombstone struct {
 	EntityType string `json:"entityType"` // "problem", "topic", "session"
 	EntityKey  string `json:"entityKey"`
-	DeletedAt  string `json:"deletedAt"`  // RFC3339 UTC
+	DeletedAt  string `json:"deletedAt"` // RFC3339 UTC
 }
 
 func DefaultSettings() Settings {
@@ -285,16 +295,16 @@ type SyncProgress struct {
 }
 
 type SyncResult struct {
-	Added       int      `json:"added"`
-	Tried       int      `json:"tried"`
-	Vjudge      int      `json:"vjudge"`
-	Refreshed   int      `json:"refreshed"`
-	AutoSolved  int      `json:"autoSolved"`
-	Reverted    int      `json:"reverted"`
-	Scheduled   int      `json:"scheduled"`
-	Warnings    []string `json:"warnings"`
-	Summary     string   `json:"summary"`
-	LastSyncAt  string   `json:"lastSyncAt"`
+	Added      int      `json:"added"`
+	Tried      int      `json:"tried"`
+	Vjudge     int      `json:"vjudge"`
+	Refreshed  int      `json:"refreshed"`
+	AutoSolved int      `json:"autoSolved"`
+	Reverted   int      `json:"reverted"`
+	Scheduled  int      `json:"scheduled"`
+	Warnings   []string `json:"warnings"`
+	Summary    string   `json:"summary"`
+	LastSyncAt string   `json:"lastSyncAt"`
 }
 
 type RatingBandStat struct {
@@ -356,24 +366,26 @@ type VjudgeStatus struct {
 	Username  string `json:"username"`
 }
 
+type Workspace struct {
+	Problems    []Problem    `json:"problems"`
+	StudyTopics []StudyTopic `json:"studyTopics"`
+}
+
 type Bootstrap struct {
-	AppVersion      string          `json:"appVersion"`
-	Settings        Settings        `json:"settings"`
-	Problems        []Problem       `json:"problems"`
-	StudyTopics     []StudyTopic    `json:"studyTopics"`
-	Stats           DashboardStats  `json:"stats"`
-	TimerState      *TimerState     `json:"timerState"`
-	TimerSnapshot   TimerSnapshot   `json:"timerSnapshot"`
-	Vjudge          VjudgeStatus    `json:"vjudge"`
-	CloudSync       CloudSyncStatus `json:"cloudSync"`
-	LastSyncAt      string          `json:"lastSyncAt"`
-	LastSyncSummary string          `json:"lastSyncSummary"`
+	Workspace
+	AppVersion      string        `json:"appVersion"`
+	Settings        Settings      `json:"settings"`
+	TimerSnapshot   TimerSnapshot `json:"timerSnapshot"`
+	Vjudge          VjudgeStatus  `json:"vjudge"`
+	LastSyncAt      string        `json:"lastSyncAt"`
+	LastSyncSummary string        `json:"lastSyncSummary"`
 }
 
 type ImportResult struct {
-	Imported int      `json:"imported"`
-	Skipped  int      `json:"skipped"`
-	Warnings []string `json:"warnings"`
+	Imported         int      `json:"imported"`
+	Skipped          int      `json:"skipped"`
+	Warnings         []string `json:"warnings"`
+	SettingsRestored bool     `json:"settingsRestored,omitempty"`
 }
 
 func CFProblemURL(contestID int, index string) string {

@@ -1,7 +1,9 @@
 package stats
 
 import (
+	"cmp"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -32,7 +34,7 @@ func Compute(
 
 	var (
 		pending, inProgress, behind, dueToday, due3, solvedAll, skipped int
-		solvedMinutes, solvedWithTimeCount                            int
+		solvedMinutes, solvedWithTimeCount                              int
 		solvedToday, solvedWeek, solved30d                              int
 		studiedTodayMin, studiedWeekMin, studied30dMin                  int
 	)
@@ -53,8 +55,6 @@ func Compute(
 	for _, t := range topics {
 		topicMap[t.ID] = t
 	}
-
-	pendingList := make([]model.Problem, 0)
 
 	bandStats := make([]model.RatingBandStat, len(model.RatingBands))
 	for i, b := range model.RatingBands {
@@ -86,7 +86,6 @@ func Compute(
 		}
 
 		if isPending {
-			pendingList = append(pendingList, p)
 			if due, ok := planner.ParseDate(p.Deadline, loc); ok {
 				diff := planner.DayDiff(today, due)
 				if diff < 0 {
@@ -178,9 +177,19 @@ func Compute(
 		entry.Minutes += s.Minutes
 	}
 
+	const recentLimit = 15
+	recentSessions := make([]model.StudySession, 0, recentLimit+1)
 	for _, s := range sessions {
 		if s.Minutes <= 0 {
 			continue
+		}
+		pos := len(recentSessions)
+		for pos > 0 && compareRecentSessions(s, recentSessions[pos-1]) < 0 {
+			pos--
+		}
+		if pos < recentLimit {
+			recentSessions = slices.Insert(recentSessions, pos, s)
+			recentSessions = recentSessions[:min(len(recentSessions), recentLimit)]
 		}
 		if s.Kind == model.TimerKindTopic {
 			if s.RefKey != "" {
@@ -288,11 +297,6 @@ func Compute(
 		clearsOn = today.AddDate(0, 0, daysNeeded).Format("2006-01-02")
 	}
 
-	planner.SortProblems(pendingList, model.SortPriority, cfg.PlanOrder, seed)
-	if len(pendingList) > 6 {
-		pendingList = pendingList[:6]
-	}
-
 	last14 := make([]model.DaySolveStat, 0, 14)
 	sum14Min := 0
 	for d := 13; d >= 0; d-- {
@@ -323,25 +327,6 @@ func Compute(
 			CFMinutes:     cfMinutesByDay[ds],
 			CustomMinutes: customMinutesByDay[ds],
 		})
-	}
-
-	recentSessions := make([]model.StudySession, 0, len(sessions))
-	for _, s := range sessions {
-		if s.Minutes > 0 {
-			recentSessions = append(recentSessions, s)
-		}
-	}
-	sort.SliceStable(recentSessions, func(i, j int) bool {
-		if recentSessions[i].StudyDate != recentSessions[j].StudyDate {
-			return recentSessions[i].StudyDate > recentSessions[j].StudyDate
-		}
-		if recentSessions[i].CreatedAt != recentSessions[j].CreatedAt {
-			return recentSessions[i].CreatedAt > recentSessions[j].CreatedAt
-		}
-		return recentSessions[i].ID > recentSessions[j].ID
-	})
-	if len(recentSessions) > 15 {
-		recentSessions = recentSessions[:15]
 	}
 
 	goalStudyMin := cfg.GoalStudyMin
@@ -379,11 +364,15 @@ func Compute(
 		TodayBreakdown:     finalizeBreakdown(todayAgg, studiedTodayMin),
 		WeekBreakdown:      finalizeBreakdown(weekAgg, studiedWeekMin),
 		RecentSessions:     recentSessions,
-		SolveNext:          pendingList,
+		SolveNext:          planner.NextProblems(problems, cfg.PlanOrder, seed, 6),
 		RatingBands:        bandStats,
 		Last14Days:         last14,
 		Last84Days:         last84,
 	}
+}
+
+func compareRecentSessions(a, b model.StudySession) int {
+	return cmp.Or(cmp.Compare(b.StudyDate, a.StudyDate), cmp.Compare(b.CreatedAt, a.CreatedAt), cmp.Compare(b.ID, a.ID))
 }
 
 func finalizeBreakdown(agg map[string]*model.CategoryTimeStat, totalMin int) []model.CategoryTimeStat {

@@ -1,6 +1,7 @@
 package export
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -75,5 +76,47 @@ Digital String Maximization,1300,Round 991,D,2024-12-05,2026-11-27,Solved,2026-1
 	sessions, err := store2.ListStudySessions()
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("expected exactly 1 deduplicated session after re-import, got %d err=%v", len(sessions), err)
+	}
+}
+
+func TestRestoreStudyOnlyBackupWithLegacySessions(t *testing.T) {
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	const topicID = "topic:algorithms"
+	legacy := model.StudySession{
+		Kind: model.TimerKindTopic, RefKey: topicID, Title: "Algorithms", StudyDate: "2026-11-27",
+		CreatedAt: "2026-11-27T10:00:00Z", Minutes: 15,
+	}
+	first := legacy
+	first.ClientID = "study-1"
+	first.CreatedAt = "2026-11-27T11:00:00Z"
+	second := first
+	second.ClientID = "study-2"
+	data, err := json.Marshal(BackupPayload{
+		StudyTopics:   []model.StudyTopic{{ID: topicID, Name: "Algorithms", TotalMinutes: 45}},
+		StudySessions: []model.StudySession{legacy, first, second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := ImportJSON(store, data)
+	if err != nil || result.Imported != 4 || len(result.Warnings) != 0 {
+		t.Fatalf("restore result: %+v, %v", result, err)
+	}
+	if _, err := ImportJSON(store, data); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := store.ListStudySessions()
+	if err != nil || len(sessions) != 3 {
+		t.Fatalf("expected three distinct sessions after reimport, got %d, %v", len(sessions), err)
+	}
+	topic, err := store.GetStudyTopic(topicID)
+	if err != nil || topic.TotalMinutes != 45 {
+		t.Fatalf("unexpected restored topic: %+v, %v", topic, err)
 	}
 }

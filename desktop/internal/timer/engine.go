@@ -184,14 +184,9 @@ func (e *Engine) ConsumeForSave(now time.Time, allowZero bool) (key string, minu
 func (e *Engine) ConsumeTargetForSave(now time.Time, allowZero bool) (kind, key, title, category, color string, minutes int, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state.Key == "" {
-		return "", "", "", "", "", 0, errors.New("nothing loaded in timer")
-	}
-	total := e.totalMsLocked(now)
-	minutes = int(math.Round(float64(total) / 60000.0))
-	if !allowZero && minutes == 0 {
-		return normalizeKind(e.state.Kind), e.state.Key, e.problemName, e.category, e.color, 0,
-			fmt.Errorf("less than 30 seconds elapsed (%s) — keep timing or Reset", FormatClock(total))
+	minutes, err = e.minutesForSaveLocked(now, allowZero)
+	if err != nil {
+		return normalizeKind(e.state.Kind), e.state.Key, e.problemName, e.category, e.color, 0, err
 	}
 	kind = normalizeKind(e.state.Kind)
 	key = e.state.Key
@@ -202,6 +197,45 @@ func (e *Engine) ConsumeTargetForSave(now time.Time, allowZero bool) (kind, key,
 	e.state.StartedAt = nil
 	e.overtimeFired = false
 	return kind, key, title, category, color, minutes, nil
+}
+
+// Save commits the next timer state together with the study session before replacing the running timer.
+func (e *Engine) Save(now time.Time, markSolved bool, deviceID string, commit func(model.TimerState, int, bool) error) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	next := e.stateCopyLocked()
+	markSolved = markSolved && next.Kind != model.TimerKindTopic
+	minutes, err := e.minutesForSaveLocked(now, markSolved)
+	if err != nil {
+		return err
+	}
+	next.ElapsedMs, next.StartedAt = 0, nil
+	next.Rev = max(e.state.Rev, e.maxRev) + 1
+	next.UpdatedAt, next.UpdatedBy = now.UTC().Format(time.RFC3339Nano), deviceID
+	if err := commit(next, minutes, markSolved); err != nil {
+		return err
+	}
+	e.state, e.maxRev = next, next.Rev
+	e.overtimeFired = false
+	return nil
+}
+
+func (e *Engine) minutesForSaveLocked(now time.Time, allowZero bool) (int, error) {
+	if e.state.Key == "" {
+		return 0, errors.New("nothing loaded in timer")
+	}
+	total := e.totalMsLocked(now)
+	minutes := int(math.Round(float64(total) / 60000.0))
+	if !allowZero && minutes == 0 {
+		return 0, fmt.Errorf("less than 30 seconds elapsed (%s) — keep timing or Reset", FormatClock(total))
+	}
+	return minutes, nil
+}
+
+func (e *Engine) Running() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.state.StartedAt != nil
 }
 
 func (e *Engine) CheckOvertime(now time.Time) (bool, model.TimerSnapshot) {

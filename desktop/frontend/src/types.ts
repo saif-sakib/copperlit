@@ -256,16 +256,16 @@ export interface VjudgeStatus {
   username: string;
 }
 
-export interface Bootstrap {
-  appVersion: string;
-  settings: Settings;
+export interface Workspace {
   problems: Problem[];
   studyTopics: StudyTopic[];
-  stats: DashboardStats;
-  timerState: TimerState | null;
+}
+
+export interface Bootstrap extends Workspace {
+  appVersion: string;
+  settings: Settings;
   timerSnapshot: TimerSnapshot;
   vjudge: VjudgeStatus;
-  cloudSync: CloudSyncStatus;
   lastSyncAt: string;
   lastSyncSummary: string;
 }
@@ -274,6 +274,7 @@ export interface ImportResult {
   imported: number;
   skipped: number;
   warnings: string[];
+  settingsRestored?: boolean;
 }
 
 export interface ToastItem {

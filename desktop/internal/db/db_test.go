@@ -1,6 +1,9 @@
 package db
 
 import (
+	"database/sql"
+	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
@@ -203,5 +206,109 @@ func TestStoreCRUDAndTimerState(t *testing.T) {
 	gotSyncedTopic, err := store.GetStudyTopic("topic:synced")
 	if err != nil || gotSyncedTopic.TotalMinutes != 20 {
 		t.Fatalf("expected synced topic, got %+v err=%v", gotSyncedTopic, err)
+	}
+}
+
+func TestRecordStudySessionRetryAndRollback(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	const key = "2042#C"
+	if _, err := store.InsertProblemsIgnore([]model.Problem{{Key: key, Name: "Test problem"}}); err != nil {
+		t.Fatal(err)
+	}
+	session := model.StudySession{ClientID: "phone-1", Kind: model.TimerKindProblem, RefKey: key, Minutes: 25, StudyDate: "2026-02-30"}
+	if _, _, err := store.RecordStudySession(session); err == nil {
+		t.Fatal("invalid date should fail")
+	}
+	problem, err := store.GetProblem(key)
+	if err != nil || problem.TimeMinutes != 0 {
+		t.Fatalf("failed save changed problem: %+v, %v", problem, err)
+	}
+	session.StudyDate = "2026-02-28"
+	logged, inserted, err := store.RecordStudySession(session)
+	if err != nil || !inserted || logged.Title != problem.Name {
+		t.Fatalf("first submission: %+v, %t, %v", logged, inserted, err)
+	}
+	retry, inserted, err := store.RecordStudySession(session)
+	if err != nil || inserted || retry.ID != logged.ID {
+		t.Fatalf("retry should return the first session: %+v, %t, %v", retry, inserted, err)
+	}
+	problem, err = store.GetProblem(key)
+	if err != nil || problem.TimeMinutes != 25 {
+		t.Fatalf("retry changed total: %+v, %v", problem, err)
+	}
+	if err := store.DeleteStudySession(logged.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, inserted, err := store.RecordStudySession(session); err != nil || inserted {
+		t.Fatalf("a delayed retry restored a deleted session: %t, %v", inserted, err)
+	}
+	problem, err = store.GetProblem(key)
+	if err != nil || problem.TimeMinutes != 0 {
+		t.Fatalf("deletion did not restore original total: %+v, %v", problem, err)
+	}
+}
+
+func TestSaveTimerStudyCommitsSessionAndReset(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	topic, err := store.CreateStudyTopic("Algorithms", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedAt := int64(1234000)
+	before := model.TimerState{Kind: model.TimerKindTopic, Key: topic.ID, Mode: "up", StartedAt: &startedAt, Rev: 1}
+	if err := store.SaveTimerState(&before); err != nil {
+		t.Fatal(err)
+	}
+	reset := before
+	reset.StartedAt, reset.Rev = nil, 2
+	if _, err := store.SaveTimerStudy(reset, 21, false, "invalid date"); err == nil {
+		t.Fatal("invalid date should fail")
+	}
+	state, err := store.GetTimerState()
+	if err != nil || !reflect.DeepEqual(state, &before) {
+		t.Fatalf("failed save changed persisted timer: %+v, %v", state, err)
+	}
+	result, err := store.SaveTimerStudy(reset, 21, false, "2026-11-28")
+	if err != nil || result.TotalMinutes != 21 || result.Session == nil || result.Session.Minutes != 21 {
+		t.Fatalf("successful save: %+v, %v", result, err)
+	}
+	state, err = store.GetTimerState()
+	if err != nil || !reflect.DeepEqual(state, &reset) {
+		t.Fatalf("reset timer was not committed: %+v, %v", state, err)
+	}
+}
+
+func TestCloudMergeRejectsStaleLocalVersion(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	before, err := store.ChangeVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateStudyTopic("Local edit", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	merge := CloudMerge{EntitiesChanged: true, Topics: []model.StudyTopic{{ID: "remote", Name: "Remote"}}}
+	current, applied, err := store.ApplyCloudMerge(before, merge)
+	if err != nil || applied || current == before {
+		t.Fatalf("stale merge: applied=%t, err=%v", applied, err)
+	}
+	if _, err := store.GetStudyTopic("remote"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("stale snapshot modified DB: %v", err)
+	}
+	if _, applied, err := store.ApplyCloudMerge(current, merge); err != nil || !applied {
+		t.Fatalf("current merge: applied=%t, err=%v", applied, err)
 	}
 }

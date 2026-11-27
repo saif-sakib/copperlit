@@ -1,14 +1,12 @@
 import { api } from '../api';
-import type { Problem, StudyTopic, ThemeMode, TimerSnapshot } from '../types';
+import { useTimerClock, type TimerReading } from '../hooks/useTimerClock';
+import type { Problem, StudyTopic, ThemeMode } from '../types';
 import { formatClock, formatDuration, ratingColor } from '../utils/format';
 
 export function MiniTimer({
-  timerSnap,
+  timer,
   problem,
   topic,
-  displayMs,
-  overtime,
-  running,
   theme,
   onToggleRun,
   onReset,
@@ -16,12 +14,9 @@ export function MiniTimer({
   onExpand,
   onHideToTray,
 }: {
-  timerSnap: TimerSnapshot;
+  timer: TimerReading;
   problem: Problem | null;
   topic: StudyTopic | null;
-  displayMs: number;
-  overtime: boolean;
-  running: boolean;
   theme: ThemeMode;
   onToggleRun: () => void;
   onReset: () => void;
@@ -29,6 +24,9 @@ export function MiniTimer({
   onExpand: () => void;
   onHideToTray: () => void;
 }) {
+  const timerSnap = timer.snapshot;
+  const { running } = timerSnap;
+  const { displayMs, overtime } = useTimerClock(timer);
   const isTopic = timerSnap.kind === 'topic';
   const hasTarget = Boolean(timerSnap.key);
   const rColor = !isTopic && problem ? ratingColor(problem.rating, theme) : 'var(--ink)';
@@ -94,7 +92,7 @@ export function MiniTimer({
 
       <div class="mini-actions">
         <button class="btn primary" onClick={onToggleRun} disabled={!hasTarget}>
-          {running ? 'Pause' : 'Start'}
+          {running ? 'Pause' : timerSnap.elapsedMs > 0 ? 'Resume' : 'Start'}
         </button>
         <button class="btn" style={{ flex: '0 0 auto', padding: '6px 9px' }} title="Stop & Reset" onClick={onReset} disabled={!hasTarget}>
           ↺

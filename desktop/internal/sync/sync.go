@@ -3,6 +3,7 @@ package sync
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,17 +63,9 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 	if err != nil {
 		return model.SyncResult{}, err
 	}
-	time.Sleep(350 * time.Millisecond)
 
 	emit("problemset", "Fetching Codeforces problemset…")
 	problemset, err := s.cf.GetProblemset()
-	if err != nil {
-		return model.SyncResult{}, err
-	}
-	time.Sleep(350 * time.Millisecond)
-
-	emit("submissions", fmt.Sprintf("Fetching submissions for %s…", cfg.Handle))
-	subs, err := s.cf.GetUserSubmissions(cfg.Handle)
 	if err != nil {
 		return model.SyncResult{}, err
 	}
@@ -90,24 +83,58 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		}
 	}
 
+	siblings := siblingContests(contestByID)
 	acAt := make(map[string]int64)
 	acByName := make(map[string][]acEntry)
 	attempted := make(map[string]bool)
-	for _, sub := range subs {
+	pendingVerdict := make(map[string]bool)
+	emit("submissions", fmt.Sprintf("Fetching submissions for %s…", cfg.Handle))
+	complete, err := s.cf.VisitUserSubmissions(cfg.Handle, func(sub codeforces.Submission) {
 		if sub.Problem.ContestID <= 0 || sub.Problem.Index == "" {
-			continue
+			return
 		}
 		key := strconv.Itoa(sub.Problem.ContestID) + "#" + strings.ToUpper(sub.Problem.Index)
-		attempted[key] = true
-		if sub.Verdict == "OK" {
-			if prev, ok := acAt[key]; !ok || sub.CreationTimeSeconds < prev {
-				acAt[key] = sub.CreationTimeSeconds
+		if cfg.ImportTried {
+			attempted[key] = true
+		}
+		if sub.Verdict == "" || sub.Verdict == "TESTING" {
+			pendingVerdict[key] = true
+		}
+		if sub.Verdict != "OK" {
+			return
+		}
+		if prev, ok := acAt[key]; !ok || sub.CreationTimeSeconds < prev {
+			acAt[key] = sub.CreationTimeSeconds
+		}
+		if _, paired := siblings[sub.Problem.ContestID]; paired {
+			if name := strings.ToLower(strings.TrimSpace(sub.Problem.Name)); name != "" {
+				acByName[name] = append(acByName[name], acEntry{contestID: sub.Problem.ContestID, ts: sub.CreationTimeSeconds})
 			}
-			if normName := strings.ToLower(strings.TrimSpace(sub.Problem.Name)); normName != "" {
-				acByName[normName] = append(acByName[normName], acEntry{
-					contestID: sub.Problem.ContestID,
-					ts:        sub.CreationTimeSeconds,
-				})
+		}
+	})
+	if err != nil {
+		return model.SyncResult{}, err
+	}
+
+	warnings := make([]string, 0)
+	if !complete {
+		warnings = append(warnings, "Codeforces history limit reached; existing solves were preserved")
+	}
+	var vjSolved, vjTried map[string]bool
+	vjComplete := false
+	if cfg.ImportVjudge {
+		emit("vjudge", "Checking Vjudge submission history…")
+		vjUser, _ := s.store.GetMeta("vjudge_user")
+		vjPass, passErr := secrets.LoadVjudgePassword(s.store.DataDir(), vjUser)
+		if vjUser == "" || passErr != nil || s.vj == nil {
+			warnings = append(warnings, "Vjudge skipped (no account connected)")
+		} else {
+			var err error
+			vjSolved, vjTried, vjComplete, err = s.vj.FetchAttempts(vjUser, vjPass)
+			if err != nil {
+				warnings = append(warnings, "Vjudge skipped ("+err.Error()+")")
+			} else if !vjComplete {
+				warnings = append(warnings, "Vjudge history limit reached; existing solves were preserved")
 			}
 		}
 	}
@@ -144,7 +171,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		cDate := time.Unix(c.StartTimeSeconds, 0).In(time.Local).Format("2006-01-02")
 		for _, idx := range indices {
 			key := strconv.Itoa(c.ID) + "#" + idx
-			if _, ok := acAt[key]; ok {
+			if vjSolved[key] {
 				continue
 			}
 			if _, ok := existing[key]; ok {
@@ -155,6 +182,9 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 				continue
 			}
 			row := buildProblem(c.ID, idx, p, c.Name, cDate, "Codeforces")
+			if _, solved := lookupCFAC(row, acAt, acByName, siblings); solved {
+				continue
+			}
 			existing[key] = row
 			newRows = append(newRows, row)
 		}
@@ -169,7 +199,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 	if cfg.ImportTried {
 		triedRows := make([]model.Problem, 0)
 		for key := range attempted {
-			if _, ok := acAt[key]; ok {
+			if vjSolved[key] {
 				continue
 			}
 			if _, ok := existing[key]; ok {
@@ -186,7 +216,10 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 				cName = c.Name
 				cDate = time.Unix(c.StartTimeSeconds, 0).In(time.Local).Format("2006-01-02")
 			}
-			row := buildProblem(p.ContestID, strings.ToUpper(p.Index), p, cName, cDate, "Attempted")
+			row := buildProblem(p.ContestID, p.Index, p, cName, cDate, "Attempted")
+			if _, solved := lookupCFAC(row, acAt, acByName, siblings); solved {
+				continue
+			}
 			existing[key] = row
 			triedRows = append(triedRows, row)
 		}
@@ -196,56 +229,37 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		}
 	}
 
-	// 3. Import unsolved attempts from Vjudge (non-fatal)
-	warnings := make([]string, 0)
-	vjCount := 0
-	vjChecked := false
-	var vjSolved map[string]bool
-	if cfg.ImportVjudge {
-		emit("vjudge", "Checking Vjudge submission history…")
-		vjUser, _ := s.store.GetMeta("vjudge_user")
-		vjPass, passErr := secrets.LoadVjudgePassword(s.store.DataDir(), vjUser)
-		if vjUser == "" || passErr != nil {
-			warnings = append(warnings, "Vjudge skipped (no account connected)")
-		} else {
-			solvedMap, vjTried, vjErr := s.vj.FetchAttempts(vjUser, vjPass)
-			if vjErr != nil {
-				warnings = append(warnings, "Vjudge skipped ("+vjErr.Error()+")")
-			} else {
-				vjChecked = true
-				vjSolved = solvedMap
-				vjRows := make([]model.Problem, 0)
-				for key := range vjTried {
-					if vjSolved[key] {
-						continue
-					}
-					if _, ok := acAt[key]; ok {
-						continue
-					}
-					if _, ok := existing[key]; ok {
-						continue
-					}
-					p, ok := problemByKey[key]
-					if !ok {
-						continue
-					}
-					c, hasC := contestByID[p.ContestID]
-					cName := fmt.Sprintf("Contest %d", p.ContestID)
-					cDate := ""
-					if hasC {
-						cName = c.Name
-						cDate = time.Unix(c.StartTimeSeconds, 0).In(time.Local).Format("2006-01-02")
-					}
-					row := buildProblem(p.ContestID, strings.ToUpper(p.Index), p, cName, cDate, "Vjudge")
-					existing[key] = row
-					vjRows = append(vjRows, row)
-				}
-				vjCount, err = s.store.InsertProblemsIgnore(vjRows)
-				if err != nil {
-					return model.SyncResult{}, err
-				}
-			}
+	// 3. Import unsolved attempts from Vjudge.
+	vjRows := make([]model.Problem, 0)
+	for key := range vjTried {
+		if vjSolved[key] {
+			continue
 		}
+		if _, ok := existing[key]; ok {
+			continue
+		}
+		p, ok := problemByKey[key]
+		if !ok {
+			continue
+		}
+		c := contestByID[p.ContestID]
+		cName := c.Name
+		if cName == "" {
+			cName = fmt.Sprintf("Contest %d", p.ContestID)
+		}
+		cDate := ""
+		if c.StartTimeSeconds > 0 {
+			cDate = time.Unix(c.StartTimeSeconds, 0).In(time.Local).Format("2006-01-02")
+		}
+		row := buildProblem(p.ContestID, p.Index, p, cName, cDate, "Vjudge")
+		if _, solved := lookupCFAC(row, acAt, acByName, siblings); solved {
+			continue
+		}
+		vjRows = append(vjRows, row)
+	}
+	vjCount, err := s.store.InsertProblemsIgnore(vjRows)
+	if err != nil {
+		return model.SyncResult{}, err
 	}
 
 	// 4. Refresh missing or updated metadata on existing rows
@@ -255,7 +269,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		return model.SyncResult{}, err
 	}
 	patches := make([]db.MetadataPatch, 0)
-	for _, row := range allProblems {
+	for i, row := range allProblems {
 		p, ok := problemByKey[row.Key]
 		if !ok {
 			continue
@@ -268,7 +282,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		cDate := row.ContestDate
 		tags := row.Tags
 
-		if (name == "" || strings.HasPrefix(name, "Problem ")) && p.Name != "" {
+		if name != p.Name && (name == "" || strings.HasPrefix(name, "Problem ")) && p.Name != "" {
 			name = p.Name
 			touched = true
 		}
@@ -289,6 +303,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 			touched = true
 		}
 		if touched {
+			allProblems[i].Name = name
 			patches = append(patches, db.MetadataPatch{
 				Key:         row.Key,
 				Name:        name,
@@ -312,8 +327,8 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		solvedMap := make(map[string]string)
 		revertKeys := make([]string, 0)
 		for _, row := range allProblems {
-			cfTS, solvedCF := lookupCFAC(row, acAt, acByName)
-			solvedVJ := vjChecked && vjSolved[row.Key]
+			cfTS, solvedCF := lookupCFAC(row, acAt, acByName, siblings)
+			solvedVJ := vjSolved[row.Key]
 
 			if solvedCF {
 				if row.Status != model.StatusSolved || row.SolvedAt == "" {
@@ -323,9 +338,8 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 				if row.Status != model.StatusSolved {
 					solvedMap[row.Key] = time.Now().Format(time.RFC3339)
 				}
-			} else if row.Status == model.StatusSolved {
-				// Avoid false reverts for Vjudge-sourced rows if Vjudge check failed/was unavailable.
-				if cfg.ImportVjudge && !vjChecked && row.Source == "Vjudge" {
+			} else if row.Status == model.StatusSolved && complete && !pendingVerdict[row.Key] {
+				if (cfg.ImportVjudge || row.Source == "Vjudge") && !vjComplete {
 					continue
 				}
 				revertKeys = append(revertKeys, row.Key)
@@ -399,28 +413,51 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 	}, nil
 }
 
-func lookupCFAC(row model.Problem, acAt map[string]int64, acByName map[string][]acEntry) (int64, bool) {
+var divisionPattern = regexp.MustCompile(`(?i)\(\s*div\.\s*([12])\s*\)`)
+
+// A shared title and opposite divisions distinguish sibling rounds from nearby contests.
+func siblingContests(contests map[int]codeforces.Contest) map[int]int {
+	type round struct {
+		name     string
+		division string
+	}
+	rounds := make(map[int]round)
+	for id, contest := range contests {
+		matches := divisionPattern.FindStringSubmatchIndex(contest.Name)
+		if len(matches) == 4 {
+			name := contest.Name[:matches[0]] + contest.Name[matches[1]:]
+			rounds[id] = round{strings.Join(strings.Fields(strings.ToLower(name)), " "), contest.Name[matches[2]:matches[3]]}
+		}
+	}
+	pairs := make(map[int]int)
+	for id, r := range rounds {
+		for otherID := id - 2; otherID <= id+2; otherID++ {
+			other, ok := rounds[otherID]
+			if ok && r.name == other.name && r.division != other.division {
+				pairs[id] = otherID
+				break
+			}
+		}
+	}
+	return pairs
+}
+
+func lookupCFAC(row model.Problem, acAt map[string]int64, acByName map[string][]acEntry, siblings map[int]int) (int64, bool) {
 	if ts, ok := acAt[row.Key]; ok {
 		return ts, true
 	}
-	if normName := strings.ToLower(strings.TrimSpace(row.Name)); normName != "" {
-		var bestTS int64
-		found := false
-		for _, e := range acByName[normName] {
-			diff := e.contestID - row.ContestID
-			if diff < 0 {
-				diff = -diff
-			}
-			if diff <= 2 && (!found || e.ts < bestTS) {
-				bestTS = e.ts
-				found = true
-			}
-		}
-		if found {
-			return bestTS, true
+	sibling, ok := siblings[row.ContestID]
+	if !ok {
+		return 0, false
+	}
+	var bestTS int64
+	found := false
+	for _, submission := range acByName[strings.ToLower(strings.TrimSpace(row.Name))] {
+		if submission.contestID == sibling && (!found || submission.ts < bestTS) {
+			bestTS, found = submission.ts, true
 		}
 	}
-	return 0, false
+	return bestTS, found
 }
 
 func equalStringSlices(a, b []string) bool {

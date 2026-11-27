@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,11 +87,13 @@ func (a *App) autoSyncLoop() {
 }
 
 func (a *App) applySyncedTimerState() {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	now := a.syncedNow()
 	st, _ := a.store.GetTimerState()
 	if st == nil || strings.TrimSpace(st.Key) == "" {
 		a.timerEngine.Restore(nil, "", "", "", 0, now)
-		a.ensureDefaultTimerSelection()
+		a.selectDefaultTimer()
 		a.emitTimerSnapshot()
 		return
 	}
@@ -108,7 +111,7 @@ func (a *App) applySyncedTimerState() {
 		}
 	}
 	a.timerEngine.Restore(nil, "", "", "", 0, now)
-	a.ensureDefaultTimerSelection()
+	a.selectDefaultTimer()
 	a.emitTimerSnapshot()
 }
 
@@ -130,8 +133,8 @@ func (a *App) runBackgroundCloudSync(pollOnly bool) {
 	if a.cloudSync == nil || a.isQuitting() {
 		return
 	}
-	st := a.cloudSync.Status()
-	if !st.Connected {
+	cfg, err := a.store.GetSettings()
+	if err != nil || !cfg.CloudSyncEnabled || cfg.CloudGistID == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -139,7 +142,6 @@ func (a *App) runBackgroundCloudSync(pollOnly bool) {
 
 	var (
 		res model.CloudSyncResult
-		err error
 	)
 	if pollOnly {
 		res, err = a.cloudSync.SyncPoll(ctx)
@@ -149,18 +151,27 @@ func (a *App) runBackgroundCloudSync(pollOnly bool) {
 	if err == nil && res.NotModified {
 		return
 	}
-	if err == nil {
-		if res.TimerUpdated {
-			a.applySyncedTimerState()
-		}
-		if res.PulledProblems > 0 || res.PulledTopics > 0 || res.PulledSessions > 0 || res.DeletedItems > 0 {
-			a.ensureDefaultTimerSelection()
-			a.emitTimerSnapshot()
-			a.emitDataRefresh()
-		}
-	}
+	a.applyCloudSyncResult(res)
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "cloud:synced", a.cloudSync.Status())
+	}
+}
+
+func (a *App) applyCloudSyncResult(res model.CloudSyncResult) {
+	if res.TimerUpdated {
+		a.applySyncedTimerState()
+	}
+	if res.PulledProblems > 0 || res.PulledTopics > 0 || res.PulledSessions > 0 || res.DeletedItems > 0 || res.SettingsUpdated {
+		if !res.TimerUpdated {
+			a.ensureDefaultTimerSelection()
+			a.emitTimerSnapshot()
+		}
+		a.emitDataRefresh()
+	}
+	if res.SettingsUpdated && a.ctx != nil {
+		if cfg, err := a.store.GetSettings(); err == nil {
+			runtime.EventsEmit(a.ctx, "settings:changed", cfg)
+		}
 	}
 }
 
@@ -201,53 +212,36 @@ func (a *App) scheduleCloudSyncDelay(delay time.Duration) {
 	if a.cloudDebounceTmr != nil {
 		a.cloudDebounceTmr.Stop()
 	}
-	a.cloudDebounceTmr = time.AfterFunc(delay, func() {
-		if !a.isQuitting() {
+	var scheduled *time.Timer
+	scheduled = time.AfterFunc(delay, func() {
+		a.cloudDebounceMu.Lock()
+		current := a.cloudDebounceTmr == scheduled
+		a.cloudDebounceMu.Unlock()
+		if current && !a.isQuitting() {
 			a.runBackgroundCloudSync(false)
 		}
+		a.cloudDebounceMu.Lock()
+		if a.cloudDebounceTmr == scheduled && !a.isQuitting() {
+			a.cloudDebounceTmr = nil
+		}
+		a.cloudDebounceMu.Unlock()
 	})
+	a.cloudDebounceTmr = scheduled
 	a.cloudDebounceMu.Unlock()
 }
 
 func (a *App) runBackgroundSync() {
-	res, err := a.syncer.SyncNow(func(stage, message string) {
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "sync:progress", model.SyncProgress{Stage: stage, Message: message})
-		}
-	})
-	if err == nil {
-		a.syncCloudAfterCFSync(&res)
-		a.ensureDefaultTimerSelection()
-		a.emitTimerSnapshot()
-	}
-	if a.ctx != nil {
-		if err != nil {
-			runtime.EventsEmit(a.ctx, "sync:error", err.Error())
-		} else {
-			runtime.EventsEmit(a.ctx, "sync:completed", res)
-		}
-	}
+	_, _ = a.SyncNow()
 }
 
-func (a *App) syncCloudAfterCFSync(res *model.SyncResult) {
-	if a.cloudSync == nil || !a.cloudSync.Status().Connected {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	defer cancel()
-	cRes, cErr := a.cloudSync.SyncNow(ctx)
-	if cErr != nil {
-		res.Warnings = append(res.Warnings, "Cloud sync: "+cErr.Error())
+func (a *App) finishCodeforcesSync(result model.SyncResult) {
+	a.ensureDefaultTimerSelection()
+	a.emitTimerSnapshot()
+	if result.Added+result.Tried+result.Vjudge+result.Refreshed+result.AutoSolved+result.Reverted+result.Scheduled > 0 {
+		a.emitDataRefresh()
 	} else {
-		if cRes.TimerUpdated {
-			a.applySyncedTimerState()
-		}
-		if cRes.PulledSessions > 0 || cRes.PulledProblems > 0 || cRes.PulledTopics > 0 || cRes.DeletedItems > 0 {
-			a.emitDataRefresh()
-		}
-	}
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "cloud:synced", a.cloudSync.Status())
+		// The LAN status still needs the new sync time and summary.
+		a.dataRevision.Add(1)
 	}
 }
 
@@ -261,22 +255,41 @@ func (a *App) ensureRemoteToken() string {
 	return tok
 }
 
-func (a *App) applyRemoteSettings(cfg model.Settings) {
+func (a *App) applyRemoteSettings(cfg model.Settings) error {
 	if a.remoteSrv == nil {
-		return
+		return nil
 	}
 	if !cfg.RemoteEnabled {
 		a.remoteSrv.Stop()
-		return
+		return nil
 	}
 	port := cfg.RemotePort
 	if port < 1024 || port > 65535 {
 		port = 18421
 	}
-	_ = a.remoteSrv.Start(port, a.ensureRemoteToken())
+	return a.remoteSrv.Start(port, a.ensureRemoteToken())
+}
+
+func (a *App) remoteDataVersion(now time.Time) string {
+	return a.remoteEpoch + ":" + strconv.FormatUint(a.dataRevision.Load(), 10) + ":" + now.In(time.Local).Format("2006-01-02")
+}
+
+func (a *App) RemoteLiveState() remote.LiveState {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
+	now := a.syncedNow()
+	state := remote.LiveState{
+		TimerSnapshot: a.timerEngine.Snapshot(now), DataVersion: a.remoteDataVersion(now),
+	}
+	if timerState := a.timerEngine.State(); timerState.Key != "" {
+		state.TimerState = &timerState
+	}
+	return state
 }
 
 func (a *App) RemoteState() (remote.StatePayload, error) {
+	now := a.syncedNow()
+	version := a.remoteDataVersion(now)
 	cfg, err := a.store.GetSettings()
 	if err != nil {
 		return remote.StatePayload{}, err
@@ -295,32 +308,17 @@ func (a *App) RemoteState() (remote.StatePayload, error) {
 	}
 	seed, _ := a.store.GetMeta("shuffle_seed")
 	planner.SortProblems(problems, model.SortPriority, cfg.PlanOrder, seed)
-	now := a.syncedNow()
 	st := stats.Compute(problems, sessions, topics, cfg, seed, now)
-
-	activeProblems := make([]model.Problem, 0, 200)
-	for _, p := range problems {
-		if p.Status == model.StatusDoing || p.Status == model.StatusTodo {
-			activeProblems = append(activeProblems, p)
-			if len(activeProblems) >= 200 {
-				break
-			}
-		}
-	}
 
 	lastAt, _ := a.store.GetMeta("last_sync_at")
 	lastSum, _ := a.store.GetMeta("last_sync_summary")
-	tState := a.timerEngine.State()
-	var tStatePtr *model.TimerState
-	if tState.Key != "" {
-		tStatePtr = &tState
-	}
+	live := a.RemoteLiveState()
+	live.DataVersion = version
 	return remote.StatePayload{
-		TimerState:      tStatePtr,
-		TimerSnapshot:   a.timerEngine.Snapshot(now),
+		LiveState:       live,
 		Stats:           st,
 		StudyTopics:     topics,
-		Problems:        activeProblems,
+		Problems:        problems,
 		PlanOrder:       cfg.PlanOrder,
 		ShuffleSeed:     seed,
 		LastSyncAt:      lastAt,
@@ -330,32 +328,49 @@ func (a *App) RemoteState() (remote.StatePayload, error) {
 }
 
 func (a *App) GetRemoteStatus() model.RemoteStatus {
-	tok := a.ensureRemoteToken()
+	a.remoteConfigMu.Lock()
+	defer a.remoteConfigMu.Unlock()
 	if a.remoteSrv == nil {
 		return model.RemoteStatus{}
 	}
-	a.remoteSrv.SetToken(tok)
-	return a.remoteSrv.Status()
+	a.remoteSrv.SetToken(a.ensureRemoteToken())
+	status := a.remoteSrv.Status()
+	if !status.Running {
+		if cfg, err := a.store.GetSettings(); err == nil {
+			status.Port = cfg.RemotePort
+		}
+	}
+	return status
 }
 
 func (a *App) SetRemoteConfig(enabled bool, port int) (model.RemoteStatus, error) {
-	cfg, err := a.store.GetSettings()
+	a.remoteConfigMu.Lock()
+	defer a.remoteConfigMu.Unlock()
+	previous, err := a.store.GetSettings()
 	if err != nil {
 		return model.RemoteStatus{}, err
 	}
+	cfg := previous
 	cfg.RemoteEnabled = enabled
 	if port > 0 {
-		cfg.RemotePort = port
+		cfg.RemotePort = max(1024, min(65535, port))
 	}
-	saved, err := a.store.SaveSettings(cfg)
-	if err != nil {
+	if err := a.applyRemoteSettings(cfg); err != nil {
+		_ = a.applyRemoteSettings(previous)
 		return model.RemoteStatus{}, err
 	}
-	a.applyRemoteSettings(saved)
-	return a.remoteSrv.Status(), nil
+	if _, err := a.store.SaveSettings(cfg); err != nil {
+		_ = a.applyRemoteSettings(previous)
+		return model.RemoteStatus{}, err
+	}
+	status := a.remoteSrv.Status()
+	status.Port = cfg.RemotePort
+	return status, nil
 }
 
 func (a *App) RegenerateRemoteToken() (model.RemoteStatus, error) {
+	a.remoteConfigMu.Lock()
+	defer a.remoteConfigMu.Unlock()
 	tok := remote.GenerateToken()
 	if err := a.store.SetMeta("remote_token", tok); err != nil {
 		return model.RemoteStatus{}, err
@@ -368,93 +383,73 @@ func (a *App) RegenerateRemoteToken() (model.RemoteStatus, error) {
 
 func (a *App) PushOfflineBatch(batch remote.OfflinePushBatch) (remote.OfflinePushResult, error) {
 	var out remote.OfflinePushResult
+	changed := false
+	notify := func() {
+		if changed {
+			a.emitDataRefresh()
+			a.scheduleCloudSync()
+			changed = false
+		}
+	}
+	defer notify() // Already committed items are visible even if a later item must be retried.
 
-	for _, t := range batch.Topics {
-		if t.ID == "" || strings.TrimSpace(t.Name) == "" {
+	for _, topic := range batch.Topics {
+		if topic.ID == "" || strings.TrimSpace(topic.Name) == "" {
 			continue
 		}
-		existing, err := a.store.GetStudyTopic(t.ID)
+		applied, err := a.store.ApplyOfflineStudyTopic(topic)
 		if err != nil {
-			t.TotalMinutes = 0
-			if uErr := a.store.UpsertStudyTopic(t); uErr == nil {
-				out.AppliedTopics++
-			}
-			continue
+			return out, err
 		}
-		if t.UpdatedAt == "" || t.UpdatedAt > existing.UpdatedAt {
-			existing.Name = t.Name
-			if t.Category != "" {
-				existing.Category = t.Category
-			}
-			if t.Color != "" {
-				existing.Color = t.Color
-			}
-			existing.Archived = t.Archived
-			existing.UpdatedAt = t.UpdatedAt
-			if uErr := a.store.UpsertStudyTopic(existing); uErr == nil {
-				out.AppliedTopics++
-			}
+		if applied {
+			out.AppliedTopics++
+			changed = true
 		}
 	}
 
-	for _, sess := range batch.Sessions {
-		if sess.Minutes <= 0 {
+	// Apply the submitted status before logging sessions, which updates the problem's timestamp.
+	for _, problem := range batch.ProblemStatuses {
+		if problem.Key == "" || !model.IsValidStatus(problem.Status) {
 			continue
 		}
-		created, inserted, err := a.store.InsertStudySessionIfAbsent(sess)
-		if err != nil || !inserted {
-			continue
-		}
-		out.AppliedSessions++
-		if created.RefKey != "" {
-			if created.Kind == model.TimerKindTopic {
-				_, _ = a.store.AddStudyTopicTime(created.RefKey, created.Minutes)
-			} else {
-				_, _ = a.store.AddProblemTime(created.RefKey, created.Minutes, false)
-			}
-		}
-	}
-
-	for _, ps := range batch.ProblemStatuses {
-		if ps.Key == "" || !model.IsValidStatus(ps.Status) {
-			continue
-		}
-		existing, err := a.store.GetProblem(ps.Key)
+		applied, err := a.store.ApplyOfflineProblemStatus(problem.Key, problem.Status, problem.SolvedAt, problem.UpdatedAt)
 		if err != nil {
-			continue
+			return out, err
 		}
-		if ps.UpdatedAt != "" && existing.UpdatedAt != "" && ps.UpdatedAt <= existing.UpdatedAt {
-			continue
-		}
-		existing.Status = ps.Status
-		if ps.Status == model.StatusSolved {
-			if ps.SolvedAt != "" {
-				existing.SolvedAt = ps.SolvedAt
-			} else if existing.SolvedAt == "" {
-				existing.SolvedAt = time.Now().Format(time.RFC3339)
-			}
-		} else {
-			existing.SolvedAt = ""
-		}
-		if ps.UpdatedAt != "" {
-			existing.UpdatedAt = ps.UpdatedAt
-		}
-		if err := a.store.UpsertProblem(existing); err == nil {
+		if applied {
 			out.AppliedProblems++
+			changed = true
 		}
 	}
 
-	for _, cid := range batch.DeletedSessionClientIDs {
-		deleted, err := a.store.DeleteStudySessionByClientID(cid)
-		if err == nil && deleted {
+	for _, session := range batch.Sessions {
+		if session.Minutes <= 0 || strings.TrimSpace(session.ClientID) == "" {
+			continue
+		}
+		if _, inserted, err := a.store.RecordStudySession(session); err != nil {
+			return out, err
+		} else if inserted {
+			out.AppliedSessions++
+			changed = true
+		}
+	}
+	for _, id := range batch.DeletedSessionClientIDs {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		deleted, err := a.store.DeleteStudySessionByClientID(id)
+		if err != nil {
+			return out, err
+		}
+		changed = true // A missing session still needs a deletion marker.
+		if deleted {
 			out.DeletedSessions++
 		}
 	}
 
-	a.emitDataRefresh()
-	a.scheduleCloudSync()
-	st, err := a.RemoteState()
-	out.State = st
+	notify()
+	state, err := a.RemoteState()
+	out.State = state
 	return out, err
 }
 
@@ -502,15 +497,7 @@ func (a *App) SyncCloudNow() (model.CloudSyncResult, error) {
 	defer cancel()
 
 	res, err := a.cloudSync.SyncNow(ctx)
-	if err == nil {
-		if res.TimerUpdated {
-			a.applySyncedTimerState()
-		} else {
-			a.ensureDefaultTimerSelection()
-			a.emitTimerSnapshot()
-		}
-		a.emitDataRefresh()
-	}
+	a.applyCloudSyncResult(res)
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "cloud:synced", a.cloudSync.Status())
 	}

@@ -18,7 +18,7 @@ type fakeBackend struct {
 
 func (f *fakeBackend) RemoteState() (StatePayload, error) {
 	return StatePayload{
-		TimerSnapshot: f.snap,
+		LiveState: f.RemoteLiveState(),
 		Stats: model.DashboardStats{
 			StudiedTodayMin: 45,
 			GoalStudyMin:    120,
@@ -36,8 +36,11 @@ func (f *fakeBackend) TimerToggle() (model.TimerSnapshot, error) {
 	f.snap.Running = !f.snap.Running
 	return f.snap, nil
 }
-func (f *fakeBackend) TimerReset() model.TimerSnapshot             { return f.snap }
-func (f *fakeBackend) TimerSetMode(mode string) model.TimerSnapshot { f.snap.Mode = mode; return f.snap }
+func (f *fakeBackend) TimerReset() model.TimerSnapshot { return f.snap }
+func (f *fakeBackend) TimerSetMode(mode string) model.TimerSnapshot {
+	f.snap.Mode = mode
+	return f.snap
+}
 func (f *fakeBackend) TimerSetLimit(limitMin int) model.TimerSnapshot {
 	f.snap.LimitMin = limitMin
 	return f.snap
@@ -58,8 +61,12 @@ func (f *fakeBackend) TimerSaveCurrent(markSolved bool) (model.TimerSaveResult, 
 func (f *fakeBackend) CreateStudyTopic(name, category, color string) (model.StudyTopic, error) {
 	return model.StudyTopic{ID: "topic:new", Name: name, Category: category, Color: color}, nil
 }
-func (f *fakeBackend) LogManualStudySession(kind, refKey, title, category, color, studyDate string, minutes int, notes string) (model.StudySession, error) {
-	return model.StudySession{ID: 1, Kind: kind, RefKey: refKey, Title: title, Category: category, Color: color, StudyDate: studyDate, Minutes: minutes, Notes: notes}, nil
+func (f *fakeBackend) LogRemoteStudySession(sess model.StudySession) (model.StudySession, error) {
+	sess.ID = 1
+	return sess, nil
+}
+func (f *fakeBackend) RemoteLiveState() LiveState {
+	return LiveState{TimerSnapshot: f.snap, DataVersion: "test-version"}
 }
 func (f *fakeBackend) PushOfflineBatch(batch OfflinePushBatch) (OfflinePushResult, error) {
 	f.pushedSess += len(batch.Sessions)

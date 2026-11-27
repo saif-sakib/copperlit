@@ -1,9 +1,7 @@
 package db
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +22,14 @@ type Store struct {
 
 type rowScanner interface {
 	Scan(dest ...any) error
+}
+
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+type executor interface {
+	Exec(query string, args ...any) (sql.Result, error)
 }
 
 func ResolveDataDir() (string, error) {
@@ -359,8 +365,9 @@ func (s *Store) backfillSessionClientIDs() error {
 	defer stmt.Close()
 
 	for _, r := range missing {
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%s", r.kind, r.refKey, r.studyDate, r.minutes, r.createdAt)))
-		base := "legacy-" + hex.EncodeToString(sum[:8])
+		base := model.LegacyStudySessionID(model.StudySession{
+			Kind: r.kind, RefKey: r.refKey, StudyDate: r.studyDate, Minutes: r.minutes, CreatedAt: r.createdAt,
+		})
 		cid := base
 		for suffix := 2; used[cid]; suffix++ {
 			cid = fmt.Sprintf("%s-%d", base, suffix)
@@ -401,7 +408,11 @@ func (s *Store) GetMeta(key string) (string, error) {
 }
 
 func (s *Store) SetMeta(key, val string) error {
-	_, err := s.db.Exec(`INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, key, val)
+	return setMeta(s.db, key, val)
+}
+
+func setMeta(exec executor, key, val string) error {
+	_, err := exec.Exec(`INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, key, val)
 	return err
 }
 
@@ -426,14 +437,20 @@ func (s *Store) GetTimerState() (*model.TimerState, error) {
 }
 
 func (s *Store) SaveTimerState(st *model.TimerState) error {
+	return saveTimerState(s.db, st)
+}
+
+func saveTimerState(exec executor, st *model.TimerState) error {
 	if st == nil || st.Key == "" {
-		return s.DeleteMeta("timer_state")
+		_, err := exec.Exec(`DELETE FROM meta WHERE k = 'timer_state'`)
+		return err
 	}
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
-	return s.SetMeta("timer_state", string(b))
+	_, err = exec.Exec(`INSERT INTO meta (k, v) VALUES ('timer_state', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, string(b))
+	return err
 }
 
 func (s *Store) ClearTimerState() error {

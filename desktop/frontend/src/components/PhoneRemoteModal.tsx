@@ -9,7 +9,6 @@ export function PhoneRemoteModal({
   cloudStatus,
   onStatusChange,
   onCloudStatusChange,
-  onCloudSynced,
   onClose,
   notifyToast,
 }: {
@@ -18,7 +17,6 @@ export function PhoneRemoteModal({
   cloudStatus: CloudSyncStatus | null;
   onStatusChange: (next: RemoteStatus) => void;
   onCloudStatusChange: (next: CloudSyncStatus) => void;
-  onCloudSynced: () => Promise<void>;
   onClose: () => void;
   notifyToast: (msg: string, kind?: 'info' | 'ok' | 'err', title?: string) => void;
 }) {
@@ -107,7 +105,6 @@ export function PhoneRemoteModal({
       onCloudStatusChange(next);
       setGhToken('');
       if (next.gistId) setGistId(next.gistId);
-      await onCloudSynced();
       notifyToast(next.lastSyncSummary || 'Connected & synced with Private GitHub Gist.', 'ok', 'Cloud Sync Ready');
     } catch (err: any) {
       notifyToast(err?.message || String(err), 'err', 'Cloud Sync Error');
@@ -122,7 +119,6 @@ export function PhoneRemoteModal({
       const res = await api.syncCloudNow();
       const next = await api.getCloudSyncStatus();
       onCloudStatusChange(next);
-      await onCloudSynced();
       notifyToast(res.summary || 'Cloud sync finished.', 'ok', 'Cloud Sync');
     } catch (err: any) {
       notifyToast(err?.message || String(err), 'err', 'Cloud Sync Failed');

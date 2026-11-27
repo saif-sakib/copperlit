@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,12 +18,23 @@ const defaultBaseURL = "https://codeforces.com"
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
+
+	requestMu   sync.Mutex
+	nextRequest time.Time
+	interval    time.Duration
+
+	catalogMu     sync.Mutex
+	contests      []Contest
+	contestsUntil time.Time
+	problems      []Problem
+	problemsUntil time.Time
 }
 
 func NewClient() *Client {
 	return &Client{
-		BaseURL: defaultBaseURL,
-		HTTP:    &http.Client{Timeout: 30 * time.Second},
+		BaseURL:  defaultBaseURL,
+		HTTP:     &http.Client{Timeout: 20 * time.Second},
+		interval: 2 * time.Second,
 	}
 }
 
@@ -56,93 +68,118 @@ type Submission struct {
 	Verdict             string  `json:"verdict"`
 }
 
-type apiEnvelope struct {
-	Status  string          `json:"status"`
-	Comment string          `json:"comment"`
-	Result  json.RawMessage `json:"result"`
+func (c *Client) waitForRequest() {
+	if c.interval <= 0 {
+		return
+	}
+	c.requestMu.Lock()
+	defer c.requestMu.Unlock()
+	if wait := time.Until(c.nextRequest); wait > 0 {
+		time.Sleep(wait)
+	}
+	c.nextRequest = time.Now().Add(c.interval)
 }
 
-func (c *Client) getJSON(path string, target any) error {
-	var lastErr = "unknown error"
-	for attempt := 0; attempt < 4; attempt++ {
-		if attempt > 0 {
-			time.Sleep(time.Duration(1200*attempt) * time.Millisecond)
-		}
+func getJSON[T any](c *Client, path string, target *T) error {
+	lastErr := "unknown response"
+	for attempt := 0; attempt < 3; attempt++ {
 		req, err := http.NewRequest(http.MethodGet, strings.TrimRight(c.BaseURL, "/")+path, nil)
 		if err != nil {
 			return err
 		}
 		req.Header.Set("User-Agent", "UpsolveTracker/1.0")
-
+		c.waitForRequest()
 		resp, err := c.HTTP.Do(req)
 		if err != nil {
 			lastErr = "network: " + err.Error()
 			continue
 		}
-		body, readErr := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if readErr != nil {
-			lastErr = "read body: " + readErr.Error()
-			continue
-		}
 
-		var env apiEnvelope
-		if err := json.Unmarshal(body, &env); err == nil && resp.StatusCode == http.StatusOK && env.Status == "OK" {
-			if err := json.Unmarshal(env.Result, target); err != nil {
-				return fmt.Errorf("decode Codeforces result: %w", err)
+		var env struct {
+			Status  string `json:"status"`
+			Comment string `json:"comment"`
+			Result  T      `json:"result"`
+		}
+		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&env)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK && env.Status == "OK" {
+			if decodeErr != nil {
+				return fmt.Errorf("decode Codeforces response: %w", decodeErr)
 			}
+			*target = env.Result
 			return nil
 		}
 
-		if env.Comment != "" {
-			lastErr = env.Comment
-		} else {
+		lastErr = env.Comment
+		if lastErr == "" {
 			lastErr = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-
 		lower := strings.ToLower(lastErr)
-		if !strings.Contains(lower, "limit exceeded") &&
-			!strings.HasPrefix(lower, "http 5") &&
-			!strings.Contains(lower, "temporarily") {
+		if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 &&
+			!strings.Contains(lower, "limit exceeded") && !strings.Contains(lower, "temporarily") {
 			break
 		}
 	}
 	return fmt.Errorf("Codeforces API: %s", lastErr)
 }
 
+// GetContests returns the latest short-lived contest catalog. Callers treat it as read-only.
 func (c *Client) GetContests() ([]Contest, error) {
-	var out []Contest
-	if err := c.getJSON("/api/contest.list", &out); err != nil {
+	c.catalogMu.Lock()
+	defer c.catalogMu.Unlock()
+	if time.Now().Before(c.contestsUntil) {
+		return c.contests, nil
+	}
+	var contests []Contest
+	if err := getJSON(c, "/api/contest.list", &contests); err != nil {
 		return nil, err
 	}
-	return out, nil
+	if contests == nil {
+		return nil, fmt.Errorf("Codeforces returned no contest catalog")
+	}
+	c.contests, c.contestsUntil = contests, time.Now().Add(5*time.Minute)
+	return contests, nil
 }
 
+// GetProblemset returns the latest short-lived problem catalog. Callers treat it as read-only.
 func (c *Client) GetProblemset() ([]Problem, error) {
-	var out ProblemsetResult
-	if err := c.getJSON("/api/problemset.problems", &out); err != nil {
+	c.catalogMu.Lock()
+	defer c.catalogMu.Unlock()
+	if time.Now().Before(c.problemsUntil) {
+		return c.problems, nil
+	}
+	var result ProblemsetResult
+	if err := getJSON(c, "/api/problemset.problems", &result); err != nil {
 		return nil, err
 	}
-	return out.Problems, nil
+	if result.Problems == nil {
+		return nil, fmt.Errorf("Codeforces returned no problem catalog")
+	}
+	c.problems, c.problemsUntil = result.Problems, time.Now().Add(5*time.Minute)
+	return result.Problems, nil
 }
 
-func (c *Client) GetUserSubmissions(handle string) ([]Submission, error) {
+// VisitUserSubmissions processes one page at a time. Complete is false when
+// the page limit is reached and absence of a verdict cannot be verified.
+func (c *Client) VisitUserSubmissions(handle string, visit func(Submission)) (complete bool, err error) {
 	const pageSize = 5000
-	all := make([]Submission, 0)
 	for from := 1; from <= 100000; from += pageSize {
-		path := fmt.Sprintf("/api/user.status?handle=%s&from=%d&count=%d",
-			url.QueryEscape(handle), from, pageSize)
-		var batch []Submission
-		if err := c.getJSON(path, &batch); err != nil {
-			return nil, err
+		path := fmt.Sprintf("/api/user.status?handle=%s&from=%d&count=%d", url.QueryEscape(handle), from, pageSize)
+		var page []Submission
+		if err := getJSON(c, path, &page); err != nil {
+			return false, err
 		}
-		all = append(all, batch...)
-		if len(batch) < pageSize {
-			break
+		if page == nil {
+			return false, fmt.Errorf("Codeforces returned no submission history")
 		}
-		time.Sleep(400 * time.Millisecond)
+		for _, submission := range page {
+			visit(submission)
+		}
+		if len(page) < pageSize {
+			return true, nil
+		}
 	}
-	return all, nil
+	return false, nil
 }
 
 // ContestMatches checks exclude list first (exclude beats include).

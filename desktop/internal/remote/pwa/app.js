@@ -83,7 +83,6 @@ function loadDB() {
       cloudToken: '',
       cloudGistId: '',
       lastCloudEtag: '',
-      lastSyncedSig: '',
       clockOffsetMs: 0,
       maxTimerRev: 0,
       lastSyncError: '',
@@ -119,7 +118,7 @@ function loadDB() {
   if (typeof d.localTimer.updatedBy !== 'string') d.localTimer.updatedBy = '';
   if (!d.queueSort) d.queueSort = 'priority';
   if (!d.lastCloudEtag) d.lastCloudEtag = '';
-  if (!d.lastSyncedSig) d.lastSyncedSig = '';
+  delete d.lastSyncedSig;
   if (typeof d.clockOffsetMs !== 'number' || Number.isNaN(d.clockOffsetMs)) d.clockOffsetMs = 0;
   if (typeof d.maxTimerRev !== 'number' || Number.isNaN(d.maxTimerRev)) d.maxTimerRev = 0;
   if (typeof d.lastSyncError !== 'string') d.lastSyncError = '';
@@ -128,7 +127,12 @@ function loadDB() {
 }
 
 function saveDB() {
-  try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch {}
+  try {
+    localStorage.setItem(DB_KEY, JSON.stringify(db));
+    storageError = '';
+  } catch {
+    storageError = 'Device storage could not save your latest changes. Export a backup from Sync.';
+  }
 }
 
 function ensureStarterTopicsIfLocalOnly() {
@@ -140,14 +144,21 @@ function ensureStarterTopicsIfLocalOnly() {
   saveDB();
 }
 
+let storageError = '';
 let db = loadDB();
 let lanState = null;
-let lanLastPollAt = Date.now();
+let lanLastPollAt = performance.now();
 let lanOnline = false;
+let lanPoll = null;
+let lanPollAgain = false;
+let lanPollTimeout;
+let clockTimeout;
+let cloudDirty = true;
 let activeTab = 'timer';
 let queueFilter = 'active';
 let queueSearch = '';
-let queueLimit = 200;
+const QUEUE_PAGE_SIZE = 50;
+let queuePage = 0;
 let newTopicColor = '#38bdf8';
 let syncInFlight = false;
 let syncPendingAgain = false;
@@ -286,7 +297,7 @@ async function connectCloud(token, gistIdInput) {
   await ghRequest('/gists?per_page=1', token);
   if (!gistId) {
     const list = await ghRequest('/gists?per_page=100', token);
-    const found = (list || []).find((g) => !g.public && g.files?.[GIST_FILE]) || (list || []).find((g) => g.files?.[GIST_FILE]);
+    const found = (list || []).find((g) => !g.public && g.files?.[GIST_FILE]);
     if (found) gistId = found.id;
   }
   if (!gistId) {
@@ -308,7 +319,6 @@ async function connectCloud(token, gistIdInput) {
   db.cloudToken = token;
   db.cloudGistId = gistId;
   db.lastCloudEtag = '';
-  db.lastSyncedSig = '';
   db.lastSyncError = '';
   if (db.mode === 'local') db.mode = 'cloud';
   db.setupDismissed = true;
@@ -318,100 +328,85 @@ async function connectCloud(token, gistIdInput) {
 
 async function syncCloudNow(opts = {}) {
   const { silent = false, pollOnly = false } = opts;
-  if (!db.cloudToken || !db.cloudGistId) return;
+  const token = db.cloudToken;
+  const gistId = db.cloudGistId;
+  if (!token || !gistId || navigator.onLine === false) return;
   if (syncInFlight) {
     syncPendingAgain = true;
     syncPendingOpts = {
-      silent: Boolean(syncPendingOpts.silent && silent),
-      pollOnly: Boolean(syncPendingOpts.pollOnly && pollOnly),
+      silent: syncPendingOpts.silent && silent,
+      pollOnly: syncPendingOpts.pollOnly && pollOnly,
     };
     return;
   }
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    renderAll();
-    return;
-  }
+  const sameConnection = () => token === db.cloudToken && gistId === db.cloudGistId;
   syncInFlight = true;
   if (!pollOnly) updateConnPill();
+  let redraw = !pollOnly;
   try {
-    db.snapshot.timerState = isTouchedTimer(db.localTimer) ? normalizeTimerObj(db.localTimer) : null;
-    const localSig = snapshotBodySig(db.snapshot);
     const headers = {};
-    if (pollOnly && db.lastCloudEtag && localSig === db.lastSyncedSig) {
-      headers['If-None-Match'] = db.lastCloudEtag;
-    }
-    const gRes = await ghFetchRaw('/gists/' + db.cloudGistId, db.cloudToken, { headers });
-    if (gRes.notModified) {
-      db.lastSyncError = '';
-      saveDB();
+    if (pollOnly && db.lastCloudEtag && !cloudDirty) headers['If-None-Match'] = db.lastCloudEtag;
+    const path = '/gists/' + encodeURIComponent(gistId);
+    const remote = await ghFetchRaw(path, token, { headers });
+    if (!sameConnection()) return;
+    if (remote.notModified) {
+      if (db.lastSyncError) {
+        db.lastSyncError = '';
+        saveDB();
+        redraw = true;
+      }
       return;
     }
-    const g = gRes.data;
-    let finalETag = gRes.etag || '';
-    const f = g?.files?.[GIST_FILE];
-    let remoteSnap = { problems: [], studyTopics: [], studySessions: [], tombstones: [] };
-    let remoteEmpty = true;
-    if (f) {
-      let rawText = f.content || '';
-      if (f.truncated && f.raw_url) {
-        const rawRes = await fetch(f.raw_url, { cache: 'no-store' });
-        if (rawRes.ok) rawText = await rawRes.text();
-      }
-      if (rawText.trim()) {
-        remoteSnap = JSON.parse(rawText);
-        remoteEmpty = false;
-      }
+    if (remote.data?.public === true) throw new Error('Choose a secret GitHub Gist for sync.');
+    const file = remote.data?.files?.[GIST_FILE];
+    let raw = file?.content || '';
+    if (file?.truncated && file.raw_url) {
+      const response = await fetch(file.raw_url, { cache: 'no-store' });
+      if (!response.ok) throw new Error('Could not download the full GitHub Gist.');
+      raw = await response.text();
     }
-
+    if (!sameConnection()) return;
+    const remoteSnap = raw.trim() ? JSON.parse(raw) : {};
     db.snapshot.timerState = isTouchedTimer(db.localTimer) ? normalizeTimerObj(db.localTimer) : null;
-    const timerAtMerge = normalizeTimerObj(db.localTimer);
-
     const merged = mergeSnapshots(db.snapshot, remoteSnap, db.deviceId);
-    const localChanged = snapshotBodySig(db.snapshot) !== snapshotBodySig(merged);
-    const remoteNeedsPush = remoteEmpty || snapshotBodySig(remoteSnap) !== snapshotBodySig(merged);
+    const mergedSig = snapshotBodySig(merged);
+    const localChanged = snapshotBodySig(db.snapshot) !== mergedSig;
+    const remoteNeedsPush = !raw.trim() || snapshotBodySig(remoteSnap) !== mergedSig;
+    if (localChanged) {
+      db.snapshot = merged;
+      if (!timersEqual(merged.timerState, db.localTimer)) {
+        db.localTimer = merged.timerState ? { ...merged.timerState } :
+          { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' };
+      }
+      db.maxTimerRev = Math.max(db.maxTimerRev || 0, merged.timerState?.rev || 0);
+      ensureDefaultTimerTarget();
+      saveDB();
+      redraw = true;
+    }
+
+    // Publish the merge before awaiting the upload, so edits during PATCH stay local.
+    cloudDirty = false;
+    let etag = remote.etag || '';
     if (remoteNeedsPush) {
-      const pRes = await ghFetchRaw('/gists/' + db.cloudGistId, db.cloudToken, {
+      const result = await ghFetchRaw(path, token, {
         method: 'PATCH',
-        body: JSON.stringify({
-          files: { [GIST_FILE]: { content: JSON.stringify(merged, null, 2) } },
-        }),
+        body: JSON.stringify({ files: { [GIST_FILE]: { content: JSON.stringify(merged) } } }),
       });
-      finalETag = pRes.etag || '';
-      if (pRes.data?.updated_at) {
-        const ms = Date.parse(pRes.data.updated_at);
-        if (!Number.isNaN(ms)) calibrateClock(ms + 500, pRes.reqStartMs, pRes.reqEndMs);
-      }
+      if (!sameConnection()) return;
+      etag = result.etag || '';
     }
-
-    const currentTimerNorm = normalizeTimerObj(db.localTimer);
-    const timerMutatedDuringPatch = !timersEqual(currentTimerNorm, timerAtMerge);
-    if (timerMutatedDuringPatch) {
-      merged.timerState = currentTimerNorm;
-      syncPendingAgain = true;
-      syncPendingOpts = { silent: true, pollOnly: false };
-    } else if (!timersEqual(merged.timerState, db.localTimer)) {
-      if (merged.timerState) {
-        db.localTimer = { ...merged.timerState };
-        db.maxTimerRev = Math.max(db.maxTimerRev || 0, merged.timerState.rev || 0);
-      } else {
-        db.localTimer = { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' };
-      }
-    } else if (merged.timerState?.rev) {
-      db.maxTimerRev = Math.max(db.maxTimerRev || 0, merged.timerState.rev);
-    }
-
-    db.snapshot = merged;
-    db.lastCloudEtag = timerMutatedDuringPatch ? '' : finalETag;
-    db.lastSyncedSig = timerMutatedDuringPatch ? '' : snapshotBodySig(merged);
+    db.lastCloudEtag = etag;
     db.lastSyncAt = new Date(syncedNowMs()).toISOString();
     db.lastSyncSummary = remoteNeedsPush ? 'Synced & pushed to cloud' : (localChanged ? 'Updated from cloud' : 'Cloud up to date');
     db.lastSyncError = '';
     saveDB();
-    ensureDefaultTimerTarget();
     if (!silent) showToast(db.lastSyncSummary);
   } catch (err) {
+    if (!sameConnection()) return;
+    cloudDirty = true;
     db.lastSyncError = err?.message || 'Cloud sync failed';
     saveDB();
+    redraw = true;
     if (!silent) showToast('Cloud sync failed: ' + db.lastSyncError);
   } finally {
     syncInFlight = false;
@@ -421,13 +416,14 @@ async function syncCloudNow(opts = {}) {
       syncPendingOpts = { silent: true, pollOnly: true };
       queueMicrotask(() => { void syncCloudNow(nextOpts); });
     }
-    renderAll();
+    if (redraw) renderAll();
+    else updateConnPill();
   }
 }
 
 function scheduleCloudSync(delayMs = 1500) {
-  if (!db.cloudToken || !db.cloudGistId) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  cloudDirty = true;
+  if (!db.cloudToken || !db.cloudGistId || navigator.onLine === false) return;
   clearTimeout(cloudSyncDebounce);
   cloudSyncDebounce = setTimeout(() => { void syncCloudNow({ silent: true, pollOnly: false }); }, delayMs);
 }
@@ -435,7 +431,7 @@ function scheduleCloudSync(delayMs = 1500) {
 // --- LAN API & Offline Queue ---
 async function lanFetch(path, opts = {}) {
   const controller = new AbortController();
-  const t = setTimeout(() => controller.abort(), 3500);
+  const t = setTimeout(() => controller.abort(), path === '/api/sync' ? 120000 : 4500);
   try {
     const res = await fetch(path, {
       ...opts,
@@ -456,79 +452,116 @@ async function lanFetch(path, opts = {}) {
 }
 
 async function flushPendingLANQueue() {
-  if (pendingQueueCount() === 0) return false;
-  const res = await lanFetch('/api/sync/push', {
-    method: 'POST',
-    body: JSON.stringify(db.pendingLanQueue),
-  });
-  db.pendingLanQueue = { topics: [], sessions: [], problemStatuses: [], deletedSessionClientIds: [] };
-  if (res?.state) cacheLANState(res.state);
+  const queue = db.pendingLanQueue;
+  const sent = Object.fromEntries(Object.entries(queue).map(([kind, entries]) => [kind, entries.slice()]));
+  const res = await lanFetch('/api/sync/push', { method: 'POST', body: JSON.stringify(sent) });
+  // Only acknowledge entries that were in this request. New edits stay queued.
+  for (const [kind, entries] of Object.entries(sent)) {
+    const acknowledged = new Set(entries);
+    queue[kind] = queue[kind].filter((entry) => !acknowledged.has(entry));
+  }
   saveDB();
-  showToast(`Synced ${res.appliedSessions || 0} offline sessions to PC`);
-  return true;
+  showToast('Offline changes synced to PC');
+  return res.state;
+}
+
+function cacheLANTimer(st) {
+  lanLastPollAt = performance.now();
+  if (db.lanTimerPending) return;
+  const norm = normalizeTimerObj(st.timerState);
+  if (timersEqual(db.snapshot.timerState, norm)) return;
+  db.snapshot.timerState = norm;
+  db.localTimer = norm ? { ...norm } :
+    { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' };
+  db.maxTimerRev = Math.max(db.maxTimerRev || 0, norm?.rev || 0);
+  saveDB();
 }
 
 function cacheLANState(st) {
   lanState = st;
-  lanLastPollAt = Date.now();
-  const s = db.snapshot;
+  const local = db.snapshot;
   const hasCloud = Boolean(db.cloudToken && db.cloudGistId);
   if (hasCloud) {
-    const tMap = new Map((s.studyTopics || []).map((t) => [t.id, t]));
-    (st.studyTopics || []).forEach((t) => tMap.set(t.id, t));
-    s.studyTopics = Array.from(tMap.values());
+    const topics = new Map(local.studyTopics.map((topic) => [topic.id, topic]));
+    st.studyTopics.forEach((topic) => topics.set(topic.id, topic));
+    local.studyTopics = Array.from(topics.values());
 
-    const pMap = new Map((s.problems || []).map((p) => [p.key, p]));
-    (st.problems || []).forEach((p) => pMap.set(p.key, p));
-    s.problems = Array.from(pMap.values());
+    const problems = new Map(local.problems.map((problem) => [problem.key, problem]));
+    st.problems.forEach((problem) => problems.set(problem.key, problem));
+    local.problems = Array.from(problems.values());
 
-    if (st.stats?.recentSessions) {
-      const sessMap = new Map((s.studySessions || []).map((x) => [sessKey(x), x]));
-      st.stats.recentSessions.forEach((x) => sessMap.set(sessKey(x), x));
-      s.studySessions = Array.from(sessMap.values());
-    }
+    const sessions = new Map(local.studySessions.map((session) => [sessKey(session), session]));
+    (st.stats?.recentSessions || []).forEach((session) => sessions.set(sessKey(session), session));
+    local.studySessions = Array.from(sessions.values());
   } else {
-    s.studyTopics = st.studyTopics || s.studyTopics;
-    s.problems = st.problems || s.problems;
-    if (st.stats?.recentSessions) s.studySessions = st.stats.recentSessions;
+    local.studyTopics = st.studyTopics;
+    local.problems = st.problems;
+    if (st.stats?.recentSessions) local.studySessions = st.stats.recentSessions;
   }
-  s.settings = s.settings || {};
-  if (st.stats?.goalStudyMin) s.settings.goalStudyMin = st.stats.goalStudyMin;
-  if (st.planOrder) s.settings.planOrder = st.planOrder;
-  if (typeof st.shuffleSeed === 'string') s.settings.shuffleSeed = st.shuffleSeed;
-  if (st.timerState) {
-    const norm = normalizeTimerObj(st.timerState);
-    if (norm) {
-      s.timerState = norm;
-      db.localTimer = { ...norm };
-      db.maxTimerRev = Math.max(db.maxTimerRev || 0, norm.rev || 0);
-    }
-  }
+  if (st.stats?.goalStudyMin) local.settings.goalStudyMin = st.stats.goalStudyMin;
+  if (st.planOrder) local.settings.planOrder = st.planOrder;
+  if (typeof st.shuffleSeed === 'string') local.settings.shuffleSeed = st.shuffleSeed;
+  cacheLANTimer(st);
   db.lastSyncAt = new Date(syncedNowMs()).toISOString();
   db.lastSyncSummary = st.lastSyncSummary || 'Connected to PC';
   saveDB();
 }
 
-async function pollLAN() {
-  if (!isLANOriginCapable()) return;
+function timerChanged(before, after) {
+  return !timersEqual(before.timerState, after.timerState) ||
+    before.timerSnapshot.problemName !== after.timerSnapshot.problemName ||
+    before.timerSnapshot.overtime !== after.timerSnapshot.overtime;
+}
+
+async function pollLANOnce() {
+  if (!isLANOriginCapable() || navigator.onLine === false) return;
+  const wasLive = isUsingLiveLAN();
   try {
+    const pushed = pendingQueueCount() > 0 ? await flushPendingLANQueue() : null;
     if (pendingQueueCount() > 0) {
-      await flushPendingLANQueue();
+      lanPollAgain = true;
+      return;
     }
-    const next = await lanFetch('/api/state');
+    const live = !pushed && lanState?.dataVersion ? await lanFetch('/api/live') : null;
     lanOnline = true;
-    cacheLANState(next);
+    if (live && live.dataVersion === lanState.dataVersion) {
+      const changed = timerChanged(lanState, live);
+      Object.assign(lanState, live);
+      cacheLANTimer(live);
+      if (changed || !wasLive) renderAll();
+      return;
+    }
+    cacheLANState(pushed || await lanFetch('/api/state'));
     renderAll();
   } catch (err) {
-    if (err.message === 'UNAUTHORIZED_LAN') {
-      lanOnline = false;
-      db.mode = 'cloud';
-      $('setup-err').textContent = 'PC rejected pairing token.';
-    } else {
-      lanOnline = false;
-    }
-    renderAll();
+    lanOnline = false;
+    if (err.message === 'UNAUTHORIZED_LAN') $('setup-err').textContent = 'PC rejected pairing token.';
+    if (wasLive || err.message === 'UNAUTHORIZED_LAN') renderAll();
+    else updateConnPill();
   }
+}
+
+function pollLAN(runAgain = true) {
+  if (lanPoll) {
+    lanPollAgain ||= runAgain;
+    return lanPoll;
+  }
+  lanPoll = (async () => {
+    do {
+      lanPollAgain = false;
+      await pollLANOnce();
+    } while (lanPollAgain);
+  })().finally(() => { lanPoll = null; });
+  return lanPoll;
+}
+
+function scheduleLANPoll(delay = 0) {
+  clearTimeout(lanPollTimeout);
+  if (document.hidden || !isLANOriginCapable() || navigator.onLine === false) return;
+  lanPollTimeout = setTimeout(async () => {
+    await pollLAN(false);
+    scheduleLANPoll(lanOnline ? 2000 : 10000);
+  }, delay);
 }
 
 // --- Local Offline Stats Calculator ---
@@ -571,11 +604,12 @@ function computeLocalStats() {
     if (sd >= weekStart && sd <= today) studiedWeekMin += s.minutes;
   });
 
+  const isoOf = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   (db.snapshot.problems || []).forEach((p) => {
     if (p.status === 'Solved' && p.solvedAt) {
       const d = new Date(p.solvedAt);
       if (!Number.isNaN(d.getTime())) {
-        const ds = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        const ds = p.solvedAt.length === 10 ? p.solvedAt : isoOf(d);
         activeDays.add(ds);
         if (ds === today) solvedToday++;
       }
@@ -584,11 +618,21 @@ function computeLocalStats() {
 
   let streak = 0;
   let cursor = new Date(dToday.getFullYear(), dToday.getMonth(), dToday.getDate());
-  const isoOf = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   if (!activeDays.has(isoOf(cursor))) cursor.setDate(cursor.getDate() - 1);
   while (activeDays.has(isoOf(cursor))) {
     streak++;
     cursor.setDate(cursor.getDate() - 1);
+  }
+
+  let best = 0;
+  let previousDay = -Infinity;
+  let run = 0;
+  for (const date of [...activeDays].sort()) {
+    const day = Date.parse(date);
+    if (!Number.isFinite(day)) continue;
+    run = day - previousDay === 86400000 ? run + 1 : 1;
+    best = Math.max(best, run);
+    previousDay = day;
   }
 
   const todayBreakdown = Array.from(bdMap.values())
@@ -614,7 +658,7 @@ function computeLocalStats() {
     studiedTodayMin,
     studiedWeekMin,
     studyStreak: streak,
-    bestStudyStreak: Math.max(streak, lanState?.stats?.bestStudyStreak || 0),
+    bestStudyStreak: Math.max(best, lanState?.stats?.bestStudyStreak || 0),
     solvedToday,
     todayBreakdown,
     last7,
@@ -624,7 +668,7 @@ function computeLocalStats() {
 
 // --- Effective View State (Live LAN vs Offline/Cloud Local) ---
 function isUsingLiveLAN() {
-  return isLANOriginCapable() && lanOnline && Boolean(lanState);
+  return isLANOriginCapable() && lanOnline && Boolean(lanState) && !db.lanTimerPending && pendingQueueCount() === 0;
 }
 
 function ensureDefaultTimerTarget() {
@@ -636,7 +680,10 @@ function ensureDefaultTimerTarget() {
       : db.snapshot.problems.some((p) => p.key === lt.key);
     if (exists) return;
   }
-  const firstTopic = (db.snapshot.studyTopics || []).find((t) => !t.archived);
+  lt.elapsedMs = 0;
+  lt.startedAt = null;
+  lt.key = '';
+  const firstTopic = db.snapshot.studyTopics.find((t) => !t.archived);
   if (firstTopic) {
     lt.kind = 'topic'; lt.key = firstTopic.id; saveDB(); return;
   }
@@ -648,7 +695,20 @@ function ensureDefaultTimerTarget() {
   }
 }
 
+function selectLocalTimer(kind, key) {
+  const timer = db.localTimer;
+  if (timer.kind === kind && timer.key === key) return true;
+  if (timer.startedAt) {
+    showToast('Pause or save the running timer before switching tasks');
+    return false;
+  }
+  Object.assign(timer, { kind, key, elapsedMs: 0, startedAt: null });
+  touchLocalTimer();
+  return true;
+}
+
 function touchLocalTimer() {
+  db.lanTimerPending = isLANOriginCapable() && Boolean(db.localTimer.startedAt || db.localTimer.elapsedMs > 0);
   const nowISO = new Date(syncedNowMs()).toISOString();
   const nextRev = Math.max(db.maxTimerRev || 0, db.localTimer.rev || 0, db.snapshot.timerState?.rev || 0) + 1;
   db.localTimer.rev = nextRev;
@@ -685,7 +745,7 @@ function getLocalTimerSnapshot() {
 function currentTimerSnap() {
   if (isUsingLiveLAN()) {
     const s = lanState.timerSnapshot;
-    const delta = s.running ? Math.max(0, Date.now() - lanLastPollAt) : 0;
+    const delta = s.running ? Math.max(0, performance.now() - lanLastPollAt) : 0;
     const totalMs = (s.totalMs || 0) + delta;
     const limitMs = (s.limitMin || 30) * 60000;
     const overtime = s.mode === 'down' && totalMs > limitMs;
@@ -743,17 +803,28 @@ function updateConnPill() {
   const pill = $('conn-pill');
   const sub = $('hdr-sub');
   const pq = pendingQueueCount();
-  if (syncInFlight) {
+  if (storageError) {
+    pill.textContent = '⚠ STORAGE';
+    pill.className = 'conn-pill err';
+    sub.textContent = storageError;
+  } else if (syncInFlight) {
     pill.textContent = '↻ SYNCING';
     pill.className = 'conn-pill cloud';
   } else if (isUsingLiveLAN()) {
     pill.textContent = '● PC LIVE';
     pill.className = 'conn-pill';
     sub.textContent = 'Connected to PC';
-  } else if (isLANOriginCapable() && !lanOnline) {
-    pill.textContent = pq > 0 ? `◐ ${pq} QUEUED` : '◐ OFFLINE';
+  } else if (isLANOriginCapable()) {
+    pill.textContent = pq > 0 ? `◐ ${pq} QUEUED` : '◐ LOCAL TIMER';
     pill.className = 'conn-pill warn';
-    sub.textContent = 'PC unreachable — saving locally';
+    if (!lanOnline) {
+      if (!pq) pill.textContent = '◐ OFFLINE';
+      sub.textContent = 'PC unreachable — saving locally';
+    } else if (db.lanTimerPending) {
+      sub.textContent = 'Save or reset the local timer to return to PC controls';
+    } else {
+      sub.textContent = 'Sending changes to PC';
+    }
   } else if (db.cloudToken && db.cloudGistId) {
     const off = typeof navigator !== 'undefined' && navigator.onLine === false;
     if (!off && db.lastSyncError) {
@@ -772,8 +843,13 @@ function updateConnPill() {
   }
 }
 
-function renderClock() {
-  const snap = currentTimerSnap();
+function renderClock(snap = currentTimerSnap()) {
+  clearTimeout(clockTimeout);
+  if (activeTab !== 'timer' || document.hidden || !db.setupDismissed) return;
+  if (snap.running) {
+    const delay = 1000 - (snap.totalMs % 1000);
+    clockTimeout = setTimeout(renderClock, Math.max(16, delay + 4));
+  }
   const clockEl = $('t-clock');
   clockEl.textContent = (snap.overtime ? '+' : '') + fmtClock(snap.displayMs);
   clockEl.className = 'clock' + (snap.overtime ? ' over' : snap.running ? ' running' : '');
@@ -804,26 +880,16 @@ function renderAll() {
   $('main-app').classList.remove('hidden');
 
   updateConnPill();
+  clearTimeout(clockTimeout);
+  if (activeTab === 'timer') renderTimer();
+  else if (activeTab === 'today') renderToday();
+  else if (activeTab === 'queue') renderQueue();
+  else renderSync();
+}
+
+function renderTimer() {
   const snap = currentTimerSnap();
-  const liveStats = isUsingLiveLAN() ? lanState.stats : null;
-  const localSt = computeLocalStats();
-  const stats = liveStats ? {
-    ...localSt,
-    goalStudyMin: liveStats.goalStudyMin || localSt.goalStudyMin,
-    goalDay: liveStats.goalDay || localSt.goalDay,
-    studiedTodayMin: liveStats.studiedTodayMin,
-    studiedWeekMin: liveStats.studiedWeekMin,
-    studyStreak: liveStats.studyStreak,
-    bestStudyStreak: liveStats.bestStudyStreak,
-    solvedToday: liveStats.solvedToday,
-    todayBreakdown: liveStats.todayBreakdown || [],
-    recentSessions: liveStats.recentSessions || [],
-    last7: (liveStats.last14Days || []).slice(-7),
-  } : localSt;
-
   const topics = (isUsingLiveLAN() ? lanState.studyTopics : db.snapshot.studyTopics).filter((t) => !t.archived);
-  const probs = isUsingLiveLAN() ? lanState.problems : db.snapshot.problems;
-
   // Timer controls
   $('t-dot').style.background = snap.kind === 'topic' ? cleanColor(snap.color) : '#f59e0b';
   $('t-name').textContent = snap.key ? snap.problemName : 'Nothing selected';
@@ -863,15 +929,34 @@ function renderAll() {
           try { await lanFetch('/api/timer/select', { method: 'POST', body: JSON.stringify({ kind: 'topic', key: t.id }) }); await pollLAN(); }
           catch (e) { showToast(e.message); }
         } else {
-          if (db.localTimer.startedAt && db.localTimer.key !== t.id) return showToast('Pause or reset active timer first');
-          db.localTimer.kind = 'topic'; db.localTimer.key = t.id; db.localTimer.elapsedMs = 0; db.localTimer.startedAt = null;
-          touchLocalTimer(); renderAll();
+          if (!selectLocalTimer('topic', t.id)) return;
+          renderAll();
         }
         showToast('Loaded ' + t.name);
       };
       tEl.appendChild(div);
     });
   }
+  renderClock(snap);
+}
+
+function renderToday() {
+  const live = isUsingLiveLAN() ? lanState : null;
+  const liveStats = live?.stats;
+  const topics = (live?.studyTopics || db.snapshot.studyTopics).filter((t) => !t.archived);
+  const probs = live?.problems || db.snapshot.problems;
+  const stats = liveStats ? {
+    goalStudyMin: liveStats.goalStudyMin,
+    goalDay: liveStats.goalDay,
+    studiedTodayMin: liveStats.studiedTodayMin,
+    studiedWeekMin: liveStats.studiedWeekMin,
+    studyStreak: liveStats.studyStreak,
+    bestStudyStreak: liveStats.bestStudyStreak,
+    solvedToday: liveStats.solvedToday,
+    todayBreakdown: liveStats.todayBreakdown || [],
+    recentSessions: liveStats.recentSessions || [],
+    last7: (liveStats.last14Days || []).slice(-7),
+  } : computeLocalStats();
 
   // Today KPIs
   const goalMin = Math.max(15, stats.goalStudyMin || 120);
@@ -892,11 +977,10 @@ function renderAll() {
     sc.shuffleSeed
   ).slice(0, 20);
   qlSel.innerHTML = topics.map((t) => `<option value="topic|${esc(t.id)}">${esc(t.name)} (${esc(t.category)})</option>`).join('') +
-    activeProbs.map((p) => `<option value="problem|${esc(p.key)}">[CF ${p.rating || '?'}] ${esc(p.name)}</option>`).join('') +
+    activeProbs.map((p) => `<option value="problem|${esc(p.key)}">[CF ${Number(p.rating) || '?'}] ${esc(p.name)}</option>`).join('') +
     '<option value="__custom__">+ Custom subject…</option>';
   if (prevSel && [...qlSel.options].some((o) => o.value === prevSel)) qlSel.value = prevSel;
   $('ql-custom').classList.toggle('hidden', qlSel.value !== '__custom__');
-  if (!$('ql-date').value) $('ql-date').value = todayISO();
 
   // Breakdown
   const bd = $('breakdown-list');
@@ -959,7 +1043,12 @@ function renderAll() {
       sl.appendChild(row);
     });
   }
+}
 
+function renderQueue() {
+  const probs = isUsingLiveLAN() ? lanState.problems : db.snapshot.problems;
+  const snap = currentTimerSnap();
+  const sc = activeSortConfig();
   // Queue
   if ($('q-sort').value !== db.queueSort) $('q-sort').value = db.queueSort || 'priority';
   const q = queueSearch.trim().toLowerCase();
@@ -974,18 +1063,22 @@ function renderAll() {
     sc.planOrder,
     sc.shuffleSeed
   );
+  const pages = Math.max(1, Math.ceil(filteredProbs.length / QUEUE_PAGE_SIZE));
+  queuePage = Math.min(queuePage, pages - 1);
+  const start = queuePage * QUEUE_PAGE_SIZE;
+  const end = Math.min(start + QUEUE_PAGE_SIZE, filteredProbs.length);
   $('q-count').textContent = String(filteredProbs.length);
   const ql = $('queue-list');
   ql.innerHTML = '';
   if (filteredProbs.length === 0) {
     ql.innerHTML = '<div style="color:var(--muted); font-size:13px; text-align:center; padding:12px 0;">No matching problems.</div>';
   } else {
-    filteredProbs.slice(0, queueLimit).forEach((p) => {
+    filteredProbs.slice(start, end).forEach((p) => {
       const stClass = p.status === 'In Progress' ? 'InProgress' : esc(p.status);
       const row = document.createElement('div');
       row.className = 'row' + (snap.kind !== 'topic' && snap.key === p.key ? ' active' : '');
       row.innerHTML = `
-        <span style="font-family:var(--mono); font-weight:800; min-width:38px; color:${ratingCol(p.rating)}">${p.rating || '?'}</span>
+        <span style="font-family:var(--mono); font-weight:800; min-width:38px; color:${ratingCol(p.rating)}">${Number(p.rating) || '?'}</span>
         <div style="flex:1; min-width:0;">
           <div style="font-weight:700; color:${ratingCol(p.rating)}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(p.name)}</div>
           <div style="display:flex; gap:6px; align-items:center; margin-top:3px; flex-wrap:wrap;">
@@ -994,23 +1087,29 @@ function renderAll() {
           </div>
         </div>
         <a class="btn sm" style="text-decoration:none;" href="${esc(safeURL(p.problemUrl))}" target="_blank" rel="noopener">↗</a>
-        <button type="button" class="btn primary sm p-load">▶</button>
+        <button type="button" class="btn primary sm p-load" aria-label="Load ${esc(p.name)} in timer">▶</button>
       `;
       row.querySelector('.st-cycle').onclick = () => cycleProblemStatus(p);
       row.querySelector('.p-load').onclick = () => loadProblemInTimer(p);
       ql.appendChild(row);
     });
-    if (filteredProbs.length > queueLimit) {
-      const moreBtn = document.createElement('button');
-      moreBtn.type = 'button';
-      moreBtn.className = 'btn sm';
-      moreBtn.style.width = '100%';
-      moreBtn.textContent = `Show all (${filteredProbs.length})`;
-      moreBtn.onclick = () => { queueLimit = filteredProbs.length; renderAll(); };
-      ql.appendChild(moreBtn);
+    if (pages > 1) {
+      const pager = document.createElement('div');
+      pager.className = 'queue-pages';
+      pager.innerHTML = `
+        <button type="button" class="btn sm" ${queuePage === 0 ? 'disabled' : ''}>Previous</button>
+        <span>${start + 1}–${end} of ${filteredProbs.length}</span>
+        <button type="button" class="btn sm" ${queuePage + 1 === pages ? 'disabled' : ''}>Next</button>
+      `;
+      const [previous, next] = pager.querySelectorAll('button');
+      previous.onclick = () => { queuePage--; renderQueue(); $('q-search').scrollIntoView(); };
+      next.onclick = () => { queuePage++; renderQueue(); $('q-search').scrollIntoView(); };
+      ql.appendChild(pager);
     }
   }
+}
 
+function renderSync() {
   // Sync tab
   $('sync-status-text').innerHTML = `
     <div><strong>Active Mode:</strong> ${isUsingLiveLAN() ? 'LAN Live PC' : (db.cloudToken && db.cloudGistId ? 'Offline-First + Private GitHub Gist Cloud' : 'Local Offline Storage')}</div>
@@ -1034,8 +1133,6 @@ function renderAll() {
   if (document.activeElement !== $('cfg-lan-token')) {
     $('cfg-lan-token').value = db.lanToken || '';
   }
-
-  renderClock();
 }
 
 // --- Actions ---
@@ -1056,42 +1153,38 @@ function deleteSession(s) {
     db.snapshot.tombstones = (db.snapshot.tombstones || []).filter((tb) => !(tb.entityType === 'session' && tb.entityKey === s.clientId));
     db.snapshot.tombstones.push({ entityType: 'session', entityKey: s.clientId, deletedAt: nowISO });
     if (isLANOriginCapable()) {
-      if (lanOnline) {
-        void lanFetch('/api/sync/push', { method: 'POST', body: JSON.stringify({ deletedSessionClientIds: [s.clientId] }) }).then(() => pollLAN());
-      } else {
-        db.pendingLanQueue.deletedSessionClientIds.push(s.clientId);
-      }
+      db.pendingLanQueue.deletedSessionClientIds.push(s.clientId);
     }
   }
   db.snapshot.updatedAt = nowISO;
   saveDB();
   scheduleCloudSync();
   renderAll();
+  if (lanOnline) void pollLAN();
   showToast('Deleted session');
 }
 
-async function cycleProblemStatus(p) {
+function setProblemStatus(p, status) {
+  const nowISO = new Date(syncedNowMs()).toISOString();
+  const solvedAt = status === 'Solved' ? (p.solvedAt || nowISO) : '';
+  Object.assign(p, { status, solvedAt, updatedAt: nowISO });
+  const local = db.snapshot.problems.find((x) => x.key === p.key);
+  if (local) Object.assign(local, { status, solvedAt, updatedAt: nowISO });
+  if (isLANOriginCapable()) {
+    const queue = db.pendingLanQueue;
+    queue.problemStatuses = queue.problemStatuses.filter((x) => x.key !== p.key);
+    queue.problemStatuses.push({ key: p.key, status, solvedAt, updatedAt: nowISO });
+  }
+}
+
+function cycleProblemStatus(p) {
   const order = { 'Todo': 'In Progress', 'In Progress': 'Solved', 'Solved': 'Todo', 'Skipped': 'Todo' };
   const next = order[p.status] || 'Todo';
-  const nowISO = new Date(syncedNowMs()).toISOString();
-  const solvedAt = next === 'Solved' ? (p.solvedAt || nowISO) : '';
-  p.status = next;
-  p.solvedAt = solvedAt;
-  p.updatedAt = nowISO;
-  const localP = db.snapshot.problems.find((x) => x.key === p.key);
-  if (localP) {
-    localP.status = next; localP.solvedAt = solvedAt; localP.updatedAt = nowISO;
-  }
-  if (isLANOriginCapable()) {
-    db.pendingLanQueue.problemStatuses = (db.pendingLanQueue.problemStatuses || []).filter((x) => x.key !== p.key);
-    db.pendingLanQueue.problemStatuses.push({ key: p.key, status: next, solvedAt, updatedAt: nowISO });
-    if (lanOnline) {
-      try { await flushPendingLANQueue(); await pollLAN(); } catch {}
-    }
-  }
+  setProblemStatus(p, next);
   saveDB();
   scheduleCloudSync();
   renderAll();
+  if (lanOnline) void pollLAN();
   showToast(`${p.name} → ${next}`);
 }
 
@@ -1104,9 +1197,8 @@ async function loadProblemInTimer(p) {
       showToast('Loaded ' + p.name);
     } catch (e) { showToast(e.message); }
   } else {
-    if (db.localTimer.startedAt && db.localTimer.key !== p.key) return showToast('Pause or reset active timer first');
-    db.localTimer.kind = 'problem'; db.localTimer.key = p.key; db.localTimer.elapsedMs = 0; db.localTimer.startedAt = null;
-    touchLocalTimer(); switchTab('timer'); renderAll();
+    if (!selectLocalTimer('problem', p.key)) return;
+    switchTab('timer');
     showToast('Loaded ' + p.name);
   }
 }
@@ -1115,6 +1207,7 @@ function switchTab(tab) {
   activeTab = tab;
   ['timer', 'today', 'queue', 'sync'].forEach((t) => $('tab-' + t).classList.toggle('hidden', t !== tab));
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  renderAll();
 }
 
 // Color swatches
@@ -1170,23 +1263,28 @@ $('setup-lan-btn').onclick = () => {
   localStorage.setItem(LEGACY_LAN_KEY, tok);
   saveDB();
   renderAll();
-  void pollLAN();
+  scheduleLANPoll();
 };
 
-$('mode-up').onclick = async () => {
-  if (isUsingLiveLAN()) { await lanFetch('/api/timer/mode', { method: 'POST', body: '{"mode":"up"}' }); await pollLAN(); }
-  else { db.localTimer.mode = 'up'; touchLocalTimer(); renderAll(); }
-};
-$('mode-down').onclick = async () => {
-  if (isUsingLiveLAN()) { await lanFetch('/api/timer/mode', { method: 'POST', body: '{"mode":"down"}' }); await pollLAN(); }
-  else { db.localTimer.mode = 'down'; touchLocalTimer(); renderAll(); }
-};
-document.querySelectorAll('.preset').forEach((b) => {
-  b.onclick = async () => {
-    const min = Number(b.dataset.min);
-    if (isUsingLiveLAN()) { await lanFetch('/api/timer/limit', { method: 'POST', body: JSON.stringify({ limitMin: min }) }); await pollLAN(); }
-    else { db.localTimer.limitMin = min; touchLocalTimer(); renderAll(); }
-  };
+async function setTimerOption(option, value) {
+  if (isUsingLiveLAN()) {
+    const endpoint = option === 'mode' ? 'mode' : 'limit';
+    try {
+      await lanFetch('/api/timer/' + endpoint, { method: 'POST', body: JSON.stringify({ [option]: value }) });
+      await pollLAN();
+    } catch (error) {
+      showToast(error.message);
+    }
+  } else {
+    db.localTimer[option] = value;
+    touchLocalTimer();
+    renderAll();
+  }
+}
+$('mode-up').onclick = () => setTimerOption('mode', 'up');
+$('mode-down').onclick = () => setTimerOption('mode', 'down');
+document.querySelectorAll('.preset').forEach((button) => {
+  button.onclick = () => setTimerOption('limitMin', Number(button.dataset.min));
 });
 
 $('btn-toggle').onclick = async () => {
@@ -1251,9 +1349,11 @@ async function saveCurrentTimer(markSolved) {
     });
   } else if (markSolved && snap.kind !== 'topic') {
     const p = db.snapshot.problems.find((x) => x.key === snap.key);
-    if (p) await cycleProblemStatus({ ...p, status: 'In Progress' });
+    if (p) setProblemStatus(p, 'Solved');
   }
-  touchLocalTimer(); renderAll();
+  touchLocalTimer();
+  renderAll();
+  if (lanOnline) void pollLAN();
   showToast(markSolved ? `Solved! ${snap.problemName}` : `Saved +${mins}m (${snap.problemName})`);
 }
 $('btn-save').onclick = () => void saveCurrentTimer(false);
@@ -1293,15 +1393,18 @@ $('nt-submit').onclick = async () => {
   }
 };
 
-$('btn-quick-log-toggle').onclick = () => $('quick-log-box').classList.toggle('hidden');
+$('btn-quick-log-toggle').onclick = () => {
+  if ($('quick-log-box').classList.toggle('hidden')) return;
+  $('ql-date').value = todayISO();
+};
 $('ql-target').onchange = () => $('ql-custom').classList.toggle('hidden', $('ql-target').value !== '__custom__');
 document.querySelectorAll('.ql-chip').forEach((b) => { b.onclick = () => { $('ql-min').value = b.dataset.m; }; });
-$('ql-submit').onclick = async () => {
+$('ql-submit').onclick = () => {
   const sel = $('ql-target').value;
   const mins = Number($('ql-min').value) || 0;
   const studyDate = $('ql-date').value || todayISO();
   const notes = $('ql-notes').value.trim();
-  if (mins <= 0) return showToast('Enter minutes > 0');
+  if (!Number.isInteger(mins) || mins < 1 || mins > 1440) return showToast('Enter 1–1440 whole minutes');
 
   let kind = 'topic', refKey = '', title = $('ql-custom').value.trim(), category = 'Study', color = '#38bdf8';
   if (sel !== '__custom__' && sel.includes('|')) {
@@ -1318,35 +1421,26 @@ $('ql-submit').onclick = async () => {
   }
   if (!title && !refKey) return showToast('Enter a subject name');
 
-  if (isUsingLiveLAN()) {
-    try {
-      const sess = await lanFetch('/api/sessions', {
-        method: 'POST',
-        body: JSON.stringify({ clientId: genId('mob'), kind, refKey, title, category, color, studyDate, minutes: mins, notes }),
-      });
-      $('ql-notes').value = ''; $('ql-custom').value = ''; $('quick-log-box').classList.add('hidden');
-      showToast(`Logged ${fmtDur(sess.minutes)} on ${sess.title}`);
-      await pollLAN();
-    } catch (e) { showToast(e.message); }
-  } else {
-    const sess = recordSessionLocally({ kind, refKey, title, category, color, studyDate, minutes: mins, notes });
-    $('ql-notes').value = ''; $('ql-custom').value = ''; $('quick-log-box').classList.add('hidden');
-    renderAll();
-    showToast(`Logged ${fmtDur(sess.minutes)} on ${sess.title}`);
-  }
+  const sess = recordSessionLocally({ kind, refKey, title, category, color, studyDate, minutes: mins, notes });
+  $('ql-notes').value = '';
+  $('ql-custom').value = '';
+  $('quick-log-box').classList.add('hidden');
+  renderAll();
+  if (lanOnline) void pollLAN();
+  showToast(`Logged ${fmtDur(sess.minutes)} on ${sess.title}`);
 };
 
-$('q-search').oninput = (e) => { queueSearch = e.target.value; queueLimit = 200; renderAll(); };
+$('q-search').oninput = (e) => { queueSearch = e.target.value; queuePage = 0; renderAll(); };
 $('q-sort').onchange = (e) => {
   db.queueSort = e.target.value || 'priority';
-  queueLimit = 200;
+  queuePage = 0;
   saveDB();
   renderAll();
 };
 document.querySelectorAll('.q-filter').forEach((b) => {
   b.onclick = () => {
     queueFilter = b.dataset.f;
-    queueLimit = 200;
+    queuePage = 0;
     document.querySelectorAll('.q-filter').forEach((x) => x.classList.toggle('active', x.dataset.f === queueFilter));
     renderAll();
   };
@@ -1390,7 +1484,6 @@ $('btn-cloud-disconnect').onclick = () => {
   db.cloudToken = '';
   db.cloudGistId = '';
   db.lastCloudEtag = '';
-  db.lastSyncedSig = '';
   db.lastSyncError = '';
   if (db.mode === 'cloud') db.mode = isLANOriginCapable() ? 'lan' : 'local';
   saveDB();
@@ -1415,7 +1508,7 @@ $('btn-save-lan').onclick = () => {
   db.lanToken = tok;
   localStorage.setItem(LEGACY_LAN_KEY, tok);
   saveDB();
-  void pollLAN();
+  scheduleLANPoll();
   showToast('Updated LAN token');
 };
 
@@ -1425,6 +1518,7 @@ $('btn-export-json').onclick = () => {
   a.href = URL.createObjectURL(blob);
   a.download = `upsolve-mobile-backup-${todayISO()}.json`;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 $('btn-import-json').onclick = () => $('import-file').click();
 $('import-file').onchange = async (e) => {
@@ -1465,31 +1559,33 @@ $('install-dismiss').onclick = () => $('install-banner').classList.add('hidden')
 window.addEventListener('online', () => {
   updateConnPill();
   if (db.cloudToken && db.cloudGistId) void syncCloudNow({ silent: true, pollOnly: true });
-  if (isLANOriginCapable()) void pollLAN();
+  scheduleLANPoll();
 });
-window.addEventListener('offline', updateConnPill);
+window.addEventListener('offline', () => {
+  lanOnline = false;
+  scheduleLANPoll();
+  renderAll();
+});
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && db.cloudToken && db.cloudGistId) {
-    void syncCloudNow({ silent: true, pollOnly: true });
+  scheduleLANPoll();
+  if (!document.hidden) {
+    renderAll();
+    if (db.cloudToken && db.cloudGistId && !isUsingLiveLAN()) {
+      void syncCloudNow({ silent: true, pollOnly: true });
+    }
+  } else {
+    clearTimeout(clockTimeout);
   }
 });
 
-// Init
 parseIncomingParams();
-if (!db.setupDismissed && window.location.protocol !== 'https:' && isLANOriginCapable()) {
-  db.setupDismissed = true;
-}
+if (!db.setupDismissed && isLANOriginCapable()) db.setupDismissed = true;
 if (db.setupDismissed && db.mode === 'local') ensureStarterTopicsIfLocalOnly();
 renderAll();
-
-setInterval(renderClock, 250);
-setInterval(() => {
-  if (isLANOriginCapable()) void pollLAN();
-}, 1500);
+scheduleLANPoll();
 setInterval(() => {
   if (!document.hidden && db.cloudToken && db.cloudGistId && !isUsingLiveLAN()) {
     void syncCloudNow({ silent: true, pollOnly: true });
   }
-}, 5000);
-if (isLANOriginCapable()) void pollLAN();
+}, 6000);
 if (db.cloudToken && db.cloudGistId) void syncCloudNow({ silent: true, pollOnly: false });

@@ -1,6 +1,7 @@
 package timer
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -137,5 +138,27 @@ func TestEngineTouchMonotonicRevAcrossRestoreNil(t *testing.T) {
 	s2 := eng.Touch(base.Add(time.Second), "pc-a")
 	if s2.Rev != 6 {
 		t.Fatalf("expected monotonic Rev=6 after Restore(5)+Restore(nil), got %d", s2.Rev)
+	}
+}
+
+func TestFailedTimerSaveKeepsRunningState(t *testing.T) {
+	engine := NewEngine()
+	base := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	if err := engine.Select("2042#C", "Test", 1500); err != nil {
+		t.Fatal(err)
+	}
+	engine.Toggle(base)
+	engine.Touch(base, "test")
+	saveAt := base.Add(91 * time.Second)
+	failure := errors.New("write failed")
+	err := engine.Save(saveAt, true, "test", func(state model.TimerState, minutes int, solved bool) error {
+		if state.StartedAt != nil || minutes != 2 || !solved {
+			t.Fatalf("invalid proposed reset: %+v %d %t", state, minutes, solved)
+		}
+		return failure
+	})
+	snap := engine.Snapshot(saveAt)
+	if !errors.Is(err, failure) || !snap.Running || snap.TotalMs != 91000 || engine.State().Rev != 1 {
+		t.Fatalf("failed save changed timer: %+v, err=%v", snap, err)
 	}
 }

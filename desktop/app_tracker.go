@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/codeforces"
+	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/db"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/export"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/planner"
@@ -21,30 +22,16 @@ func (a *App) GetBootstrap() (model.Bootstrap, error) {
 	if err != nil {
 		return model.Bootstrap{}, err
 	}
-	problems, err := a.store.ListProblems()
+	workspace, err := a.loadWorkspace(cfg.PlanOrder)
 	if err != nil {
 		return model.Bootstrap{}, err
 	}
-	topics, err := a.store.ListStudyTopics()
-	if err != nil {
-		return model.Bootstrap{}, err
-	}
-	sessions, err := a.store.ListStudySessions()
-	if err != nil {
-		return model.Bootstrap{}, err
-	}
-	seed, _ := a.store.GetMeta("shuffle_seed")
-	planner.SortProblems(problems, model.SortPriority, cfg.PlanOrder, seed)
-	now := a.syncedNow()
-	st := stats.Compute(problems, sessions, topics, cfg, seed, now)
 
-	a.ensureDefaultTimerSelection()
-	snap := a.timerEngine.Snapshot(now)
-	tState := a.timerEngine.State()
-	var tStatePtr *model.TimerState
-	if tState.Key != "" {
-		tStatePtr = &tState
+	a.timerMu.Lock()
+	if a.timerEngine.State().Key == "" {
+		a.selectTimerFromWorkspace(workspace)
 	}
+	a.timerMu.Unlock()
 
 	vjUser, _ := a.store.GetMeta("vjudge_user")
 	lastAt, _ := a.store.GetMeta("last_sync_at")
@@ -53,30 +40,34 @@ func (a *App) GetBootstrap() (model.Bootstrap, error) {
 	return model.Bootstrap{
 		AppVersion:      model.AppVersion,
 		Settings:        cfg,
-		Problems:        problems,
-		StudyTopics:     topics,
-		Stats:           st,
-		TimerState:      tStatePtr,
-		TimerSnapshot:   snap,
+		Workspace:       workspace,
+		TimerSnapshot:   a.GetTimerSnapshot(),
 		Vjudge:          model.VjudgeStatus{Connected: vjUser != "", Username: vjUser},
-		CloudSync:       a.cloudSync.Status(),
 		LastSyncAt:      lastAt,
 		LastSyncSummary: lastSum,
 	}, nil
 }
 
-func (a *App) ListProblems(sortBy string) ([]model.Problem, error) {
+func (a *App) GetWorkspace() (model.Workspace, error) {
 	cfg, err := a.store.GetSettings()
 	if err != nil {
-		return nil, err
+		return model.Workspace{}, err
 	}
+	return a.loadWorkspace(cfg.PlanOrder)
+}
+
+func (a *App) loadWorkspace(order string) (model.Workspace, error) {
 	problems, err := a.store.ListProblems()
 	if err != nil {
-		return nil, err
+		return model.Workspace{}, err
+	}
+	topics, err := a.store.ListStudyTopics()
+	if err != nil {
+		return model.Workspace{}, err
 	}
 	seed, _ := a.store.GetMeta("shuffle_seed")
-	planner.SortProblems(problems, sortBy, cfg.PlanOrder, seed)
-	return problems, nil
+	planner.SortProblems(problems, model.SortPriority, order, seed)
+	return model.Workspace{Problems: problems, StudyTopics: topics}, nil
 }
 
 func (a *App) GetDashboardStats() (model.DashboardStats, error) {
@@ -101,15 +92,25 @@ func (a *App) GetDashboardStats() (model.DashboardStats, error) {
 }
 
 func (a *App) SyncNow() (model.SyncResult, error) {
+	if !a.cfSyncInFlight.CompareAndSwap(false, true) {
+		return model.SyncResult{}, fmt.Errorf("a sync is already running")
+	}
+	defer a.cfSyncInFlight.Store(false)
 	res, err := a.syncer.SyncNow(func(stage, message string) {
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "sync:progress", model.SyncProgress{Stage: stage, Message: message})
 		}
 	})
 	if err == nil {
-		a.syncCloudAfterCFSync(&res)
-		a.ensureDefaultTimerSelection()
-		a.emitTimerSnapshot()
+		a.finishCodeforcesSync(res)
+		a.scheduleCloudSync()
+	}
+	if a.ctx != nil {
+		if err != nil {
+			runtime.EventsEmit(a.ctx, "sync:error", err.Error())
+		} else {
+			runtime.EventsEmit(a.ctx, "sync:completed", res)
+		}
 	}
 	return res, err
 }
@@ -141,6 +142,7 @@ func (a *App) Replan(order string, reshuffle bool) (int, error) {
 	if err := a.store.BulkUpdateDeadlines(updates); err != nil {
 		return 0, err
 	}
+	a.emitDataRefresh()
 	a.scheduleCloudSync()
 	return len(updates), nil
 }
@@ -150,30 +152,18 @@ func (a *App) UpdateProblemStatus(key, status string) (model.Problem, error) {
 	if err == nil {
 		a.timerEngine.UpdateProblemMeta(p.Key, p.Name, p.Rating)
 		a.refreshTray(false)
+		a.emitDataRefresh()
 		a.scheduleCloudSync()
 	}
 	return p, err
 }
 
 func (a *App) UpdateProblemDetails(key, notes, deadline string, timeMinutes int, status string) (model.Problem, error) {
-	prev, prevErr := a.store.GetProblem(key)
 	p, err := a.store.UpdateProblemDetails(key, notes, deadline, timeMinutes, status)
 	if err == nil {
-		if prevErr == nil && p.TimeMinutes > prev.TimeMinutes {
-			delta := p.TimeMinutes - prev.TimeMinutes
-			_, _ = a.store.AddStudySession(model.StudySession{
-				Kind:      model.TimerKindProblem,
-				RefKey:    p.Key,
-				Title:     p.Name,
-				Category:  "Codeforces",
-				Color:     "#f59e0b",
-				StudyDate: time.Now().In(time.Local).Format("2006-01-02"),
-				Minutes:   delta,
-				Notes:     "Problem time update",
-			})
-		}
 		a.timerEngine.UpdateProblemMeta(p.Key, p.Name, p.Rating)
 		a.refreshTray(false)
+		a.emitDataRefresh()
 		a.scheduleCloudSync()
 	}
 	return p, err
@@ -189,62 +179,68 @@ func (a *App) AddManualProblem(input string) (model.Problem, error) {
 		return existing, nil
 	}
 
-	name := fmt.Sprintf("Problem %d%s", cid, idx)
-	rating := 0
-	contestName := fmt.Sprintf("Contest %d", cid)
-	contestDate := ""
-	tags := []string{}
-
-	if pset, err := a.cf.GetProblemset(); err == nil {
-		for _, p := range pset {
-			if p.ContestID == cid && strings.EqualFold(p.Index, idx) {
-				name = p.Name
-				rating = p.Rating
-				if p.Tags != nil {
-					tags = p.Tags
-				}
-				break
-			}
-		}
+	problem := model.Problem{
+		Key: key, ContestID: cid, Index: idx,
+		Name: fmt.Sprintf("Problem %d%s", cid, idx), ContestName: fmt.Sprintf("Contest %d", cid),
+		Deadline: time.Now().AddDate(0, 0, 1).Format("2006-01-02"), Status: model.StatusTodo, Source: "Manual",
 	}
-	if contests, err := a.cf.GetContests(); err == nil {
-		for _, c := range contests {
-			if c.ID == cid {
-				contestName = c.Name
-				if c.StartTimeSeconds > 0 {
-					contestDate = time.Unix(c.StartTimeSeconds, 0).In(time.Local).Format("2006-01-02")
-				}
-				break
-			}
-		}
-	}
-
-	p := model.Problem{
-		Key:         key,
-		ContestID:   cid,
-		Index:       idx,
-		Name:        name,
-		Rating:      rating,
-		ContestName: contestName,
-		ContestDate: contestDate,
-		Deadline:    time.Now().AddDate(0, 0, 1).Format("2006-01-02"),
-		Status:      model.StatusTodo,
-		Source:      "Manual",
-		Tags:        tags,
-	}
-	if err := a.store.UpsertProblem(p); err != nil {
+	if err := a.store.AddManualProblem(problem); err != nil {
 		return model.Problem{}, err
 	}
 	created, err := a.store.GetProblem(key)
-	if err == nil {
-		a.ensureDefaultTimerSelection()
-		a.emitTimerSnapshot()
-		a.scheduleCloudSync()
+	if err != nil {
+		return model.Problem{}, err
 	}
-	return created, err
+	a.ensureDefaultTimerSelection()
+	a.emitTimerSnapshot()
+	a.emitDataRefresh()
+	a.scheduleCloudSync()
+	go a.enrichManualProblem(created)
+	return created, nil
+}
+
+func (a *App) enrichManualProblem(problem model.Problem) {
+	patch := db.MetadataPatch{
+		Key: problem.Key, Name: problem.Name, Rating: problem.Rating,
+		ContestName: problem.ContestName, ContestDate: problem.ContestDate, Tags: problem.Tags,
+	}
+	changed := false
+	if catalog, err := a.cf.GetProblemset(); err == nil {
+		for _, p := range catalog {
+			if p.ContestID == problem.ContestID && strings.EqualFold(p.Index, problem.Index) {
+				patch.Name, patch.Rating, patch.Tags = p.Name, p.Rating, p.Tags
+				changed = true
+				break
+			}
+		}
+	}
+	if !a.isQuitting() {
+		if catalog, err := a.cf.GetContests(); err == nil {
+			for _, c := range catalog {
+				if c.ID == problem.ContestID {
+					patch.ContestName = c.Name
+					if c.StartTimeSeconds > 0 {
+						patch.ContestDate = time.Unix(c.StartTimeSeconds, 0).In(time.Local).Format("2006-01-02")
+					}
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	if changed && !a.isQuitting() {
+		if count, err := a.store.BulkUpdateMetadata([]db.MetadataPatch{patch}); err == nil && count > 0 {
+			a.timerEngine.UpdateProblemMeta(patch.Key, patch.Name, patch.Rating)
+			a.emitTimerSnapshot()
+			a.emitDataRefresh()
+			a.scheduleCloudSync()
+		}
+	}
 }
 
 func (a *App) DeleteProblem(key string) error {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	if err := a.store.DeleteProblem(key); err != nil {
 		return err
 	}
@@ -252,10 +248,11 @@ func (a *App) DeleteProblem(key string) error {
 	if st.Kind != model.TimerKindTopic && st.Key == key {
 		a.timerEngine.Reset()
 		_ = a.timerEngine.Select("", "", 0)
-		_ = a.store.ClearTimerState()
-		a.ensureDefaultTimerSelection()
+		a.selectDefaultTimer()
+		a.touchAndSaveTimerState()
 		a.emitTimerSnapshot()
 	}
+	a.emitDataRefresh()
 	a.scheduleCloudSync()
 	return nil
 }
@@ -265,15 +262,19 @@ func (a *App) GetSettings() (model.Settings, error) {
 }
 
 func (a *App) SaveSettings(cfg model.Settings) (model.Settings, error) {
-	if prev, err := a.store.GetSettings(); err == nil {
-		cfg.CloudSyncEnabled = prev.CloudSyncEnabled
-		cfg.CloudGistID = prev.CloudGistID
-		cfg.CloudPWAURL = prev.CloudPWAURL
-		cfg.RemoteEnabled = prev.RemoteEnabled
-		cfg.RemotePort = prev.RemotePort
+	prev, err := a.store.GetSettings()
+	if err != nil {
+		return model.Settings{}, err
 	}
+	cfg.CloudSyncEnabled, cfg.CloudGistID, cfg.CloudPWAURL = prev.CloudSyncEnabled, prev.CloudGistID, prev.CloudPWAURL
+	cfg.RemoteEnabled, cfg.RemotePort = prev.RemoteEnabled, prev.RemotePort
 	saved, err := a.store.SaveSettings(cfg)
 	if err == nil {
+		a.minimizeToTray.Store(saved.MinimizeToTray)
+		if saved.PlanOrder != prev.PlanOrder || saved.GoalDay != prev.GoalDay ||
+			saved.GoalWeek != prev.GoalWeek || saved.GoalStudyMin != prev.GoalStudyMin {
+			a.emitDataRefresh()
+		}
 		a.scheduleCloudSync()
 	}
 	return saved, err
@@ -340,7 +341,15 @@ func (a *App) ImportBackupJSON() (model.ImportResult, error) {
 		return model.ImportResult{}, err
 	}
 	res, err := export.ImportJSON(a.store, data)
-	if err == nil && res.Imported > 0 {
+	if res.SettingsRestored {
+		if cfg, cfgErr := a.store.GetSettings(); cfgErr == nil {
+			a.minimizeToTray.Store(cfg.MinimizeToTray)
+			runtime.EventsEmit(a.ctx, "settings:changed", cfg)
+		}
+	}
+	if res.Imported > 0 || res.SettingsRestored {
+		a.ensureDefaultTimerSelection()
+		a.emitTimerSnapshot()
 		a.emitDataRefresh()
 		a.scheduleCloudSync()
 	}
@@ -393,6 +402,8 @@ func (a *App) ImportSheetsCSV() (model.ImportResult, error) {
 	}
 	res, err := export.ImportSheetsCSV(a.store, data, time.Now())
 	if err == nil && res.Imported > 0 {
+		a.ensureDefaultTimerSelection()
+		a.emitTimerSnapshot()
 		a.emitDataRefresh()
 		a.scheduleCloudSync()
 	}

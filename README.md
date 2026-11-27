@@ -8,7 +8,7 @@ It pulls unsolved problems from Codeforces (and optionally Vjudge), schedules th
 
 ## Desktop App (Recommended)
 
-Built with **Go + Wails (native WebKitGTK / Edge WebView2 / WKWebView) + SQLite + Preact** — single self-contained executable (~15–16 MB), instant startup, and ~40–60 MB RAM footprint (no bundled Chromium).
+Built with **Go + Wails + SQLite + Preact**. The executable uses the operating system’s WebView, and the desktop loads charts and settings when you open them.
 
 ### Install on Windows (Windows 10 & 11 — x64 & ARM64)
 
@@ -19,7 +19,7 @@ Built with **Go + Wails (native WebKitGTK / Edge WebView2 / WKWebView) + SQLite 
 irm https://raw.githubusercontent.com/Saif-Sakib/upsolve_tracker/main/install.ps1 | iex
 ```
 
-Or build locally on Windows from source (with Go 1.24+ & Node.js 20+ installed):
+Or build locally on Windows from source (with Go 1.26+ & Node.js 20+ installed):
 
 ```powershell
 .\install.ps1 -FromSource -DesktopShortcut
@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/Saif-Sakib/upsolve_tracker/main/ins
 
 ### Build & Install from Source on Linux
 
-Prerequisites: **Go 1.24+**, **Node.js 20+**, `pkg-config`, GTK 3, and WebKit2GTK (`webkit2gtk-4.1`, or `webkit2gtk-4.0` automatically detected on older distros like Ubuntu 20.04 / Debian 11):
+Prerequisites: **Go 1.26+**, **Node.js 20+**, `pkg-config`, GTK 3, and WebKit2GTK (`webkit2gtk-4.1`, or `webkit2gtk-4.0` automatically detected on older distros like Ubuntu 20.04 / Debian 11):
 - **Arch / Manjaro**: `sudo pacman -S go nodejs npm gtk3 webkit2gtk-4.1`
 - **Ubuntu / Debian / Mint / Pop!_OS**: `sudo apt install golang-go nodejs npm pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev`
 - **Fedora**: `sudo dnf install golang nodejs pkgconf-pkg-config gtk3-devel webkit2gtk4.1-devel`
@@ -67,11 +67,11 @@ Download `upsolve-tracker-darwin-arm64.tar.gz` from **GitHub Releases**, extract
 
 ### Desktop Features
 
-- **Problem Tracker**: Instant search (`/`), filter pills (`Active`, `All`, `In Progress`, `Overdue`, `Due ≤3d`, `Solved`), rating band filter, inline status updates, and slide-over notes & time inspector.
+- **Problem Tracker**: Search the entire backlog (`/`), filter by status, rating, or deadline, and edit statuses and notes. The list shows 50 problems per page and keeps your filters when you switch tabs. Add a Codeforces problem by link or key even while offline.
 - **Universal Daily Study & Upsolve Timer + Dashboard**:
   - Track **any study subject** (e.g., *Backend Study*, *System Design*, or your own color-coded custom topics) alongside Codeforces problems in the Stopwatch/Countdown timer, Floating Mini-HUD, System Tray, and **+ Log Study Time** modal.
   - **Dashboard Analytics**: Daily study hours vs configurable daily study goal, study streaks (across both custom study and CF solves), Today/Week breakdown by subject, stacked 14-day hours bar chart (Codeforces vs Other Study) + 14-day solves toggle, 12-week Hours/Solves heatmap, recent study session log, CF rating-band distribution, and backlog clear estimate.
-- **Two-Way Codeforces + Vjudge Sync**: Pulls unsolved Div. 2 / Div. 1+2 / Educational problems (including sibling Div. 1/2 rounds), marks newly AC problems as `Solved`, and reverts any falsely marked `Solved` problems back to `Todo` if Codeforces/Vjudge shows no accepted submission.
+- **Two-Way Codeforces + Vjudge Sync**: Pulls unsolved Div. 2 / Div. 1+2 / Educational problems and reconciles accepted submissions across sibling rounds. With auto-solve enabled, reverts unmatched solves only after the relevant histories were checked. Deleted problems stay out of the backlog until you add them again.
 - **Smart Daily Planner**: Assigns `Do By` dates from tomorrow onward at your daily pace (`Problems per day`). Supports **Newest contest first**, **Hard → Easy**, **Easy → Hard**, and deterministic **Random shuffle**.
 - **Pomodorolm-Style System Tray Watch & Floating HUD**:
   - Minimizing (`_`) or closing (`X`) hides the window to your system tray while keeping the watch running. **Left-click** toggles Show/Hide window (or Start/Pause timer if configured in Settings); **right-click** opens quick controls (*Show/Hide*, *Float HUD*, *Start/Pause*, *Save*, *Save & Mark Solved*, *Reset*, *Sync*, *Quit*).

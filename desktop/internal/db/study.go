@@ -148,9 +148,7 @@ ON CONFLICT(id) DO UPDATE SET
 	archived = excluded.archived,
 	updated_at = excluded.updated_at`
 
-func upsertTopicExec(exec interface {
-	Exec(query string, args ...any) (sql.Result, error)
-}, t model.StudyTopic, now string) error {
+func upsertTopicExec(exec executor, t model.StudyTopic, now string) error {
 	name := strings.TrimSpace(t.Name)
 	if t.ID == "" || name == "" {
 		return errors.New("topic id and name are required")
@@ -181,21 +179,33 @@ func (s *Store) UpsertStudyTopic(t model.StudyTopic) error {
 	return s.ClearTombstone("topic", t.ID)
 }
 
-func (s *Store) AddStudyTopicTime(id string, addMinutes int) (model.StudyTopic, error) {
-	if addMinutes < 0 {
-		addMinutes = 0
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
+func (s *Store) ApplyOfflineStudyTopic(t model.StudyTopic) (bool, error) {
+	category, color := normalizeTopicMeta(t.Category, t.Color)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	res, err := s.db.Exec(`
-UPDATE study_topics SET total_minutes = total_minutes + ?, updated_at = ? WHERE id = ?`,
-		addMinutes, now, id)
+INSERT INTO study_topics (id, name, category, color, total_minutes, archived, created_at, updated_at)
+SELECT ?, ?, ?, ?, 0, ?, COALESCE(NULLIF(?, ''), ?), COALESCE(NULLIF(?, ''), ?)
+WHERE NOT EXISTS (SELECT 1 FROM sync_tombstones WHERE entity_type = 'topic' AND entity_key = ?)
+ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category,
+	color = excluded.color, archived = excluded.archived, updated_at = excluded.updated_at
+WHERE julianday(excluded.updated_at) > julianday(study_topics.updated_at)`,
+		t.ID, strings.TrimSpace(t.Name), category, color, boolToInt(t.Archived), t.CreatedAt, now, t.UpdatedAt, now, t.ID)
 	if err != nil {
-		return model.StudyTopic{}, err
+		return false, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return model.StudyTopic{}, sql.ErrNoRows
-	}
-	return s.GetStudyTopic(id)
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *Store) AddStudyTopicTime(id string, addMinutes int) (model.StudyTopic, error) {
+	return addStudyTopicTime(s.db, id, addMinutes)
+}
+
+func addStudyTopicTime(query rowQuerier, id string, minutes int) (model.StudyTopic, error) {
+	return scanStudyTopic(query.QueryRow(`
+UPDATE study_topics SET total_minutes = total_minutes + ?, updated_at = ? WHERE id = ?
+RETURNING id, name, category, color, total_minutes, archived, created_at, updated_at`,
+		max(0, minutes), time.Now().UTC().Format(time.RFC3339Nano), id))
 }
 
 func (s *Store) DeleteStudyTopic(id string) error {
@@ -305,6 +315,107 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 SELECT id, client_id, kind, ref_key, title, category, color, study_date, minutes, notes, created_at
 FROM study_sessions WHERE id = ?`, id)
 	return scanStudySession(row)
+}
+
+// RecordStudySession stores a new session and updates its linked total together.
+// A supplied client ID makes the operation safe to retry after an interrupted upload.
+func (s *Store) RecordStudySession(sess model.StudySession) (model.StudySession, bool, error) {
+	if sess.Minutes <= 0 {
+		return model.StudySession{}, false, errors.New("minutes must be positive")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.StudySession{}, false, err
+	}
+	defer tx.Rollback()
+	if clientID := strings.TrimSpace(sess.ClientID); clientID != "" {
+		const sessionByClient = `SELECT id, client_id, kind, ref_key, title, category, color, study_date, minutes, notes, created_at
+FROM study_sessions WHERE client_id = ?`
+		existing, err := scanStudySession(tx.QueryRow(sessionByClient, clientID))
+		if !errors.Is(err, sql.ErrNoRows) {
+			return existing, false, err
+		}
+		var deleted bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sync_tombstones WHERE entity_type = 'session' AND entity_key = ?)`, clientID).Scan(&deleted); err != nil || deleted {
+			return model.StudySession{}, false, err
+		}
+	}
+	logged, err := logStudyInTx(tx, sess, false, false)
+	if err != nil {
+		return model.StudySession{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.StudySession{}, false, err
+	}
+	return *logged.Session, true, nil
+}
+
+// SaveTimerStudy commits the study time, session and reset timer as one write.
+func (s *Store) SaveTimerStudy(state model.TimerState, minutes int, markSolved bool, day string) (model.TimerSaveResult, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.TimerSaveResult{}, err
+	}
+	defer tx.Rollback()
+	result, err := logStudyInTx(tx, model.StudySession{
+		Kind: state.Kind, RefKey: state.Key, Minutes: minutes, StudyDate: day,
+	}, true, markSolved)
+	if err != nil {
+		return model.TimerSaveResult{}, err
+	}
+	if err := saveTimerState(tx, &state); err != nil {
+		return model.TimerSaveResult{}, err
+	}
+	return result, tx.Commit()
+}
+
+func logStudyInTx(tx *sql.Tx, sess model.StudySession, requireTarget, markSolved bool) (model.TimerSaveResult, error) {
+	sess.RefKey = strings.TrimSpace(sess.RefKey)
+	result := model.TimerSaveResult{Kind: sess.Kind, MinutesSaved: sess.Minutes, MarkedSolved: markSolved}
+	if sess.RefKey != "" {
+		if sess.Kind == model.TimerKindTopic {
+			topic, err := addStudyTopicTime(tx, sess.RefKey, sess.Minutes)
+			if err == nil {
+				sess.Title, sess.Category, sess.Color = topic.Name, topic.Category, topic.Color
+				result.Topic, result.TotalMinutes = &topic, topic.TotalMinutes
+			} else if requireTarget || !errors.Is(err, sql.ErrNoRows) {
+				return result, err
+			}
+		} else {
+			problem, err := addProblemTime(tx, sess.RefKey, sess.Minutes, markSolved)
+			if err == nil {
+				sess.Title, sess.Category, sess.Color = problem.Name, "Codeforces", "#f59e0b"
+				result.Problem, result.TotalMinutes = &problem, problem.TimeMinutes
+			} else if requireTarget || !errors.Is(err, sql.ErrNoRows) {
+				return result, err
+			}
+		}
+	}
+	result.Title = sess.Title
+	if sess.Minutes == 0 && markSolved {
+		return result, nil
+	}
+	created, err := insertStudySession(tx, sess)
+	if err == nil {
+		result.Session = &created
+	}
+	return result, err
+}
+
+func insertStudySession(query rowQuerier, sess model.StudySession) (model.StudySession, error) {
+	norm, err := normalizeStudySession(sess)
+	if err != nil {
+		return model.StudySession{}, err
+	}
+	if _, err := time.Parse("2006-01-02", norm.StudyDate); err != nil {
+		return model.StudySession{}, errors.New("study date must be a valid YYYY-MM-DD date")
+	}
+	err = query.QueryRow(`
+INSERT INTO study_sessions (client_id, kind, ref_key, title, category, color, study_date, minutes, notes, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		norm.ClientID, norm.Kind, norm.RefKey, norm.Title, norm.Category, norm.Color,
+		norm.StudyDate, norm.Minutes, norm.Notes, norm.CreatedAt).Scan(&norm.ID)
+	return norm, err
 }
 
 // InsertStudySessionIfAbsent inserts a study session once per client_id (idempotent offline sync).
@@ -459,9 +570,7 @@ func (s *Store) DeleteStudySessionByClientID(clientID string) (bool, error) {
 
 // --- Sync Tombstones & Atomic Sync Merge ---
 
-func recordTombstoneInTx(exec interface {
-	Exec(query string, args ...any) (sql.Result, error)
-}, entityType, entityKey, deletedAt string) error {
+func recordTombstoneInTx(exec executor, entityType, entityKey, deletedAt string) error {
 	if entityType == "" || entityKey == "" {
 		return nil
 	}
@@ -519,6 +628,13 @@ func (s *Store) ApplyMergedSyncState(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := applyMergedEntities(tx, problems, topics, sessions, tombstones); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func applyMergedEntities(tx *sql.Tx, problems []model.Problem, topics []model.StudyTopic, sessions []model.StudySession, tombstones []model.Tombstone) error {
 	if _, err := tx.Exec(`DELETE FROM sync_tombstones`); err != nil {
 		return fmt.Errorf("clear tombstones: %w", err)
 	}
@@ -598,5 +714,5 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		}
 	}
 
-	return tx.Commit()
+	return nil
 }

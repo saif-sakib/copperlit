@@ -211,3 +211,13 @@ nav button.active { color: var(--accent); }
   font-size: 12px;
 }
 .hidden { display: none !important; }
+
+.queue-pages {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}

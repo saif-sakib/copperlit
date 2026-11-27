@@ -9,18 +9,18 @@ import type {
   ProblemStatus,
   RemoteStatus,
   Settings,
-  SortBy,
   StudySession,
   StudyTopic,
   SyncResult,
   TimerSaveResult,
   TimerSnapshot,
   VjudgeStatus,
+  Workspace,
 } from './types';
 
 interface WailsApp {
   GetBootstrap(): Promise<Bootstrap>;
-  ListProblems(sortBy: string): Promise<Problem[]>;
+  GetWorkspace(): Promise<Workspace>;
   GetDashboardStats(): Promise<DashboardStats>;
   SyncNow(): Promise<SyncResult>;
   Replan(order: string, reshuffle: boolean): Promise<number>;
@@ -105,7 +105,7 @@ function backend(): WailsApp {
 
 export const api = {
   getBootstrap: () => backend().GetBootstrap(),
-  listProblems: (sortBy: SortBy) => backend().ListProblems(sortBy),
+  getWorkspace: () => backend().GetWorkspace(),
   getDashboardStats: () => backend().GetDashboardStats(),
   syncNow: () => backend().SyncNow(),
   replan: (order: PlanOrder | '', reshuffle: boolean) => backend().Replan(order, reshuffle),

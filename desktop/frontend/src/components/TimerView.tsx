@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api } from '../api';
-import type { Problem, StudyTopic, ThemeMode, TimerSnapshot, WorkLists } from '../types';
+import { useTimerClock, type TimerReading } from '../hooks/useTimerClock';
+import type { Problem, StudyTopic, ThemeMode, WorkLists } from '../types';
 import { formatClock, formatDueShort, formatDuration, ratingColor } from '../utils/format';
 
 const TOPIC_COLORS = ['#38bdf8', '#a855f7', '#22c55e', '#f59e0b', '#ec4899', '#ef4444'];
@@ -9,15 +10,9 @@ const CATEGORY_SUGGESTIONS = ['Engineering', 'Backend', 'Systems', 'CS', 'Math',
 export function TimerView({
   workLists,
   studyTopics,
-  timerSnap,
+  timer,
   currentProblem,
   currentTopic,
-  displayMs,
-  overtime,
-  running,
-  elapsedMs,
-  mode,
-  limitMin,
   soundEnabled,
   theme,
   onSelectKey,
@@ -37,15 +32,9 @@ export function TimerView({
 }: {
   workLists: WorkLists;
   studyTopics: StudyTopic[];
-  timerSnap: TimerSnapshot;
+  timer: TimerReading;
   currentProblem: Problem | null;
   currentTopic: StudyTopic | null;
-  displayMs: number;
-  overtime: boolean;
-  running: boolean;
-  elapsedMs: number;
-  mode: 'up' | 'down';
-  limitMin: number;
   soundEnabled: boolean;
   theme: ThemeMode;
   onSelectKey: (key: string) => void;
@@ -63,6 +52,8 @@ export function TimerView({
   onHideToTray: () => void;
   onOpenLogStudy: () => void;
 }) {
+  const timerSnap = timer.snapshot;
+  const { running, elapsedMs, mode, limitMin } = timerSnap;
   const [pickerTab, setPickerTab] = useState<'topic' | 'problem'>(
     timerSnap.kind === 'topic' ? 'topic' : 'problem',
   );
@@ -79,25 +70,6 @@ export function TimerView({
   const hasTarget = Boolean(timerSnap.key);
   const isTopic = timerSnap.kind === 'topic';
   const rColor = !isTopic && currentProblem ? ratingColor(currentProblem.rating, theme) : 'var(--ink)';
-  const totalLimitMs = limitMin * 60000;
-  const pct = mode === 'down'
-    ? (overtime ? 1 : Math.min(1, Math.max(0, 1 - displayMs / Math.max(1, totalLimitMs))))
-    : ((displayMs % 3600000) / 3600000);
-
-  const radius = 92;
-  const circ = 2 * Math.PI * radius;
-  const offset = circ * (1 - pct);
-
-  const clockText = (overtime ? '+' : '') + formatClock(displayMs);
-  const isPaused = !running && elapsedMs > 0;
-  const statusBadge = overtime
-    ? { cls: 'over', text: '● OVERTIME' }
-    : running
-      ? { cls: 'running', text: '● RUNNING' }
-      : isPaused
-        ? { cls: 'paused', text: '⏸ PAUSED' }
-        : { cls: 'idle', text: '○ READY' };
-
   const inWorkLists =
     currentProblem &&
     (workLists.active.some((p) => p.key === currentProblem.key) ||
@@ -206,48 +178,7 @@ export function TimerView({
             </div>
           )}
 
-          <div class="timer-ring-wrap">
-            <svg class="timer-ring-svg" viewBox="0 0 210 210">
-              <circle
-                cx="105"
-                cy="105"
-                r={radius}
-                fill="none"
-                stroke="var(--surface-2)"
-                stroke-width="8"
-              />
-              <circle
-                cx="105"
-                cy="105"
-                r={radius}
-                fill="none"
-                stroke={
-                  overtime
-                    ? '#ef4444'
-                    : running
-                      ? '#22c55e'
-                      : isPaused
-                        ? '#f59e0b'
-                        : isTopic
-                          ? (timerSnap.color || 'var(--accent)')
-                          : 'var(--accent)'
-                }
-                stroke-width="8"
-                stroke-linecap="round"
-                stroke-dasharray={circ}
-                stroke-dashoffset={offset}
-              />
-            </svg>
-            <div class={`timer-badge ${statusBadge.cls}`} style={{ zIndex: 1, marginBottom: '0.2rem' }}>
-              {statusBadge.text}
-            </div>
-            <div class={`timer-clock ${overtime ? 'over' : running ? 'running' : ''}`}>
-              {clockText}
-            </div>
-            <div class="timer-sub">
-              already logged: {loggedLabel}
-            </div>
-          </div>
+          <TimerRing timer={timer} loggedLabel={loggedLabel} />
 
           <div style={{ display: 'flex', gap: '0.55rem', width: '100%' }}>
             <button
@@ -487,6 +418,74 @@ export function TimerView({
             </>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function TimerRing({ timer, loggedLabel }: { timer: TimerReading; loggedLabel: string }) {
+  const { running, elapsedMs, mode, limitMin, kind, color } = timer.snapshot;
+  const { displayMs, overtime } = useTimerClock(timer);
+  const totalLimitMs = limitMin * 60000;
+  const pct = mode === 'down'
+    ? (overtime ? 1 : Math.min(1, Math.max(0, 1 - displayMs / Math.max(1, totalLimitMs))))
+    : ((displayMs % 3600000) / 3600000);
+
+  const radius = 92;
+  const circ = 2 * Math.PI * radius;
+  const offset = circ * (1 - pct);
+
+  const clockText = (overtime ? '+' : '') + formatClock(displayMs);
+  const isPaused = !running && elapsedMs > 0;
+  const statusBadge = overtime
+    ? { cls: 'over', text: '● OVERTIME' }
+    : running
+      ? { cls: 'running', text: '● RUNNING' }
+      : isPaused
+        ? { cls: 'paused', text: '⏸ PAUSED' }
+        : { cls: 'idle', text: '○ READY' };
+
+  return (
+    <div class="timer-ring-wrap">
+      <svg class="timer-ring-svg" viewBox="0 0 210 210">
+        <circle
+          cx="105"
+          cy="105"
+          r={radius}
+          fill="none"
+          stroke="var(--surface-2)"
+          stroke-width="8"
+        />
+        <circle
+          cx="105"
+          cy="105"
+          r={radius}
+          fill="none"
+          stroke={
+            overtime
+              ? '#ef4444'
+              : running
+                ? '#22c55e'
+                : isPaused
+                  ? '#f59e0b'
+                  : kind === 'topic'
+                    ? (color || 'var(--accent)')
+                    : 'var(--accent)'
+          }
+          stroke-width="8"
+          stroke-linecap="round"
+          stroke-dasharray={circ}
+          stroke-dashoffset={offset}
+        />
+      </svg>
+      <div class={`timer-badge ${statusBadge.cls}`} style={{ zIndex: 1, marginBottom: '0.2rem' }}>
+        {statusBadge.text}
+      </div>
+      <div class={`timer-clock ${overtime ? 'over' : running ? 'running' : ''}`}>
+        {clockText}
+      </div>
+      <div class="timer-sub">
+        already logged: {loggedLabel}
       </div>
     </div>
   );

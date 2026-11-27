@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks';
 import { api } from '../api';
+import { useTimerClock, type TimerReading } from '../hooks/useTimerClock';
 import type { DashboardStats, DaySolveStat, Settings, StudyTopic } from '../types';
 import {
   dueUrgency,
@@ -14,8 +15,7 @@ export function DashboardView({
   stats,
   settings,
   studyTopics,
-  liveTimerMs,
-  liveTimerRunning,
+  timer,
   lastSyncAt,
   lastSyncSummary,
   onStartTimer,
@@ -26,8 +26,7 @@ export function DashboardView({
   stats: DashboardStats;
   settings: Settings;
   studyTopics: StudyTopic[];
-  liveTimerMs: number;
-  liveTimerRunning: boolean;
+  timer: TimerReading;
   lastSyncAt: string;
   lastSyncSummary: string;
   onStartTimer: (key: string) => void;
@@ -44,7 +43,6 @@ export function DashboardView({
   const studyGoalMin = Math.max(15, stats.goalStudyMin || settings.goalStudyMin || 120);
   const studyDayPct = Math.min(100, Math.round((stats.studiedTodayMin / studyGoalMin) * 100));
   const cfDayPct = Math.min(100, Math.round((stats.solvedToday / Math.max(1, stats.goalDay)) * 100));
-  const liveMins = Math.floor((liveTimerMs || 0) / 60000);
 
   const maxBandTotal = Math.max(
     1,
@@ -92,9 +90,7 @@ export function DashboardView({
         <div class="kpi-card">
           <div class="kpi-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span>Studied Today</span>
-            {liveTimerRunning && (
-              <span class="live-chip">● {liveMins > 0 ? `+${liveMins}m` : 'LIVE'}</span>
-            )}
+            {timer.snapshot.running && <LiveMinutes timer={timer} />}
           </div>
           <div class="kpi-val" style={{ color: stats.studiedTodayMin > 0 ? '#38bdf8' : 'var(--ink)' }}>
             {formatDuration(stats.studiedTodayMin)}
@@ -636,4 +632,10 @@ export function DashboardView({
       </div>
     </div>
   );
+}
+
+function LiveMinutes({ timer }: { timer: TimerReading }) {
+  const { totalMs } = useTimerClock(timer, 60000);
+  const minutes = Math.floor(totalMs / 60000);
+  return <span class="live-chip">● {minutes > 0 ? `+${minutes}m` : 'LIVE'}</span>;
 }

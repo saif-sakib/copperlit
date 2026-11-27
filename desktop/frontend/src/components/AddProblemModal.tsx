@@ -51,7 +51,7 @@ export function AddProblemModal({
             autoFocus
             onInput={(e) => setInput((e.target as HTMLInputElement).value)}
           />
-          <span class="field-help">Metadata (name, rating, tags, contest) is fetched automatically from Codeforces.</span>
+          <span class="field-help">The problem is added immediately. Codeforces details fill in when available.</span>
         </div>
 
         {error && <div style={{ color: 'var(--overdue-fg)', fontSize: '0.86rem' }}>{error}</div>}
@@ -59,7 +59,7 @@ export function AddProblemModal({
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
           <button type="button" class="btn" onClick={onClose}>Cancel</button>
           <button type="submit" class="btn primary" disabled={busy || !input.trim()}>
-            {busy ? 'Looking up…' : 'Add to Tracker'}
+            {busy ? 'Adding…' : 'Add to Tracker'}
           </button>
         </div>
       </form>

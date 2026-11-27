@@ -9,6 +9,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -33,8 +34,11 @@ type App struct {
 	vj               *vjudge.Client
 	syncer           *syncsvc.Service
 	timerEngine      *timer.Engine
+	timerMu          sync.Mutex
+	timerWake        chan struct{}
 	trayCtrl         *tray.Controller
 	remoteSrv        *remote.Server
+	remoteConfigMu   sync.Mutex
 	cloudSync        *cloudsync.Service
 	cloudDebounceMu  sync.Mutex
 	cloudDebounceTmr *time.Timer
@@ -46,6 +50,10 @@ type App struct {
 	windowHidden     bool
 	quitting         bool
 	showGraceUntil   time.Time
+	minimizeToTray   atomic.Bool
+	dataRevision     atomic.Uint64
+	cfSyncInFlight   atomic.Bool
+	remoteEpoch      string
 	stopAuto         chan struct{}
 	stopOnce         sync.Once
 	quitOnce         sync.Once
@@ -62,15 +70,16 @@ func NewApp(store *db.Store, appIconPNG []byte) *App {
 		vj:          vj,
 		syncer:      syncsvc.NewService(store, cf, vj),
 		timerEngine: eng,
+		timerWake:   make(chan struct{}, 1),
 		cloudSync:   cloudsync.NewService(store, store.DataDir()),
 		savedW:      1180,
 		savedH:      720,
 		stopAuto:    make(chan struct{}),
+		remoteEpoch: time.Now().UTC().Format(time.RFC3339Nano),
 	}
 
 	app.restoreInitialTimer()
 	app.remoteSrv = remote.NewServer(app, appIconPNG)
-	app.remoteSrv.SetToken(app.ensureRemoteToken())
 
 	app.trayCtrl = tray.NewController(tray.Callbacks{
 		OnLeftClick:   app.onTrayLeftClick,
@@ -91,8 +100,11 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.trayCtrl.Start()
 	a.refreshTray(false)
-	if cfg, err := a.store.GetSettings(); err == nil && cfg.RemoteEnabled {
-		a.applyRemoteSettings(cfg)
+	if cfg, err := a.store.GetSettings(); err == nil {
+		a.minimizeToTray.Store(cfg.MinimizeToTray)
+		if cfg.RemoteEnabled {
+			_ = a.applyRemoteSettings(cfg)
+		}
 	}
 	go a.timerLoop()
 	go a.minimizeWatcher()
@@ -277,8 +289,7 @@ func (a *App) minimizeWatcher() {
 				wasMinimized = false
 				continue
 			}
-			cfg, err := a.store.GetSettings()
-			if err != nil || !cfg.MinimizeToTray {
+			if !a.minimizeToTray.Load() {
 				wasMinimized = false
 				continue
 			}
@@ -302,12 +313,17 @@ func (a *App) emitTimerSnapshot() model.TimerSnapshot {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "timer:state", snap)
 	}
+	select {
+	case a.timerWake <- struct{}{}:
+	default:
+	}
 	return snap
 }
 
 func (a *App) emitDataRefresh() {
+	revision := a.dataRevision.Add(1)
 	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "data:refresh", true)
+		runtime.EventsEmit(a.ctx, "data:refresh", revision)
 	}
 }
 

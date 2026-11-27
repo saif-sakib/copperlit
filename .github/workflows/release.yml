@@ -58,7 +58,13 @@ jobs:
         working-directory: desktop
         run: |
           go vet ./...
-          go test -v ./internal/...
+          go test ./...
+
+      - name: Verify embedded phone app
+        if: matrix.target == 'linux-amd64'
+        run: |
+          make check-pwa
+          for f in docs/*.js; do node --check "$f" || exit; done
 
       - name: Build & package Linux x86_64 (tar.gz, .deb, .AppImage)
         if: matrix.target == 'linux-amd64'

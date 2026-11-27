@@ -174,7 +174,7 @@ function normalizeSnapshot(snap) {
 }
 
 function snapshotBodySig(snap) {
-  const n = normalizeSnapshot(JSON.parse(JSON.stringify(snap)));
+  const n = normalizeSnapshot({ ...snap });
   delete n.updatedAt;
   delete n.updatedBy;
   return JSON.stringify(n);

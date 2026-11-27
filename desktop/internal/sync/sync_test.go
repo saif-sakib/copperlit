@@ -1,9 +1,12 @@
 package sync
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,11 +18,13 @@ import (
 func TestSyncTwoWayReconciliation(t *testing.T) {
 	startSec := time.Date(2025, 3, 1, 14, 0, 0, 0, time.Local).Unix()
 	acSec := time.Date(2025, 3, 5, 18, 0, 0, 0, time.Local).Unix()
+	var contests, catalog, history atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/contest.list":
+			contests.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status": "OK",
 				"result": []codeforces.Contest{
@@ -28,6 +33,7 @@ func TestSyncTwoWayReconciliation(t *testing.T) {
 				},
 			})
 		case "/api/problemset.problems":
+			catalog.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status": "OK",
 				"result": map[string]any{
@@ -37,10 +43,12 @@ func TestSyncTwoWayReconciliation(t *testing.T) {
 						{ContestID: 2000, Index: "C1", Name: "Sibling Problem", Rating: 1700, Tags: []string{"math"}},
 						{ContestID: 2000, Index: "C2", Name: "Dropped Problem", Rating: 1900, Tags: []string{"graphs"}},
 						{ContestID: 2000, Index: "D1", Name: "Active Problem", Rating: 2000, Tags: []string{"trees"}},
+						{ContestID: 2000, Index: "D2", Name: "Removed by user", Rating: 2000},
 					},
 				},
 			})
 		case "/api/user.status":
+			history.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status": "OK",
 				"result": []codeforces.Submission{
@@ -82,9 +90,13 @@ func TestSyncTwoWayReconciliation(t *testing.T) {
 		// Skipped / In Progress not solved on CF -> must preserve status
 		{Key: "2000#C2", ContestID: 2000, Index: "C2", Name: "Dropped Problem", Rating: 1900, Status: model.StatusSkipped, Source: "Codeforces"},
 		{Key: "2000#D1", ContestID: 2000, Index: "D1", Name: "Active Problem", Rating: 2000, Status: model.StatusDoing, Source: "Codeforces"},
+		{Key: "2000#D2", ContestID: 2000, Index: "D2", Name: "Removed by user", Status: model.StatusTodo},
 	}
 	if _, err := store.InsertProblemsIgnore(seed); err != nil {
 		t.Fatalf("InsertProblemsIgnore: %v", err)
+	}
+	if err := store.DeleteProblem("2000#D2"); err != nil {
+		t.Fatal(err)
 	}
 
 	cf := &codeforces.Client{BaseURL: srv.URL, HTTP: srv.Client()}
@@ -126,5 +138,24 @@ func TestSyncTwoWayReconciliation(t *testing.T) {
 	}
 	if res2.Added != 0 || res2.AutoSolved != 0 || res2.Reverted != 0 || res2.Summary != "Everything already up to date" {
 		t.Fatalf("expected idempotent second sync, got %+v", res2)
+	}
+	if _, err := store.GetProblem("2000#D2"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("automatic sync restored a deleted problem: %v", err)
+	}
+	if contests.Load() != 1 || catalog.Load() != 1 || history.Load() != 2 {
+		t.Fatalf("warm sync should reuse catalogs and reload verdicts: contests=%d problems=%d history=%d", contests.Load(), catalog.Load(), history.Load())
+	}
+}
+
+func TestSiblingMatchingRequiresOppositeDivisionsOfSameRound(t *testing.T) {
+	contests := map[int]codeforces.Contest{
+		2000: {Name: "Codeforces Round 960 (Div. 2)"},
+		1999: {Name: "Codeforces Round 960 (Div. 1)"},
+		2001: {Name: "Codeforces Round 961 (Div. 1)"},
+	}
+	row := model.Problem{Key: "2000#C", ContestID: 2000, Name: "Same Title"}
+	acceptedByName := map[string][]acEntry{"same title": {{contestID: 2001, ts: 100}}}
+	if _, found := lookupCFAC(row, nil, acceptedByName, siblingContests(contests)); found {
+		t.Fatal("a nearby unrelated round matched the same title")
 	}
 }

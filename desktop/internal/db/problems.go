@@ -10,11 +10,20 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 )
 
+const problemColumns = `key, contest_id, idx, name, rating, contest_name, contest_date, deadline,
+       status, solved_at, time_minutes, source, tags_json, notes, created_at, updated_at`
+
 func (s *Store) ListProblems() ([]model.Problem, error) {
-	rows, err := s.db.Query(`
-SELECT key, contest_id, idx, name, rating, contest_name, contest_date, deadline,
-       status, solved_at, time_minutes, source, tags_json, notes, created_at, updated_at
-FROM problems`)
+	return s.listProblems(`SELECT ` + problemColumns + ` FROM problems`)
+}
+
+func (s *Store) ListPendingProblems() ([]model.Problem, error) {
+	return s.listProblems(`SELECT `+problemColumns+` FROM problems WHERE status IN (?, ?)`,
+		model.StatusTodo, model.StatusDoing)
+}
+
+func (s *Store) listProblems(query string, args ...any) ([]model.Problem, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list problems: %w", err)
 	}
@@ -35,15 +44,11 @@ FROM problems`)
 }
 
 func (s *Store) GetProblem(key string) (model.Problem, error) {
-	row := s.db.QueryRow(`
-SELECT key, contest_id, idx, name, rating, contest_name, contest_date, deadline,
-       status, solved_at, time_minutes, source, tags_json, notes, created_at, updated_at
-FROM problems WHERE key = ?`, key)
-	p, err := scanProblem(row)
-	if err != nil {
-		return model.Problem{}, err
-	}
-	return p, nil
+	return getProblem(s.db, key)
+}
+
+func getProblem(query rowQuerier, key string) (model.Problem, error) {
+	return scanProblem(query.QueryRow(`SELECT `+problemColumns+` FROM problems WHERE key = ?`, key))
 }
 
 func scanProblem(r rowScanner) (model.Problem, error) {
@@ -70,6 +75,16 @@ func scanProblem(r rowScanner) (model.Problem, error) {
 }
 
 func (s *Store) InsertProblemsIgnore(items []model.Problem) (int, error) {
+	return s.insertProblems(items, false)
+}
+
+// AddManualProblem restores a previously deleted key and preserves any existing row.
+func (s *Store) AddManualProblem(p model.Problem) error {
+	_, err := s.insertProblems([]model.Problem{p}, true)
+	return err
+}
+
+func (s *Store) insertProblems(items []model.Problem, restoreDeleted bool) (int, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
@@ -83,7 +98,8 @@ func (s *Store) InsertProblemsIgnore(items []model.Problem) (int, error) {
 INSERT OR IGNORE INTO problems (
 	key, contest_id, idx, name, rating, contest_name, contest_date, deadline,
 	status, solved_at, time_minutes, source, tags_json, notes, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+WHERE ? OR NOT EXISTS (SELECT 1 FROM sync_tombstones WHERE entity_type = 'problem' AND entity_key = ?)`)
 	if err != nil {
 		return 0, err
 	}
@@ -108,14 +124,18 @@ INSERT OR IGNORE INTO problems (
 		res, err := stmt.Exec(
 			p.Key, p.ContestID, strings.ToUpper(p.Index), p.Name, p.Rating, p.ContestName,
 			p.ContestDate, p.Deadline, status, p.SolvedAt, p.TimeMinutes, p.Source,
-			string(tagsBytes), p.Notes, created, updated,
+			string(tagsBytes), p.Notes, created, updated, restoreDeleted, p.Key,
 		)
 		if err != nil {
 			return 0, err
 		}
 		if n, err := res.RowsAffected(); err == nil && n > 0 {
 			inserted++
-			_, _ = tx.Exec(`DELETE FROM sync_tombstones WHERE entity_type = 'problem' AND entity_key = ?`, p.Key)
+			if restoreDeleted {
+				if _, err := tx.Exec(`DELETE FROM sync_tombstones WHERE entity_type = 'problem' AND entity_key = ?`, p.Key); err != nil {
+					return 0, err
+				}
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -143,9 +163,7 @@ ON CONFLICT(key) DO UPDATE SET
 	notes = excluded.notes,
 	updated_at = excluded.updated_at`
 
-func upsertProblemExec(exec interface {
-	Exec(query string, args ...any) (sql.Result, error)
-}, p model.Problem, now string) error {
+func upsertProblemExec(exec executor, p model.Problem, now string) error {
 	tagsBytes, _ := json.Marshal(nonNilSlice(p.Tags))
 	status := p.Status
 	if !model.IsValidStatus(status) {
@@ -179,29 +197,21 @@ func (s *Store) SetProblemStatus(key, status string) (model.Problem, error) {
 	if !model.IsValidStatus(status) {
 		return model.Problem{}, fmt.Errorf("invalid status %q", status)
 	}
-	cur, err := s.GetProblem(key)
-	if err != nil {
-		return model.Problem{}, err
-	}
-	solvedAt := cur.SolvedAt
-	if status == model.StatusSolved {
-		if solvedAt == "" {
-			solvedAt = time.Now().Format(time.RFC3339)
-		}
-	} else if cur.Status == model.StatusSolved {
-		solvedAt = ""
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err = s.db.Exec(`UPDATE problems SET status = ?, solved_at = ?, updated_at = ? WHERE key = ?`,
-		status, solvedAt, now, key)
-	if err != nil {
-		return model.Problem{}, err
-	}
-	return s.GetProblem(key)
+	now := time.Now()
+	return scanProblem(s.db.QueryRow(`
+UPDATE problems SET status = ?,
+	solved_at = CASE WHEN ? = 'Solved' THEN COALESCE(NULLIF(solved_at, ''), ?) ELSE '' END,
+	updated_at = ? WHERE key = ? RETURNING `+problemColumns,
+		status, status, now.Format(time.RFC3339), now.UTC().Format(time.RFC3339Nano), key))
 }
 
 func (s *Store) UpdateProblemDetails(key, notes, deadline string, timeMinutes int, status string) (model.Problem, error) {
-	cur, err := s.GetProblem(key)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.Problem{}, err
+	}
+	defer tx.Rollback()
+	cur, err := getProblem(tx, key)
 	if err != nil {
 		return model.Problem{}, err
 	}
@@ -214,6 +224,16 @@ func (s *Store) UpdateProblemDetails(key, notes, deadline string, timeMinutes in
 	if timeMinutes < 0 {
 		timeMinutes = 0
 	}
+	if timeMinutes < cur.TimeMinutes {
+		var logged int
+		err := tx.QueryRow(`SELECT COALESCE(SUM(minutes), 0) FROM study_sessions WHERE kind = 'problem' AND ref_key = ?`, key).Scan(&logged)
+		if err != nil {
+			return model.Problem{}, err
+		}
+		if timeMinutes < logged {
+			return model.Problem{}, fmt.Errorf("%d minutes are linked to study sessions. Delete the relevant sessions from the dashboard to reduce this total", logged)
+		}
+	}
 	solvedAt := cur.SolvedAt
 	if status == model.StatusSolved {
 		if solvedAt == "" {
@@ -222,42 +242,53 @@ func (s *Store) UpdateProblemDetails(key, notes, deadline string, timeMinutes in
 	} else if cur.Status == model.StatusSolved {
 		solvedAt = ""
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err = s.db.Exec(`
+	now := time.Now()
+	updated, err := scanProblem(tx.QueryRow(`
 UPDATE problems SET notes = ?, deadline = ?, time_minutes = ?, status = ?, solved_at = ?, updated_at = ?
-WHERE key = ?`,
-		notes, strings.TrimSpace(deadline), timeMinutes, status, solvedAt, now, key)
+WHERE key = ? RETURNING `+problemColumns,
+		notes, strings.TrimSpace(deadline), timeMinutes, status, solvedAt, now.UTC().Format(time.RFC3339Nano), key))
 	if err != nil {
 		return model.Problem{}, err
 	}
-	return s.GetProblem(key)
+	if delta := timeMinutes - cur.TimeMinutes; delta > 0 {
+		if _, err := insertStudySession(tx, model.StudySession{
+			Kind: model.TimerKindProblem, RefKey: key, Title: cur.Name, Minutes: delta,
+			StudyDate: now.Format("2006-01-02"), Notes: "Problem time update",
+		}); err != nil {
+			return model.Problem{}, err
+		}
+	}
+	return updated, tx.Commit()
 }
 
 func (s *Store) AddProblemTime(key string, addMinutes int, markSolved bool) (model.Problem, error) {
-	cur, err := s.GetProblem(key)
+	return addProblemTime(s.db, key, addMinutes, markSolved)
+}
+
+func addProblemTime(query rowQuerier, key string, addMinutes int, markSolved bool) (model.Problem, error) {
+	now := time.Now()
+	return scanProblem(query.QueryRow(`
+UPDATE problems SET time_minutes = time_minutes + ?,
+	status = CASE WHEN ? THEN 'Solved' ELSE status END,
+	solved_at = CASE WHEN ? THEN COALESCE(NULLIF(solved_at, ''), ?) ELSE solved_at END,
+	updated_at = ? WHERE key = ? RETURNING `+problemColumns,
+		max(0, addMinutes), markSolved, markSolved, now.Format(time.RFC3339), now.UTC().Format(time.RFC3339Nano), key))
+}
+
+func (s *Store) ApplyOfflineProblemStatus(key, status, solvedAt, updatedAt string) (bool, error) {
+	now := time.Now()
+	result, err := s.db.Exec(`
+UPDATE problems SET status = ?,
+	solved_at = CASE WHEN ? = 'Solved' THEN COALESCE(NULLIF(?, ''), NULLIF(solved_at, ''), ?) ELSE '' END,
+	updated_at = COALESCE(NULLIF(?, ''), ?)
+WHERE key = ? AND (? = '' OR updated_at = '' OR julianday(?) > julianday(updated_at))`,
+		status, status, solvedAt, now.Format(time.RFC3339), updatedAt, now.UTC().Format(time.RFC3339Nano),
+		key, updatedAt, updatedAt)
 	if err != nil {
-		return model.Problem{}, err
+		return false, err
 	}
-	if addMinutes < 0 {
-		addMinutes = 0
-	}
-	total := cur.TimeMinutes + addMinutes
-	status := cur.Status
-	solvedAt := cur.SolvedAt
-	if markSolved {
-		status = model.StatusSolved
-		if solvedAt == "" {
-			solvedAt = time.Now().Format(time.RFC3339)
-		}
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err = s.db.Exec(`
-UPDATE problems SET time_minutes = ?, status = ?, solved_at = ?, updated_at = ?
-WHERE key = ?`, total, status, solvedAt, now, key)
-	if err != nil {
-		return model.Problem{}, err
-	}
-	return s.GetProblem(key)
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func (s *Store) DeleteProblem(key string) error {

@@ -1,7 +1,9 @@
 package planner
 
 import (
+	"cmp"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -77,6 +79,7 @@ func PlanDeadlines(problems []model.Problem, cfg model.Settings, seed string, re
 		doing       bool
 		contestDate string
 		rating      int
+		rank        float64
 	}
 	queue := make([]queueItem, 0)
 
@@ -101,6 +104,7 @@ func PlanDeadlines(problems []model.Problem, cfg model.Settings, seed string, re
 			doing:       p.Status == model.StatusDoing,
 			contestDate: p.ContestDate,
 			rating:      p.Rating,
+			rank:        PlanRank(cfg.PlanOrder, seed, p.Rating, p.Key),
 		})
 	}
 
@@ -113,12 +117,8 @@ func PlanDeadlines(problems []model.Problem, cfg model.Settings, seed string, re
 		if a.doing != b.doing {
 			return a.doing
 		}
-		if cfg.PlanOrder != model.PlanOrderNewest {
-			ra := PlanRank(cfg.PlanOrder, seed, a.rating, a.key)
-			rb := PlanRank(cfg.PlanOrder, seed, b.rating, b.key)
-			if ra != rb {
-				return ra < rb
-			}
+		if cfg.PlanOrder != model.PlanOrderNewest && a.rank != b.rank {
+			return a.rank < b.rank
 		}
 		if a.contestDate != b.contestDate {
 			return a.contestDate > b.contestDate
@@ -203,15 +203,68 @@ func SortProblems(problems []model.Problem, sortBy, planOrder, seed string) {
 			return a.Index < b.Index
 		})
 	default:
-		sort.SliceStable(problems, func(i, j int) bool {
-			sa := PriorityScore(problems[i], planOrder, seed)
-			sb := PriorityScore(problems[j], planOrder, seed)
-			if sa != sb {
-				return sa < sb
-			}
-			return problems[i].Key < problems[j].Key
+		if len(problems) < 2 {
+			return
+		}
+		order := make([]priorityItem, len(problems))
+		for i, p := range problems {
+			order[i] = priorityItem{i, PriorityScore(p, planOrder, seed)}
+		}
+		slices.SortFunc(order, func(a, b priorityItem) int {
+			return cmp.Or(comparePriority(a, b, problems), cmp.Compare(a.index, b.index))
 		})
+		// Apply the sorted permutation in place. Each cycle needs only one saved row.
+		for i := range order {
+			if order[i].index == i {
+				continue
+			}
+			saved := problems[i]
+			j := i
+			for next := order[j].index; next != i; next = order[j].index {
+				problems[j] = problems[next]
+				order[j].index = j
+				j = next
+			}
+			problems[j] = saved
+			order[j].index = j
+		}
 	}
+}
+
+type priorityItem struct {
+	index int
+	score float64
+}
+
+func comparePriority(a, b priorityItem, problems []model.Problem) int {
+	if order := cmp.Compare(a.score, b.score); order != 0 {
+		return order
+	}
+	return cmp.Compare(problems[a.index].Key, problems[b.index].Key)
+}
+
+// NextProblems returns up to limit pending problems in priority order.
+func NextProblems(problems []model.Problem, planOrder, seed string, limit int) []model.Problem {
+	best := make([]priorityItem, 0, limit+1)
+	for i, p := range problems {
+		if p.Status != model.StatusTodo && p.Status != model.StatusDoing {
+			continue
+		}
+		item := priorityItem{i, PriorityScore(p, planOrder, seed)}
+		pos := len(best)
+		for pos > 0 && comparePriority(item, best[pos-1], problems) < 0 {
+			pos--
+		}
+		if pos < limit {
+			best = slices.Insert(best, pos, item)
+			best = best[:min(len(best), limit)]
+		}
+	}
+	out := make([]model.Problem, len(best))
+	for i, item := range best {
+		out[i] = problems[item.index]
+	}
+	return out
 }
 
 func sortableDeadline(d string) string {

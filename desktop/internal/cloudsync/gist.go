@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -161,7 +162,7 @@ func (c *GistClient) ValidateToken(ctx context.Context, token string) error {
 	return err
 }
 
-// FindExistingSyncGist scans the user's gists for SyncFilename (preferring private gists).
+// FindExistingSyncGist scans the user's gists for SyncFilename (secret gists only).
 func (c *GistClient) FindExistingSyncGist(ctx context.Context, token string) (string, error) {
 	raw, _, err := c.doReq(ctx, http.MethodGet, c.baseURL()+"/gists?per_page=100", token, nil)
 	if err != nil {
@@ -171,18 +172,12 @@ func (c *GistClient) FindExistingSyncGist(ctx context.Context, token string) (st
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return "", fmt.Errorf("parse gists list: %w", err)
 	}
-	publicMatch := ""
 	for _, g := range list {
-		if _, ok := g.Files[SyncFilename]; ok && g.ID != "" {
-			if !g.Public {
-				return g.ID, nil
-			}
-			if publicMatch == "" {
-				publicMatch = g.ID
-			}
+		if _, ok := g.Files[SyncFilename]; ok && g.ID != "" && !g.Public {
+			return g.ID, nil
 		}
 	}
-	return publicMatch, nil
+	return "", nil
 }
 
 // CreateSyncGist creates a new private gist holding SyncFilename.
@@ -218,7 +213,7 @@ func (c *GistClient) FetchGistConditional(ctx context.Context, token, gistID, et
 	if strings.TrimSpace(etag) != "" {
 		hdrs = map[string]string{"If-None-Match": strings.TrimSpace(etag)}
 	}
-	raw, status, respHdr, err := c.doReqWithHeaders(ctx, http.MethodGet, c.baseURL()+"/gists/"+gistID, token, nil, hdrs)
+	raw, status, respHdr, err := c.doReqWithHeaders(ctx, http.MethodGet, c.baseURL()+"/gists/"+url.PathEscape(gistID), token, nil, hdrs)
 	if status == http.StatusNotModified {
 		return nil, etag, true, nil
 	}
@@ -229,6 +224,9 @@ func (c *GistClient) FetchGistConditional(ctx context.Context, token, gistID, et
 	var g gistPayload
 	if err := json.Unmarshal(raw, &g); err != nil {
 		return nil, newETag, false, fmt.Errorf("parse gist response: %w", err)
+	}
+	if g.Public {
+		return nil, newETag, false, errors.New("choose a secret GitHub Gist for sync")
 	}
 	f, ok := g.Files[SyncFilename]
 	if !ok {
@@ -263,7 +261,7 @@ func (c *GistClient) UpdateGistWithETag(ctx context.Context, token, gistID strin
 			},
 		},
 	}
-	_, _, respHdr, err := c.doReqWithHeaders(ctx, http.MethodPatch, c.baseURL()+"/gists/"+gistID, token, reqBody, nil)
+	_, _, respHdr, err := c.doReqWithHeaders(ctx, http.MethodPatch, c.baseURL()+"/gists/"+url.PathEscape(gistID), token, reqBody, nil)
 	if err != nil {
 		return "", err
 	}
