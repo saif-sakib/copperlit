@@ -1,0 +1,315 @@
+package timer
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+	"time"
+
+	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
+)
+
+type Engine struct {
+	mu            sync.Mutex
+	state         model.TimerState
+	problemName   string
+	category      string
+	color         string
+	problemRating int
+	overtimeFired bool
+}
+
+func NewEngine() *Engine {
+	return &Engine{
+		state: model.TimerState{
+			Kind:     model.TimerKindProblem,
+			Mode:     "up",
+			LimitMin: 30,
+		},
+	}
+}
+
+func normalizeKind(kind string) string {
+	if kind == model.TimerKindTopic {
+		return model.TimerKindTopic
+	}
+	return model.TimerKindProblem
+}
+
+func (e *Engine) Restore(st *model.TimerState, name, category, color string, rating int, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if st == nil {
+		e.state = model.TimerState{Kind: model.TimerKindProblem, Mode: "up", LimitMin: 30}
+		e.problemName = ""
+		e.category = ""
+		e.color = ""
+		e.problemRating = 0
+		e.overtimeFired = false
+		return
+	}
+	kind := normalizeKind(st.Kind)
+	mode := st.Mode
+	if mode != "down" {
+		mode = "up"
+	}
+	limit := st.LimitMin
+	if limit < 1 || limit > 300 {
+		limit = 30
+	}
+	if category == "" && kind == model.TimerKindProblem {
+		category = "Codeforces"
+	}
+	if color == "" && kind == model.TimerKindProblem {
+		color = "#f59e0b"
+	}
+	e.state = model.TimerState{
+		Kind:      kind,
+		Key:       st.Key,
+		ElapsedMs: maxInt64(0, st.ElapsedMs),
+		StartedAt: copyPtr(st.StartedAt),
+		Mode:      mode,
+		LimitMin:  limit,
+	}
+	e.problemName = name
+	e.category = category
+	e.color = color
+	e.problemRating = rating
+	e.overtimeFired = mode == "down" && e.totalMsLocked(now) >= int64(limit)*60000
+}
+
+func (e *Engine) Select(key, name string, rating int) error {
+	return e.SelectTarget(model.TimerKindProblem, key, name, "Codeforces", "#f59e0b", rating)
+}
+
+func (e *Engine) SelectTarget(kind, key, name, category, color string, rating int) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	kind = normalizeKind(kind)
+	if e.state.StartedAt != nil && e.state.Key != "" && (e.state.Key != key || e.state.Kind != kind) {
+		return errors.New("pause or save the running timer before switching tasks")
+	}
+	if e.state.Key != key || e.state.Kind != kind {
+		e.state.ElapsedMs = 0
+		e.state.StartedAt = nil
+		e.overtimeFired = false
+	}
+	e.state.Kind = kind
+	e.state.Key = key
+	e.problemName = name
+	e.category = category
+	e.color = color
+	e.problemRating = rating
+	return nil
+}
+
+func (e *Engine) UpdateProblemMeta(key, name string, rating int) {
+	e.UpdateTargetMeta(model.TimerKindProblem, key, name, "Codeforces", "#f59e0b", rating)
+}
+
+func (e *Engine) UpdateTargetMeta(kind, key, name, category, color string, rating int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	kind = normalizeKind(kind)
+	if e.state.Key == key && normalizeKind(e.state.Kind) == kind {
+		e.problemName = name
+		e.category = category
+		e.color = color
+		e.problemRating = rating
+	}
+}
+
+func (e *Engine) Toggle(now time.Time) (running bool, key string, st model.TimerState) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state.Key == "" {
+		return false, "", e.stateCopyLocked()
+	}
+	if e.state.StartedAt != nil {
+		e.state.ElapsedMs += maxInt64(0, now.UnixMilli()-*e.state.StartedAt)
+		e.state.StartedAt = nil
+		return false, e.state.Key, e.stateCopyLocked()
+	}
+	ms := now.UnixMilli()
+	e.state.StartedAt = &ms
+	return true, e.state.Key, e.stateCopyLocked()
+}
+
+func (e *Engine) Reset() model.TimerState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.state.ElapsedMs = 0
+	e.state.StartedAt = nil
+	e.overtimeFired = false
+	return e.stateCopyLocked()
+}
+
+func (e *Engine) SetMode(mode string, now time.Time) model.TimerState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if mode != "down" {
+		mode = "up"
+	}
+	e.state.Mode = mode
+	e.overtimeFired = mode == "down" && e.totalMsLocked(now) >= int64(e.state.LimitMin)*60000
+	return e.stateCopyLocked()
+}
+
+func (e *Engine) SetLimit(limitMin int, now time.Time) model.TimerState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if limitMin < 1 {
+		limitMin = 1
+	} else if limitMin > 300 {
+		limitMin = 300
+	}
+	e.state.LimitMin = limitMin
+	e.overtimeFired = e.state.Mode == "down" && e.totalMsLocked(now) >= int64(limitMin)*60000
+	return e.stateCopyLocked()
+}
+
+func (e *Engine) ConsumeForSave(now time.Time, allowZero bool) (key string, minutes int, err error) {
+	_, key, _, _, _, minutes, err = e.ConsumeTargetForSave(now, allowZero)
+	return key, minutes, err
+}
+
+func (e *Engine) ConsumeTargetForSave(now time.Time, allowZero bool) (kind, key, title, category, color string, minutes int, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state.Key == "" {
+		return "", "", "", "", "", 0, errors.New("nothing loaded in timer")
+	}
+	total := e.totalMsLocked(now)
+	minutes = int(math.Round(float64(total) / 60000.0))
+	if !allowZero && minutes == 0 {
+		return normalizeKind(e.state.Kind), e.state.Key, e.problemName, e.category, e.color, 0,
+			fmt.Errorf("less than 30 seconds elapsed (%s) — keep timing or Reset", FormatClock(total))
+	}
+	kind = normalizeKind(e.state.Kind)
+	key = e.state.Key
+	title = e.problemName
+	category = e.category
+	color = e.color
+	e.state.ElapsedMs = 0
+	e.state.StartedAt = nil
+	e.overtimeFired = false
+	return kind, key, title, category, color, minutes, nil
+}
+
+func (e *Engine) CheckOvertime(now time.Time) (bool, model.TimerSnapshot) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	snap := e.snapshotLocked(now)
+	if e.state.Mode == "down" && e.state.StartedAt != nil && !e.overtimeFired && snap.TotalMs >= int64(e.state.LimitMin)*60000 {
+		e.overtimeFired = true
+		return true, snap
+	}
+	return false, snap
+}
+
+func (e *Engine) Snapshot(now time.Time) model.TimerSnapshot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.snapshotLocked(now)
+}
+
+func (e *Engine) State() model.TimerState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.stateCopyLocked()
+}
+
+func (e *Engine) totalMsLocked(now time.Time) int64 {
+	total := e.state.ElapsedMs
+	if e.state.StartedAt != nil {
+		total += maxInt64(0, now.UnixMilli()-*e.state.StartedAt)
+	}
+	return total
+}
+
+func (e *Engine) snapshotLocked(now time.Time) model.TimerSnapshot {
+	total := e.totalMsLocked(now)
+	limitMs := int64(e.state.LimitMin) * 60000
+	overtime := false
+	displayMs := total
+	progress := 0.0
+
+	if e.state.Mode == "down" {
+		rem := limitMs - total
+		if rem < 0 {
+			overtime = true
+			displayMs = -rem
+			progress = 0
+		} else {
+			displayMs = rem
+			if limitMs > 0 {
+				progress = float64(rem) / float64(limitMs)
+			}
+		}
+	} else {
+		// 60-second sweep progress for visual tray feedback in stopwatch mode
+		progress = float64(total%60000) / 60000.0
+	}
+
+	clock := FormatClock(displayMs)
+	if overtime {
+		clock = "+" + clock
+	}
+
+	return model.TimerSnapshot{
+		Kind:          normalizeKind(e.state.Kind),
+		Key:           e.state.Key,
+		ProblemName:   e.problemName,
+		Category:      e.category,
+		Color:         e.color,
+		ProblemRating: e.problemRating,
+		ElapsedMs:     e.state.ElapsedMs,
+		StartedAt:     copyPtr(e.state.StartedAt),
+		Mode:          e.state.Mode,
+		LimitMin:      e.state.LimitMin,
+		Running:       e.state.StartedAt != nil,
+		TotalMs:       total,
+		DisplayMs:     displayMs,
+		Overtime:      overtime,
+		Progress:      progress,
+		ClockText:     clock,
+	}
+}
+
+func (e *Engine) stateCopyLocked() model.TimerState {
+	return model.TimerState{
+		Kind:      normalizeKind(e.state.Kind),
+		Key:       e.state.Key,
+		ElapsedMs: e.state.ElapsedMs,
+		StartedAt: copyPtr(e.state.StartedAt),
+		Mode:      e.state.Mode,
+		LimitMin:  e.state.LimitMin,
+	}
+}
+
+func FormatClock(ms int64) string {
+	s := maxInt64(0, ms/1000)
+	h := s / 3600
+	m := (s % 3600) / 60
+	sec := s % 60
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, m, sec)
+	}
+	return fmt.Sprintf("%02d:%02d", m, sec)
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func copyPtr(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}

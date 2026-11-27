@@ -11,8 +11,23 @@ credentials.json
 client_secret*.json
 *.pem
 *.key
+*.cred
 
-# Local backups
+# Local backups & databases
 *.bak
+*.db
+*.db-wal
+*.db-shm
 
+# Frontend & desktop build outputs
 node_modules/
+desktop/frontend/node_modules/
+desktop/frontend/dist/
+desktop/build/bin/
+desktop/dist/
+desktop/*.syso
+desktop/AppDir/
+desktop/*.deb
+desktop/*.AppImage
+desktop/*.tar.gz
+desktop/*.zip

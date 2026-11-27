@@ -1,0 +1,18 @@
+{
+  "name": "Upsolve Tracker",
+  "short_name": "Upsolve",
+  "description": "Offline-first Codeforces Upsolve & Universal Study Tracker with multi-device GitHub Gist and LAN PC sync.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
