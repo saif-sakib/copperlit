@@ -27,7 +27,9 @@ type Service struct {
 	loadToken   func(dataDir string) (string, error)
 	deleteToken func(dataDir string)
 
-	syncMu sync.Mutex
+	syncMu             sync.Mutex
+	lastETag           string
+	lastSyncedLocalSig string
 
 	cacheMu     sync.Mutex
 	cachedPair  string
@@ -267,6 +269,11 @@ func (s *Service) Connect(ctx context.Context, token, gistID, pwaURL string) (mo
 }
 
 func (s *Service) Disconnect() (model.CloudSyncStatus, error) {
+	s.syncMu.Lock()
+	s.lastETag = ""
+	s.lastSyncedLocalSig = ""
+	s.syncMu.Unlock()
+
 	s.deleteToken(s.dataDir)
 	cfg, err := s.store.GetSettings()
 	if err != nil {
@@ -316,11 +323,14 @@ func (s *Service) buildLocalSnapshot(now time.Time) (SyncSnapshot, model.Setting
 		return SyncSnapshot{}, cfg, err
 	}
 	settingsUpdatedAt, _ := s.store.GetMeta("settings_updated_at")
+	shuffleSeed, _ := s.store.GetMeta("shuffle_seed")
+	timerSt, _ := s.store.GetTimerState()
 	snap := SyncSnapshot{
 		SchemaVersion: SchemaVersion,
 		UpdatedAt:     now.UTC().Format(time.RFC3339),
 		UpdatedBy:     s.EnsureDeviceID(),
-		Settings:      SettingsToSync(cfg, strings.TrimSpace(settingsUpdatedAt)),
+		Settings:      SettingsToSync(cfg, strings.TrimSpace(settingsUpdatedAt), shuffleSeed),
+		TimerState:    timerSt,
 		Problems:      problems,
 		StudyTopics:   topics,
 		StudySessions: sessions,
@@ -330,7 +340,24 @@ func (s *Service) buildLocalSnapshot(now time.Time) (SyncSnapshot, model.Setting
 	return snap, cfg, nil
 }
 
+func snapshotSignature(snap SyncSnapshot) string {
+	normalizeSnapshot(&snap)
+	snap.UpdatedAt = ""
+	snap.UpdatedBy = ""
+	b, _ := json.Marshal(snap)
+	return string(b)
+}
+
 func (s *Service) SyncNow(ctx context.Context) (model.CloudSyncResult, error) {
+	return s.syncInternal(ctx, false)
+}
+
+// SyncPoll runs a lightweight conditional ETag poll when nothing changed locally.
+func (s *Service) SyncPoll(ctx context.Context) (model.CloudSyncResult, error) {
+	return s.syncInternal(ctx, true)
+}
+
+func (s *Service) syncInternal(ctx context.Context, pollOnly bool) (model.CloudSyncResult, error) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
@@ -350,10 +377,24 @@ func (s *Service) SyncNow(ctx context.Context) (model.CloudSyncResult, error) {
 		return model.CloudSyncResult{}, errors.New(errMsg)
 	}
 
-	rawRemote, err := s.client.FetchGist(ctx, token, localCfg.CloudGistID)
+	localSig := snapshotSignature(localSnap)
+	condETag := ""
+	if pollOnly && s.lastETag != "" && localSig == s.lastSyncedLocalSig {
+		condETag = s.lastETag
+	}
+
+	rawRemote, remoteETag, notModified, err := s.client.FetchGistConditional(ctx, token, localCfg.CloudGistID, condETag)
 	if err != nil {
 		s.setLastError(err.Error())
 		return model.CloudSyncResult{}, err
+	}
+	if notModified {
+		s.setLastError("")
+		return model.CloudSyncResult{
+			NotModified: true,
+			Summary:     "Up to date",
+			LastSyncAt:  now.UTC().Format(time.RFC3339),
+		}, nil
 	}
 
 	var remoteSnap SyncSnapshot
@@ -371,9 +412,12 @@ func (s *Service) SyncNow(ctx context.Context) (model.CloudSyncResult, error) {
 
 	localChanged := !SnapshotsEquivalent(localSnap, merged)
 	if localChanged {
-		if err := s.store.ApplyMergedSyncState(merged.Problems, merged.StudyTopics, merged.StudySessions, merged.Tombstones); err != nil {
-			s.setLastError(err.Error())
-			return model.CloudSyncResult{}, err
+		entitiesChanged := mStats.PulledProblems > 0 || mStats.PulledTopics > 0 || mStats.PulledSessions > 0 || mStats.DeletedItems > 0
+		if entitiesChanged {
+			if err := s.store.ApplyMergedSyncState(merged.Problems, merged.StudyTopics, merged.StudySessions, merged.Tombstones); err != nil {
+				s.setLastError(err.Error())
+				return model.CloudSyncResult{}, err
+			}
 		}
 		if mStats.AdoptedSettings && merged.Settings != nil {
 			nextCfg := ApplySyncSettings(localCfg, merged.Settings)
@@ -381,22 +425,46 @@ func (s *Service) SyncNow(ctx context.Context) (model.CloudSyncResult, error) {
 				s.setLastError(err.Error())
 				return model.CloudSyncResult{}, err
 			}
+			if merged.Settings.ShuffleSeed != "" {
+				_ = s.store.SetMeta("shuffle_seed", merged.Settings.ShuffleSeed)
+			}
+		} else if mStats.AdoptedShuffleSeed && merged.Settings != nil && merged.Settings.ShuffleSeed != "" {
+			_ = s.store.SetMeta("shuffle_seed", merged.Settings.ShuffleSeed)
+		}
+		if mStats.AdoptedTimer {
+			if merged.TimerState == nil {
+				if err := s.store.ClearTimerState(); err != nil {
+					s.setLastError(err.Error())
+					return model.CloudSyncResult{}, err
+				}
+			} else if err := s.store.SaveTimerState(merged.TimerState); err != nil {
+				s.setLastError(err.Error())
+				return model.CloudSyncResult{}, err
+			}
 		}
 	}
 
 	pushed := false
+	finalETag := remoteETag
 	if remoteEmpty || !SnapshotsEquivalent(remoteSnap, merged) {
 		payload, err := json.MarshalIndent(merged, "", "  ")
 		if err != nil {
 			s.setLastError(err.Error())
 			return model.CloudSyncResult{}, err
 		}
-		if err := s.client.UpdateGist(ctx, token, localCfg.CloudGistID, payload); err != nil {
+		newETag, err := s.client.UpdateGistWithETag(ctx, token, localCfg.CloudGistID, payload)
+		if err != nil {
 			s.setLastError(err.Error())
 			return model.CloudSyncResult{}, err
 		}
+		if newETag != "" {
+			finalETag = newETag
+		}
 		pushed = true
 	}
+
+	s.lastETag = finalETag
+	s.lastSyncedLocalSig = snapshotSignature(merged)
 
 	lastAt := now.UTC().Format(time.RFC3339)
 	summary := formatSyncSummary(mStats, pushed)
@@ -410,6 +478,7 @@ func (s *Service) SyncNow(ctx context.Context) (model.CloudSyncResult, error) {
 		PulledSessions: mStats.PulledSessions,
 		PushedChanges:  pushed,
 		DeletedItems:   mStats.DeletedItems,
+		TimerUpdated:   mStats.AdoptedTimer,
 		Summary:        summary,
 		LastSyncAt:     lastAt,
 	}, nil
@@ -428,6 +497,9 @@ func formatSyncSummary(st MergeStats, pushed bool) string {
 	}
 	if st.DeletedItems > 0 {
 		parts = append(parts, fmt.Sprintf("-%d deleted", st.DeletedItems))
+	}
+	if st.AdoptedTimer {
+		parts = append(parts, "timer synced")
 	}
 	if pushed {
 		parts = append(parts, "pushed to cloud")

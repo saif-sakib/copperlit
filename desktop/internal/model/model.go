@@ -157,6 +157,8 @@ type CloudSyncResult struct {
 	PulledSessions int    `json:"pulledSessions"`
 	PushedChanges  bool   `json:"pushedChanges"`
 	DeletedItems   int    `json:"deletedItems"`
+	TimerUpdated   bool   `json:"timerUpdated"`
+	NotModified    bool   `json:"notModified,omitempty"`
 	Summary        string `json:"summary"`
 	LastSyncAt     string `json:"lastSyncAt"`
 }
@@ -253,6 +255,8 @@ type TimerState struct {
 	StartedAt *int64 `json:"startedAt"` // unix ms when running, nil when paused
 	Mode      string `json:"mode"`      // "up" or "down"
 	LimitMin  int    `json:"limitMin"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+	UpdatedBy string `json:"updatedBy,omitempty"`
 }
 
 type TimerSnapshot struct {

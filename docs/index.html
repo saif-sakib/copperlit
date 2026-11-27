@@ -410,7 +410,16 @@
         <div class="card">
           <div class="card-title">
             <span>Codeforces Problems</span>
-            <span id="q-count" style="font-family:var(--mono);">0</span>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <select id="q-sort" class="select" style="width:auto; padding:4px 8px; font-size:11.5px; font-weight:700; text-transform:none; letter-spacing:0;">
+                <option value="priority">Sort: Priority (PC)</option>
+                <option value="deadline">Sort: Do By</option>
+                <option value="rating_desc">Sort: Hard → Easy</option>
+                <option value="rating_asc">Sort: Easy → Hard</option>
+                <option value="newest">Sort: Newest</option>
+              </select>
+              <span id="q-count" style="font-family:var(--mono);">0</span>
+            </div>
           </div>
           <input id="q-search" class="input" style="margin-bottom:8px;" placeholder="Search problem name or contest key…" />
           <div class="seg three" style="margin-bottom:10px;">
@@ -578,21 +587,25 @@
           deviceId: genId('mobile'),
           cloudToken: '',
           cloudGistId: '',
+          lastCloudEtag: '',
+          lastSyncedSig: '',
           lanToken: localStorage.getItem(LEGACY_LAN_KEY) || '',
+          queueSort: 'priority',
           lastSyncAt: '',
           lastSyncSummary: '',
           snapshot: {
             schemaVersion: 1,
             updatedAt: nowISO,
             updatedBy: 'mobile',
-            settings: { goalStudyMin: 120, goalDay: 2, updatedAt: '' },
+            settings: { goalStudyMin: 120, goalDay: 2, planOrder: 'newest', shuffleSeed: '', updatedAt: '' },
+            timerState: null,
             problems: [],
             studyTopics: [],
             studySessions: [],
             tombstones: [],
           },
           pendingLanQueue: { topics: [], sessions: [], problemStatuses: [], deletedSessionClientIds: [] },
-          localTimer: { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null },
+          localTimer: { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, updatedAt: '', updatedBy: '' },
         };
       }
       d.snapshot = d.snapshot || {};
@@ -600,9 +613,14 @@
       d.snapshot.studyTopics = Array.isArray(d.snapshot.studyTopics) ? d.snapshot.studyTopics : [];
       d.snapshot.studySessions = Array.isArray(d.snapshot.studySessions) ? d.snapshot.studySessions : [];
       d.snapshot.tombstones = Array.isArray(d.snapshot.tombstones) ? d.snapshot.tombstones : [];
-      d.snapshot.settings = d.snapshot.settings || { goalStudyMin: 120, goalDay: 2, updatedAt: '' };
+      d.snapshot.settings = d.snapshot.settings || { goalStudyMin: 120, goalDay: 2, planOrder: 'newest', shuffleSeed: '', updatedAt: '' };
       d.pendingLanQueue = d.pendingLanQueue || { topics: [], sessions: [], problemStatuses: [], deletedSessionClientIds: [] };
-      d.localTimer = d.localTimer || { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null };
+      d.localTimer = d.localTimer || { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, updatedAt: '', updatedBy: '' };
+      if (typeof d.localTimer.updatedAt !== 'string') d.localTimer.updatedAt = '';
+      if (typeof d.localTimer.updatedBy !== 'string') d.localTimer.updatedBy = '';
+      if (!d.queueSort) d.queueSort = 'priority';
+      if (!d.lastCloudEtag) d.lastCloudEtag = '';
+      if (!d.lastSyncedSig) d.lastSyncedSig = '';
       if (!d.deviceId) d.deviceId = genId('mobile');
       return d;
     }
@@ -627,7 +645,104 @@
     let activeTab = 'timer';
     let queueFilter = 'active';
     let queueSearch = '';
+    let queueLimit = 200;
     let newTopicColor = '#38bdf8';
+
+    // --- Exact PC Queue Sort Engine (1-to-1 port of desktop/internal/planner/planner.go) ---
+    const STATUS_RANK = { 'In Progress': 0, 'Todo': 1, 'Skipped': 2, 'Solved': 3 };
+
+    function shuffleValue(text) {
+      const bytes = new TextEncoder().encode(String(text || ''));
+      let h = 0x811c9dc5;
+      for (let i = 0; i < bytes.length; i++) {
+        h = (h ^ bytes[i]) >>> 0;
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      h = (h ^ (h >>> 15)) >>> 0;
+      h = Math.imul(h, 0x85ebca6b) >>> 0;
+      h = (h ^ (h >>> 13)) >>> 0;
+      h = Math.imul(h, 0xc2b2ae35) >>> 0;
+      h = (h ^ (h >>> 16)) >>> 0;
+      return h / 4294967296.0;
+    }
+
+    function planRank(order, seed, rating, key) {
+      if (order === 'random') return shuffleValue(`${seed || ''}|${key}`);
+      if (order === 'hard') return (9999 - (rating || 0)) / 10000.0;
+      if (!rating || rating <= 0) return 0.9999;
+      return rating / 10000.0;
+    }
+
+    function effectiveRating(r) {
+      return (!r || r <= 0) ? 99999 : r;
+    }
+
+    function sortableDeadline(d) {
+      return d ? String(d) : '9999-99-99';
+    }
+
+    function priorityScore(p, planOrder, seed) {
+      const rank = (p.status in STATUS_RANK) ? STATUS_RANK[p.status] : 1;
+      const base = rank * 1000000.0;
+      let dayNum = 999999.0;
+      if (p.deadline && /^\d{4}-\d{2}-\d{2}$/.test(p.deadline)) {
+        const sec = Date.parse(p.deadline + 'T00:00:00Z') / 1000;
+        if (!Number.isNaN(sec)) dayNum = Math.floor(sec / 86400);
+      }
+      return base + dayNum + planRank(planOrder, seed, p.rating || 0, p.key);
+    }
+
+    function sortProblems(list, sortBy, planOrder, seed) {
+      const arr = list.slice();
+      switch (sortBy) {
+        case 'deadline':
+          arr.sort((a, b) => {
+            const da = sortableDeadline(a.deadline), dbStr = sortableDeadline(b.deadline);
+            if (da !== dbStr) return da < dbStr ? -1 : 1;
+            const ra = effectiveRating(a.rating), rb = effectiveRating(b.rating);
+            if (ra !== rb) return ra - rb;
+            return String(a.key).localeCompare(String(b.key));
+          });
+          return arr;
+        case 'rating_asc':
+          arr.sort((a, b) => {
+            const ra = effectiveRating(a.rating), rb = effectiveRating(b.rating);
+            if (ra !== rb) return ra - rb;
+            return sortableDeadline(a.deadline).localeCompare(sortableDeadline(b.deadline));
+          });
+          return arr;
+        case 'rating_desc':
+          arr.sort((a, b) => {
+            if ((a.rating || 0) !== (b.rating || 0)) return (b.rating || 0) - (a.rating || 0);
+            return sortableDeadline(a.deadline).localeCompare(sortableDeadline(b.deadline));
+          });
+          return arr;
+        case 'newest':
+          arr.sort((a, b) => {
+            const ca = String(a.contestDate || ''), cb = String(b.contestDate || '');
+            if (ca !== cb) return cb.localeCompare(ca);
+            if ((a.contestId || 0) !== (b.contestId || 0)) return (b.contestId || 0) - (a.contestId || 0);
+            return String(a.index || '').localeCompare(String(b.index || ''));
+          });
+          return arr;
+        default:
+          arr.sort((a, b) => {
+            const sa = priorityScore(a, planOrder, seed);
+            const sb = priorityScore(b, planOrder, seed);
+            if (sa !== sb) return sa - sb;
+            return String(a.key).localeCompare(String(b.key));
+          });
+          return arr;
+      }
+    }
+
+    function activeSortConfig() {
+      if (isUsingLiveLAN() && lanState) {
+        return { planOrder: lanState.planOrder || 'newest', shuffleSeed: lanState.shuffleSeed || '' };
+      }
+      const st = db.snapshot?.settings || {};
+      return { planOrder: st.planOrder || 'newest', shuffleSeed: st.shuffleSeed || '' };
+    }
     let syncInFlight = false;
     let cloudSyncDebounce = null;
     let deferredInstallPrompt = null;
@@ -829,7 +944,28 @@
         const remoteHas = Boolean(String(rs.handle || '').trim());
         if (tsMs(rs.updatedAt) > tsMs(ls.updatedAt) || (localEmpty && remoteHas)) {
           mergedSettings = { ...ls, ...rs };
+          if (!mergedSettings.shuffleSeed && ls.shuffleSeed) mergedSettings.shuffleSeed = ls.shuffleSeed;
+        } else if (!mergedSettings.shuffleSeed && rs.shuffleSeed) {
+          mergedSettings.shuffleSeed = rs.shuffleSeed;
         }
+      }
+
+      // TimerState
+      const topicExists = new Set(mergedTopics.filter((t) => !t.archived).map((t) => t.id));
+      const probExists = new Set(mergedProblems.map((p) => p.key));
+      const ltTS = normalizeTimerObj(localSnap.timerState);
+      const rtTS = normalizeTimerObj(remoteSnap.timerState);
+      let mergedTimer = null;
+      if (ltTS && rtTS) {
+        mergedTimer = tsMs(rtTS.updatedAt) > tsMs(ltTS.updatedAt) ? { ...rtTS } : { ...ltTS };
+      } else if (rtTS) {
+        mergedTimer = { ...rtTS };
+      } else if (ltTS) {
+        mergedTimer = { ...ltTS };
+      }
+      if (mergedTimer) {
+        const exists = mergedTimer.kind === 'topic' ? topicExists.has(mergedTimer.key) : probExists.has(mergedTimer.key);
+        if (!exists) mergedTimer = null;
       }
 
       const out = {
@@ -837,6 +973,7 @@
         updatedAt: nowISO,
         updatedBy: db.deviceId,
         settings: mergedSettings,
+        timerState: mergedTimer,
         problems: mergedProblems,
         studyTopics: mergedTopics,
         studySessions: mergedSessions,
@@ -845,7 +982,36 @@
       return normalizeSnapshot(out);
     }
 
+    function normalizeTimerObj(ts) {
+      if (!ts || !String(ts.key || '').trim()) return null;
+      const limit = Number(ts.limitMin) || 30;
+      return {
+        kind: ts.kind === 'topic' ? 'topic' : 'problem',
+        key: String(ts.key).trim(),
+        elapsedMs: Math.max(0, Number(ts.elapsedMs) || 0),
+        startedAt: (typeof ts.startedAt === 'number' && !Number.isNaN(ts.startedAt)) ? ts.startedAt : null,
+        mode: ts.mode === 'down' ? 'down' : 'up',
+        limitMin: (limit >= 1 && limit <= 300) ? limit : 30,
+        updatedAt: String(ts.updatedAt || ''),
+        updatedBy: String(ts.updatedBy || ''),
+      };
+    }
+
+    function timersEqual(a, b) {
+      const na = normalizeTimerObj(a), nb = normalizeTimerObj(b);
+      if (!na || !nb) return na === null && nb === null;
+      return na.kind === nb.kind &&
+        na.key === nb.key &&
+        na.elapsedMs === nb.elapsedMs &&
+        na.startedAt === nb.startedAt &&
+        na.mode === nb.mode &&
+        na.limitMin === nb.limitMin &&
+        na.updatedAt === nb.updatedAt &&
+        na.updatedBy === nb.updatedBy;
+    }
+
     function normalizeSnapshot(snap) {
+      snap.timerState = normalizeTimerObj(snap.timerState);
       snap.problems = (snap.problems || []).slice().sort((a, b) => String(a.key).localeCompare(String(b.key)));
       snap.studyTopics = (snap.studyTopics || []).slice().sort((a, b) => String(a.id).localeCompare(String(b.id)));
       snap.studySessions = (snap.studySessions || []).map((s) => {
@@ -871,10 +1037,11 @@
     }
 
     // --- GitHub Gist Client ---
-    async function ghRequest(pathOrUrl, token, opts = {}) {
+    async function ghFetchRaw(pathOrUrl, token, opts = {}) {
       const url = pathOrUrl.startsWith('https://') ? pathOrUrl : 'https://api.github.com' + pathOrUrl;
       const res = await fetch(url, {
         ...opts,
+        cache: 'no-store',
         headers: {
           'Authorization': 'Bearer ' + token,
           'Accept': 'application/vnd.github+json',
@@ -883,12 +1050,20 @@
           ...(opts.headers || {}),
         },
       });
+      if (res.status === 304) {
+        return { notModified: true, etag: res.headers.get('ETag') || '', data: null };
+      }
       if (!res.ok) {
         let msg = 'GitHub HTTP ' + res.status;
         try { const e = await res.json(); if (e?.message) msg = e.message; } catch {}
         throw new Error(msg);
       }
-      return res.json();
+      return { notModified: false, etag: res.headers.get('ETag') || '', data: await res.json() };
+    }
+
+    async function ghRequest(pathOrUrl, token, opts = {}) {
+      const res = await ghFetchRaw(pathOrUrl, token, opts);
+      return res.data;
     }
 
     async function connectCloud(token, gistIdInput) {
@@ -902,6 +1077,7 @@
         if (found) gistId = found.id;
       }
       if (!gistId) {
+        db.snapshot.timerState = normalizeTimerObj(db.localTimer);
         const created = await ghRequest('/gists', token, {
           method: 'POST',
           body: JSON.stringify({
@@ -914,29 +1090,45 @@
       }
       db.cloudToken = token;
       db.cloudGistId = gistId;
+      db.lastCloudEtag = '';
+      db.lastSyncedSig = '';
       if (db.mode === 'local') db.mode = 'cloud';
       db.setupDismissed = true;
       saveDB();
-      await syncCloudNow();
+      await syncCloudNow({ silent: false, pollOnly: false });
     }
 
-    async function syncCloudNow() {
+    async function syncCloudNow(opts = {}) {
+      const { silent = false, pollOnly = false } = opts;
       if (syncInFlight || !db.cloudToken || !db.cloudGistId) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         renderAll();
         return;
       }
       syncInFlight = true;
-      updateConnPill();
+      if (!pollOnly) updateConnPill();
       try {
-        const g = await ghRequest('/gists/' + db.cloudGistId, db.cloudToken);
+        db.snapshot.timerState = normalizeTimerObj(db.localTimer);
+        const localSig = snapshotBodySig(db.snapshot);
+        const headers = {};
+        if (pollOnly && db.lastCloudEtag && localSig === db.lastSyncedSig) {
+          headers['If-None-Match'] = db.lastCloudEtag;
+        }
+        const gRes = await ghFetchRaw('/gists/' + db.cloudGistId, db.cloudToken, { headers });
+        if (gRes.notModified) {
+          syncInFlight = false;
+          updateConnPill();
+          return;
+        }
+        const g = gRes.data;
+        let finalETag = gRes.etag || '';
         const f = g?.files?.[GIST_FILE];
         let remoteSnap = { problems: [], studyTopics: [], studySessions: [], tombstones: [] };
         let remoteEmpty = true;
         if (f) {
           let rawText = f.content || '';
           if (f.truncated && f.raw_url) {
-            const rawRes = await fetch(f.raw_url);
+            const rawRes = await fetch(f.raw_url, { cache: 'no-store' });
             if (rawRes.ok) rawText = await rawRes.text();
           }
           if (rawText.trim()) {
@@ -945,34 +1137,47 @@
           }
         }
         const merged = mergeSnapshots(db.snapshot, remoteSnap);
+        const localChanged = snapshotBodySig(db.snapshot) !== snapshotBodySig(merged);
         const remoteNeedsPush = remoteEmpty || snapshotBodySig(remoteSnap) !== snapshotBodySig(merged);
         if (remoteNeedsPush) {
-          await ghRequest('/gists/' + db.cloudGistId, db.cloudToken, {
+          const pRes = await ghFetchRaw('/gists/' + db.cloudGistId, db.cloudToken, {
             method: 'PATCH',
             body: JSON.stringify({
               files: { [GIST_FILE]: { content: JSON.stringify(merged, null, 2) } },
             }),
           });
+          if (pRes.etag) finalETag = pRes.etag;
         }
+
+        if (!timersEqual(merged.timerState, db.localTimer)) {
+          if (merged.timerState) {
+            db.localTimer = { ...merged.timerState };
+          } else {
+            db.localTimer = { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, updatedAt: '', updatedBy: '' };
+          }
+        }
+
         db.snapshot = merged;
+        db.lastCloudEtag = finalETag;
+        db.lastSyncedSig = snapshotBodySig(merged);
         db.lastSyncAt = new Date().toISOString();
-        db.lastSyncSummary = remoteNeedsPush ? 'Synced & pushed to cloud' : 'Cloud up to date';
+        db.lastSyncSummary = remoteNeedsPush ? 'Synced & pushed to cloud' : (localChanged ? 'Updated from cloud' : 'Cloud up to date');
         saveDB();
         ensureDefaultTimerTarget();
-        showToast(db.lastSyncSummary);
+        if (!silent) showToast(db.lastSyncSummary);
       } catch (err) {
-        showToast('Cloud sync failed: ' + err.message);
+        if (!silent) showToast('Cloud sync failed: ' + err.message);
       } finally {
         syncInFlight = false;
         renderAll();
       }
     }
 
-    function scheduleCloudSync() {
+    function scheduleCloudSync(delayMs = 1500) {
       if (!db.cloudToken || !db.cloudGistId) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       clearTimeout(cloudSyncDebounce);
-      cloudSyncDebounce = setTimeout(() => { void syncCloudNow(); }, 1500);
+      cloudSyncDebounce = setTimeout(() => { void syncCloudNow({ silent: true, pollOnly: false }); }, delayMs);
     }
 
     // --- LAN API & Offline Queue ---
@@ -1155,10 +1360,21 @@
       if (firstTopic) {
         lt.kind = 'topic'; lt.key = firstTopic.id; saveDB(); return;
       }
-      const firstProb = (db.snapshot.problems || []).find((p) => p.status === 'In Progress' || p.status === 'Todo');
+      const sc = activeSortConfig();
+      const sorted = sortProblems(db.snapshot.problems || [], 'priority', sc.planOrder, sc.shuffleSeed);
+      const firstProb = sorted.find((p) => p.status === 'In Progress' || p.status === 'Todo');
       if (firstProb) {
         lt.kind = 'problem'; lt.key = firstProb.key; saveDB();
       }
+    }
+
+    function touchLocalTimer() {
+      const nowISO = new Date().toISOString();
+      db.localTimer.updatedAt = nowISO;
+      db.localTimer.updatedBy = db.deviceId;
+      db.snapshot.timerState = normalizeTimerObj(db.localTimer);
+      saveDB();
+      scheduleCloudSync(800);
     }
 
     function getLocalTimerSnapshot() {
@@ -1360,7 +1576,7 @@
             } else {
               if (db.localTimer.startedAt && db.localTimer.key !== t.id) return showToast('Pause or reset active timer first');
               db.localTimer.kind = 'topic'; db.localTimer.key = t.id; db.localTimer.elapsedMs = 0; db.localTimer.startedAt = null;
-              saveDB(); renderAll();
+              touchLocalTimer(); renderAll();
             }
             showToast('Loaded ' + t.name);
           };
@@ -1377,9 +1593,15 @@
       $('k-streak-foot').textContent = `Best ${stats.bestStudyStreak}d · CF Today: ${stats.solvedToday}/${stats.goalDay}`;
 
       // Quick log target dropdown
+      const sc = activeSortConfig();
       const qlSel = $('ql-target');
       const prevSel = qlSel.value;
-      const activeProbs = probs.filter((p) => p.status === 'Todo' || p.status === 'In Progress').slice(0, 20);
+      const activeProbs = sortProblems(
+        probs.filter((p) => p.status === 'Todo' || p.status === 'In Progress'),
+        'priority',
+        sc.planOrder,
+        sc.shuffleSeed
+      ).slice(0, 20);
       qlSel.innerHTML = topics.map((t) => `<option value="topic|${esc(t.id)}">${esc(t.name)} (${esc(t.category)})</option>`).join('') +
         activeProbs.map((p) => `<option value="problem|${esc(p.key)}">[CF ${p.rating || '?'}] ${esc(p.name)}</option>`).join('') +
         '<option value="__custom__">+ Custom subject…</option>';
@@ -1450,20 +1672,26 @@
       }
 
       // Queue
+      if ($('q-sort').value !== db.queueSort) $('q-sort').value = db.queueSort || 'priority';
       const q = queueSearch.trim().toLowerCase();
-      const filteredProbs = probs.filter((p) => {
-        if (queueFilter === 'active' && p.status !== 'Todo' && p.status !== 'In Progress') return false;
-        if (queueFilter === 'solved' && p.status !== 'Solved') return false;
-        if (q && !String(p.name || '').toLowerCase().includes(q) && !String(p.key || '').toLowerCase().includes(q)) return false;
-        return true;
-      });
+      const filteredProbs = sortProblems(
+        probs.filter((p) => {
+          if (queueFilter === 'active' && p.status !== 'Todo' && p.status !== 'In Progress') return false;
+          if (queueFilter === 'solved' && p.status !== 'Solved') return false;
+          if (q && !String(p.name || '').toLowerCase().includes(q) && !String(p.key || '').toLowerCase().includes(q)) return false;
+          return true;
+        }),
+        db.queueSort || 'priority',
+        sc.planOrder,
+        sc.shuffleSeed
+      );
       $('q-count').textContent = String(filteredProbs.length);
       const ql = $('queue-list');
       ql.innerHTML = '';
       if (filteredProbs.length === 0) {
         ql.innerHTML = '<div style="color:var(--muted); font-size:13px; text-align:center; padding:12px 0;">No matching problems.</div>';
       } else {
-        filteredProbs.slice(0, 80).forEach((p) => {
+        filteredProbs.slice(0, queueLimit).forEach((p) => {
           const stClass = p.status === 'In Progress' ? 'InProgress' : esc(p.status);
           const row = document.createElement('div');
           row.className = 'row' + (snap.kind !== 'topic' && snap.key === p.key ? ' active' : '');
@@ -1483,6 +1711,15 @@
           row.querySelector('.p-load').onclick = () => loadProblemInTimer(p);
           ql.appendChild(row);
         });
+        if (filteredProbs.length > queueLimit) {
+          const moreBtn = document.createElement('button');
+          moreBtn.type = 'button';
+          moreBtn.className = 'btn sm';
+          moreBtn.style.width = '100%';
+          moreBtn.textContent = `Show all (${filteredProbs.length})`;
+          moreBtn.onclick = () => { queueLimit = filteredProbs.length; renderAll(); };
+          ql.appendChild(moreBtn);
+        }
       }
 
       // Sync tab
@@ -1579,7 +1816,7 @@
       } else {
         if (db.localTimer.startedAt && db.localTimer.key !== p.key) return showToast('Pause or reset active timer first');
         db.localTimer.kind = 'problem'; db.localTimer.key = p.key; db.localTimer.elapsedMs = 0; db.localTimer.startedAt = null;
-        saveDB(); switchTab('timer'); renderAll();
+        touchLocalTimer(); switchTab('timer'); renderAll();
         showToast('Loaded ' + p.name);
       }
     }
@@ -1648,17 +1885,17 @@
 
     $('mode-up').onclick = async () => {
       if (isUsingLiveLAN()) { await lanFetch('/api/timer/mode', { method: 'POST', body: '{"mode":"up"}' }); await pollLAN(); }
-      else { db.localTimer.mode = 'up'; saveDB(); renderAll(); }
+      else { db.localTimer.mode = 'up'; touchLocalTimer(); renderAll(); }
     };
     $('mode-down').onclick = async () => {
       if (isUsingLiveLAN()) { await lanFetch('/api/timer/mode', { method: 'POST', body: '{"mode":"down"}' }); await pollLAN(); }
-      else { db.localTimer.mode = 'down'; saveDB(); renderAll(); }
+      else { db.localTimer.mode = 'down'; touchLocalTimer(); renderAll(); }
     };
     document.querySelectorAll('.preset').forEach((b) => {
       b.onclick = async () => {
         const min = Number(b.dataset.min);
         if (isUsingLiveLAN()) { await lanFetch('/api/timer/limit', { method: 'POST', body: JSON.stringify({ limitMin: min }) }); await pollLAN(); }
-        else { db.localTimer.limitMin = min; saveDB(); renderAll(); }
+        else { db.localTimer.limitMin = min; touchLocalTimer(); renderAll(); }
       };
     });
 
@@ -1673,8 +1910,20 @@
           lt.startedAt = null;
         } else {
           lt.startedAt = Date.now();
+          if (lt.kind !== 'topic') {
+            const p = db.snapshot.problems.find((x) => x.key === lt.key);
+            if (p && (!p.status || p.status === 'Todo')) {
+              const nowISO = new Date().toISOString();
+              p.status = 'In Progress';
+              p.updatedAt = nowISO;
+              if (isLANOriginCapable()) {
+                db.pendingLanQueue.problemStatuses = (db.pendingLanQueue.problemStatuses || []).filter((x) => x.key !== p.key);
+                db.pendingLanQueue.problemStatuses.push({ key: p.key, status: 'In Progress', solvedAt: '', updatedAt: nowISO });
+              }
+            }
+          }
         }
-        saveDB(); renderAll();
+        touchLocalTimer(); renderAll();
       }
     };
 
@@ -1683,7 +1932,7 @@
         try { await lanFetch('/api/timer/reset', { method: 'POST' }); await pollLAN(); } catch (e) { showToast(e.message); }
       } else {
         db.localTimer.elapsedMs = 0; db.localTimer.startedAt = null;
-        saveDB(); renderAll();
+        touchLocalTimer(); renderAll();
       }
     };
 
@@ -1713,7 +1962,7 @@
         const p = db.snapshot.problems.find((x) => x.key === snap.key);
         if (p) await cycleProblemStatus({ ...p, status: 'In Progress' });
       }
-      saveDB(); renderAll();
+      touchLocalTimer(); renderAll();
       showToast(markSolved ? `Solved! ${snap.problemName}` : `Saved +${mins}m (${snap.problemName})`);
     }
     $('btn-save').onclick = () => void saveCurrentTimer(false);
@@ -1743,8 +1992,10 @@
         if (isLANOriginCapable()) db.pendingLanQueue.topics.push(t);
         if (!db.localTimer.startedAt) {
           db.localTimer.kind = 'topic'; db.localTimer.key = t.id; db.localTimer.elapsedMs = 0;
+          touchLocalTimer();
+        } else {
+          saveDB(); scheduleCloudSync();
         }
-        saveDB(); scheduleCloudSync();
         $('nt-name').value = ''; $('new-topic-box').classList.add('hidden');
         renderAll();
         showToast('Created ' + t.name);
@@ -1794,10 +2045,17 @@
       }
     };
 
-    $('q-search').oninput = (e) => { queueSearch = e.target.value; renderAll(); };
+    $('q-search').oninput = (e) => { queueSearch = e.target.value; queueLimit = 200; renderAll(); };
+    $('q-sort').onchange = (e) => {
+      db.queueSort = e.target.value || 'priority';
+      queueLimit = 200;
+      saveDB();
+      renderAll();
+    };
     document.querySelectorAll('.q-filter').forEach((b) => {
       b.onclick = () => {
         queueFilter = b.dataset.f;
+        queueLimit = 200;
         document.querySelectorAll('.q-filter').forEach((x) => x.classList.toggle('active', x.dataset.f === queueFilter));
         renderAll();
       };
@@ -1816,7 +2074,7 @@
           }
         }
         if (db.cloudToken && db.cloudGistId) {
-          await syncCloudNow();
+          await syncCloudNow({ silent: false, pollOnly: false });
         }
       } catch (e) { showToast(e.message); }
       finally {
@@ -1840,6 +2098,8 @@
     $('btn-cloud-disconnect').onclick = () => {
       db.cloudToken = '';
       db.cloudGistId = '';
+      db.lastCloudEtag = '';
+      db.lastSyncedSig = '';
       if (db.mode === 'cloud') db.mode = isLANOriginCapable() ? 'lan' : 'local';
       saveDB();
       renderAll();
@@ -1912,14 +2172,13 @@
     // Auto sync hooks
     window.addEventListener('online', () => {
       updateConnPill();
-      if (db.cloudToken && db.cloudGistId) void syncCloudNow();
+      if (db.cloudToken && db.cloudGistId) void syncCloudNow({ silent: true, pollOnly: true });
       if (isLANOriginCapable()) void pollLAN();
     });
     window.addEventListener('offline', updateConnPill);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && db.cloudToken && db.cloudGistId) {
-        const last = tsMs(db.lastSyncAt);
-        if (last < 0 || Date.now() - last > 30000) void syncCloudNow();
+        void syncCloudNow({ silent: true, pollOnly: true });
       }
     });
 
@@ -1935,8 +2194,13 @@
     setInterval(() => {
       if (isLANOriginCapable()) void pollLAN();
     }, 1500);
+    setInterval(() => {
+      if (!document.hidden && db.cloudToken && db.cloudGistId && !isUsingLiveLAN()) {
+        void syncCloudNow({ silent: true, pollOnly: true });
+      }
+    }, 10000);
     if (isLANOriginCapable()) void pollLAN();
-    if (db.cloudToken && db.cloudGistId) void syncCloudNow();
+    if (db.cloudToken && db.cloudGistId) void syncCloudNow({ silent: true, pollOnly: false });
   </script>
 </body>
 </html>

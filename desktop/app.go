@@ -384,7 +384,7 @@ func (a *App) autoSyncLoop() {
 		go func() {
 			select {
 			case <-time.After(2 * time.Second):
-				a.runBackgroundCloudSync()
+				a.runBackgroundCloudSync(false)
 			case <-a.stopAuto:
 			}
 		}()
@@ -399,6 +399,9 @@ func (a *App) autoSyncLoop() {
 		}
 	}
 
+	cloudPollTicker := time.NewTicker(15 * time.Second)
+	defer cloudPollTicker.Stop()
+
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 
@@ -406,24 +409,16 @@ func (a *App) autoSyncLoop() {
 		select {
 		case <-a.stopAuto:
 			return
+		case <-cloudPollTicker.C:
+			cfg, err := a.store.GetSettings()
+			if err == nil && a.cloudSync != nil && cfg.CloudSyncEnabled {
+				a.runBackgroundCloudSync(true)
+			}
 		case <-ticker.C:
 			cfg, err := a.store.GetSettings()
 			if err != nil {
 				continue
 			}
-			if a.cloudSync != nil && cfg.CloudSyncEnabled {
-				lastCloudStr, _ := a.store.GetMeta("last_cloud_sync_at")
-				dueCloud := lastCloudStr == ""
-				if !dueCloud {
-					if lastAt, pErr := time.Parse(time.RFC3339, lastCloudStr); pErr == nil && time.Since(lastAt) >= 5*time.Minute {
-						dueCloud = true
-					}
-				}
-				if dueCloud {
-					a.runBackgroundCloudSync()
-				}
-			}
-
 			if cfg.AutoSyncMinutes <= 0 || strings.TrimSpace(cfg.Handle) == "" {
 				continue
 			}
@@ -440,7 +435,47 @@ func (a *App) autoSyncLoop() {
 	}
 }
 
-func (a *App) runBackgroundCloudSync() {
+func (a *App) applySyncedTimerState() {
+	st, _ := a.store.GetTimerState()
+	if st == nil || strings.TrimSpace(st.Key) == "" {
+		a.timerEngine.Restore(nil, "", "", "", 0, time.Now())
+		a.ensureDefaultTimerSelection()
+		a.emitTimerSnapshot()
+		return
+	}
+	if st.Kind == model.TimerKindTopic {
+		if t, err := a.store.GetStudyTopic(st.Key); err == nil {
+			a.timerEngine.Restore(st, t.Name, t.Category, t.Color, 0, time.Now())
+			a.emitTimerSnapshot()
+			return
+		}
+	} else {
+		if p, err := a.store.GetProblem(st.Key); err == nil {
+			a.timerEngine.Restore(st, p.Name, "Codeforces", "#f59e0b", p.Rating, time.Now())
+			a.emitTimerSnapshot()
+			return
+		}
+	}
+	a.timerEngine.Restore(nil, "", "", "", 0, time.Now())
+	a.ensureDefaultTimerSelection()
+	a.emitTimerSnapshot()
+}
+
+func (a *App) touchAndSaveTimerState() {
+	devID := ""
+	if a.cloudSync != nil {
+		devID = a.cloudSync.EnsureDeviceID()
+	}
+	st := a.timerEngine.Touch(time.Now(), devID)
+	if st.Key == "" {
+		_ = a.store.ClearTimerState()
+	} else {
+		_ = a.store.SaveTimerState(&st)
+	}
+	a.scheduleCloudSyncFast()
+}
+
+func (a *App) runBackgroundCloudSync(pollOnly bool) {
 	if a.cloudSync == nil || a.isQuitting() {
 		return
 	}
@@ -451,11 +486,27 @@ func (a *App) runBackgroundCloudSync() {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	res, err := a.cloudSync.SyncNow(ctx)
-	if err == nil && (res.PulledProblems > 0 || res.PulledTopics > 0 || res.PulledSessions > 0 || res.DeletedItems > 0) {
-		a.ensureDefaultTimerSelection()
-		a.emitTimerSnapshot()
-		a.emitDataRefresh()
+	var (
+		res model.CloudSyncResult
+		err error
+	)
+	if pollOnly {
+		res, err = a.cloudSync.SyncPoll(ctx)
+	} else {
+		res, err = a.cloudSync.SyncNow(ctx)
+	}
+	if err == nil && res.NotModified {
+		return
+	}
+	if err == nil {
+		if res.TimerUpdated {
+			a.applySyncedTimerState()
+		}
+		if res.PulledProblems > 0 || res.PulledTopics > 0 || res.PulledSessions > 0 || res.DeletedItems > 0 {
+			a.ensureDefaultTimerSelection()
+			a.emitTimerSnapshot()
+			a.emitDataRefresh()
+		}
 	}
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "cloud:synced", a.cloudSync.Status())
@@ -463,6 +514,14 @@ func (a *App) runBackgroundCloudSync() {
 }
 
 func (a *App) scheduleCloudSync() {
+	a.scheduleCloudSyncDelay(3 * time.Second)
+}
+
+func (a *App) scheduleCloudSyncFast() {
+	a.scheduleCloudSyncDelay(800 * time.Millisecond)
+}
+
+func (a *App) scheduleCloudSyncDelay(delay time.Duration) {
 	if a.cloudSync == nil || a.isQuitting() {
 		return
 	}
@@ -474,9 +533,9 @@ func (a *App) scheduleCloudSync() {
 	if a.cloudDebounceTmr != nil {
 		a.cloudDebounceTmr.Stop()
 	}
-	a.cloudDebounceTmr = time.AfterFunc(3*time.Second, func() {
+	a.cloudDebounceTmr = time.AfterFunc(delay, func() {
 		if !a.isQuitting() {
-			a.runBackgroundCloudSync()
+			a.runBackgroundCloudSync(false)
 		}
 	})
 	a.cloudDebounceMu.Unlock()
@@ -511,8 +570,13 @@ func (a *App) syncCloudAfterCFSync(res *model.SyncResult) {
 	cRes, cErr := a.cloudSync.SyncNow(ctx)
 	if cErr != nil {
 		res.Warnings = append(res.Warnings, "Cloud sync: "+cErr.Error())
-	} else if cRes.PulledSessions > 0 || cRes.PulledProblems > 0 || cRes.PulledTopics > 0 || cRes.DeletedItems > 0 {
-		a.emitDataRefresh()
+	} else {
+		if cRes.TimerUpdated {
+			a.applySyncedTimerState()
+		}
+		if cRes.PulledSessions > 0 || cRes.PulledProblems > 0 || cRes.PulledTopics > 0 || cRes.DeletedItems > 0 {
+			a.emitDataRefresh()
+		}
 	}
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "cloud:synced", a.cloudSync.Status())
@@ -779,8 +843,7 @@ func (a *App) TimerSelect(key string) (model.TimerSnapshot, error) {
 	if err := a.timerEngine.Select(p.Key, p.Name, p.Rating); err != nil {
 		return model.TimerSnapshot{}, err
 	}
-	st := a.timerEngine.State()
-	_ = a.store.SaveTimerState(&st)
+	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot(), nil
 }
 
@@ -795,8 +858,7 @@ func (a *App) TimerSelectTopic(topicID string) (model.TimerSnapshot, error) {
 	if err := a.timerEngine.SelectTarget(model.TimerKindTopic, t.ID, t.Name, t.Category, t.Color, 0); err != nil {
 		return model.TimerSnapshot{}, err
 	}
-	st := a.timerEngine.State()
-	_ = a.store.SaveTimerState(&st)
+	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot(), nil
 }
 
@@ -810,36 +872,31 @@ func (a *App) TimerToggle() (model.TimerSnapshot, error) {
 		}
 	}
 	running, key, nextState := a.timerEngine.Toggle(time.Now())
-	_ = a.store.SaveTimerState(&nextState)
 	if running && key != "" && nextState.Kind != model.TimerKindTopic {
 		if p, err := a.store.GetProblem(key); err == nil && (p.Status == "" || p.Status == model.StatusTodo) {
 			_, _ = a.store.SetProblemStatus(key, model.StatusDoing)
 			a.emitDataRefresh()
 		}
 	}
+	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot(), nil
 }
 
 func (a *App) TimerReset() model.TimerSnapshot {
 	_ = a.timerEngine.Reset()
-	st := a.timerEngine.State()
-	if st.Key == "" {
-		_ = a.store.ClearTimerState()
-	} else {
-		_ = a.store.SaveTimerState(&st)
-	}
+	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot()
 }
 
 func (a *App) TimerSetMode(mode string) model.TimerSnapshot {
-	st := a.timerEngine.SetMode(mode, time.Now())
-	_ = a.store.SaveTimerState(&st)
+	_ = a.timerEngine.SetMode(mode, time.Now())
+	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot()
 }
 
 func (a *App) TimerSetLimit(limitMin int) model.TimerSnapshot {
-	st := a.timerEngine.SetLimit(limitMin, time.Now())
-	_ = a.store.SaveTimerState(&st)
+	_ = a.timerEngine.SetLimit(limitMin, time.Now())
+	a.touchAndSaveTimerState()
 	return a.emitTimerSnapshot()
 }
 
@@ -872,11 +929,9 @@ func (a *App) TimerSaveCurrent(markSolved bool) (model.TimerSaveResult, error) {
 			}
 		}
 		a.timerEngine.UpdateTargetMeta(model.TimerKindTopic, key, t.Name, t.Category, t.Color, 0)
-		next := a.timerEngine.State()
-		_ = a.store.SaveTimerState(&next)
+		a.touchAndSaveTimerState()
 		a.emitTimerSnapshot()
 		a.emitDataRefresh()
-		a.scheduleCloudSync()
 		return model.TimerSaveResult{
 			Kind:         kind,
 			MinutesSaved: mins,
@@ -910,15 +965,9 @@ func (a *App) TimerSaveCurrent(markSolved bool) (model.TimerSaveResult, error) {
 		_ = a.timerEngine.Select("", "", 0)
 		a.ensureDefaultTimerSelection()
 	}
-	next := a.timerEngine.State()
-	if next.Key == "" {
-		_ = a.store.ClearTimerState()
-	} else {
-		_ = a.store.SaveTimerState(&next)
-	}
+	a.touchAndSaveTimerState()
 	a.emitTimerSnapshot()
 	a.emitDataRefresh()
-	a.scheduleCloudSync()
 	return model.TimerSaveResult{
 		Kind:         kind,
 		MinutesSaved: mins,
@@ -1153,11 +1202,11 @@ func (a *App) RemoteState() (remote.StatePayload, error) {
 	planner.SortProblems(problems, model.SortPriority, cfg.PlanOrder, seed)
 	st := stats.Compute(problems, sessions, topics, cfg, seed, time.Now())
 
-	activeProblems := make([]model.Problem, 0, 30)
+	activeProblems := make([]model.Problem, 0, 200)
 	for _, p := range problems {
 		if p.Status == model.StatusDoing || p.Status == model.StatusTodo {
 			activeProblems = append(activeProblems, p)
-			if len(activeProblems) >= 30 {
+			if len(activeProblems) >= 200 {
 				break
 			}
 		}
@@ -1171,6 +1220,8 @@ func (a *App) RemoteState() (remote.StatePayload, error) {
 		Stats:           st,
 		StudyTopics:     topics,
 		Problems:        activeProblems,
+		PlanOrder:       cfg.PlanOrder,
+		ShuffleSeed:     seed,
 		LastSyncAt:      lastAt,
 		LastSyncSummary: lastSum,
 		ServerNowMs:     now.UnixMilli(),
@@ -1324,8 +1375,7 @@ func (a *App) ConnectCloudSync(token, gistID, pwaURL string) (model.CloudSyncSta
 
 	st, err := a.cloudSync.Connect(ctx, token, gistID, pwaURL)
 	if err == nil {
-		a.ensureDefaultTimerSelection()
-		a.emitTimerSnapshot()
+		a.applySyncedTimerState()
 		a.emitDataRefresh()
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "cloud:synced", st)
@@ -1354,8 +1404,12 @@ func (a *App) SyncCloudNow() (model.CloudSyncResult, error) {
 
 	res, err := a.cloudSync.SyncNow(ctx)
 	if err == nil {
-		a.ensureDefaultTimerSelection()
-		a.emitTimerSnapshot()
+		if res.TimerUpdated {
+			a.applySyncedTimerState()
+		} else {
+			a.ensureDefaultTimerSelection()
+			a.emitTimerSnapshot()
+		}
 		a.emitDataRefresh()
 	}
 	if a.ctx != nil {

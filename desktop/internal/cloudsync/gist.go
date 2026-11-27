@@ -63,17 +63,27 @@ func (c *GistClient) httpClient() *http.Client {
 }
 
 func (c *GistClient) doReq(ctx context.Context, method, urlStr, token string, body any) ([]byte, int, error) {
+	respBytes, status, _, err := c.doReqWithHeaders(ctx, method, urlStr, token, body, nil)
+	return respBytes, status, err
+}
+
+func (c *GistClient) doReqWithHeaders(
+	ctx context.Context,
+	method, urlStr, token string,
+	body any,
+	extraHeaders map[string]string,
+) ([]byte, int, http.Header, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, urlStr, bodyReader)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -82,21 +92,30 @@ func (c *GistClient) doReq(ctx context.Context, method, urlStr, token string, bo
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	}
+	for k, v := range extraHeaders {
+		if strings.TrimSpace(v) != "" {
+			req.Header.Set(k, v)
+		}
+	}
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, resp.StatusCode, resp.Header, nil
+	}
+
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
 	if err != nil {
-		return nil, resp.StatusCode, err
+		return nil, resp.StatusCode, resp.Header, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return respBytes, resp.StatusCode, formatGitHubError(resp.StatusCode, respBytes)
+		return respBytes, resp.StatusCode, resp.Header, formatGitHubError(resp.StatusCode, respBytes)
 	}
-	return respBytes, resp.StatusCode, nil
+	return respBytes, resp.StatusCode, resp.Header, nil
 }
 
 func formatGitHubError(status int, body []byte) error {
@@ -178,39 +197,53 @@ func (c *GistClient) CreateSyncGist(ctx context.Context, token string, content [
 	return created.ID, nil
 }
 
-// FetchGist reads SyncFilename from the gist, following raw_url when truncated.
-func (c *GistClient) FetchGist(ctx context.Context, token, gistID string) ([]byte, error) {
+// FetchGistConditional reads SyncFilename from the gist using If-None-Match ETag when provided.
+func (c *GistClient) FetchGistConditional(ctx context.Context, token, gistID, etag string) ([]byte, string, bool, error) {
 	gistID = strings.TrimSpace(gistID)
 	if gistID == "" {
-		return nil, errors.New("gist ID is required")
+		return nil, "", false, errors.New("gist ID is required")
 	}
-	raw, _, err := c.doReq(ctx, http.MethodGet, c.baseURL()+"/gists/"+gistID, token, nil)
+	var hdrs map[string]string
+	if strings.TrimSpace(etag) != "" {
+		hdrs = map[string]string{"If-None-Match": strings.TrimSpace(etag)}
+	}
+	raw, status, respHdr, err := c.doReqWithHeaders(ctx, http.MethodGet, c.baseURL()+"/gists/"+gistID, token, nil, hdrs)
+	if status == http.StatusNotModified {
+		return nil, etag, true, nil
+	}
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
+	newETag := strings.TrimSpace(respHdr.Get("ETag"))
 	var g gistPayload
 	if err := json.Unmarshal(raw, &g); err != nil {
-		return nil, fmt.Errorf("parse gist response: %w", err)
+		return nil, newETag, false, fmt.Errorf("parse gist response: %w", err)
 	}
 	f, ok := g.Files[SyncFilename]
 	if !ok {
-		return nil, nil
+		return nil, newETag, false, nil
 	}
 	if f.Truncated && strings.TrimSpace(f.RawURL) != "" {
-		rawContent, _, err := c.doReq(ctx, http.MethodGet, f.RawURL, token, nil)
+		rawContent, _, _, err := c.doReqWithHeaders(ctx, http.MethodGet, f.RawURL, token, nil, nil)
 		if err != nil {
-			return nil, fmt.Errorf("fetch truncated gist content: %w", err)
+			return nil, newETag, false, fmt.Errorf("fetch truncated gist content: %w", err)
 		}
-		return rawContent, nil
+		return rawContent, newETag, false, nil
 	}
-	return []byte(f.Content), nil
+	return []byte(f.Content), newETag, false, nil
 }
 
-// UpdateGist writes SyncFilename content to an existing gist.
-func (c *GistClient) UpdateGist(ctx context.Context, token, gistID string, content []byte) error {
+// FetchGist reads SyncFilename from the gist, following raw_url when truncated.
+func (c *GistClient) FetchGist(ctx context.Context, token, gistID string) ([]byte, error) {
+	content, _, _, err := c.FetchGistConditional(ctx, token, gistID, "")
+	return content, err
+}
+
+// UpdateGistWithETag writes SyncFilename content to an existing gist and returns the updated ETag.
+func (c *GistClient) UpdateGistWithETag(ctx context.Context, token, gistID string, content []byte) (string, error) {
 	gistID = strings.TrimSpace(gistID)
 	if gistID == "" {
-		return errors.New("gist ID is required")
+		return "", errors.New("gist ID is required")
 	}
 	reqBody := map[string]any{
 		"files": map[string]any{
@@ -219,6 +252,15 @@ func (c *GistClient) UpdateGist(ctx context.Context, token, gistID string, conte
 			},
 		},
 	}
-	_, _, err := c.doReq(ctx, http.MethodPatch, c.baseURL()+"/gists/"+gistID, token, reqBody)
+	_, _, respHdr, err := c.doReqWithHeaders(ctx, http.MethodPatch, c.baseURL()+"/gists/"+gistID, token, reqBody, nil)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(respHdr.Get("ETag")), nil
+}
+
+// UpdateGist writes SyncFilename content to an existing gist.
+func (c *GistClient) UpdateGist(ctx context.Context, token, gistID string, content []byte) error {
+	_, err := c.UpdateGistWithETag(ctx, token, gistID, content)
 	return err
 }

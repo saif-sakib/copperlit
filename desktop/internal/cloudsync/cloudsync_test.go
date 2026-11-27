@@ -156,6 +156,8 @@ func TestGistClientAndServiceRoundTrip(t *testing.T) {
 	var mu sync.Mutex
 	var patchCount int
 	var truncateRaw bool
+	var etagSeq int
+	currentETag := `"etag-1"`
 	storedContent := ""
 
 	var srv *httptest.Server
@@ -186,9 +188,17 @@ func TestGistClientAndServiceRoundTrip(t *testing.T) {
 				t.Fatalf("expected private gist, got public=true")
 			}
 			storedContent = body.Files[SyncFilename].Content
+			etagSeq++
+			currentETag = `"etag-created"`
+			w.Header().Set("ETag", currentETag)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(gistPayload{ID: testGistID, Public: false, Files: body.Files})
 		case r.Method == http.MethodGet && r.URL.Path == "/gists/"+testGistID:
+			if inm := r.Header.Get("If-None-Match"); inm != "" && inm == currentETag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", currentETag)
 			file := gistFile{Content: storedContent}
 			if truncateRaw {
 				file = gistFile{Content: "{", Truncated: true, RawURL: srv.URL + "/raw/" + testGistID}
@@ -203,6 +213,8 @@ func TestGistClientAndServiceRoundTrip(t *testing.T) {
 			_, _ = w.Write([]byte(storedContent))
 		case r.Method == http.MethodPatch && r.URL.Path == "/gists/"+testGistID:
 			patchCount++
+			etagSeq++
+			currentETag = `"etag-p` + string(rune('0'+etagSeq)) + `"`
 			raw, _ := io.ReadAll(r.Body)
 			var body struct {
 				Files map[string]struct {
@@ -211,6 +223,7 @@ func TestGistClientAndServiceRoundTrip(t *testing.T) {
 			}
 			_ = json.Unmarshal(raw, &body)
 			storedContent = body.Files[SyncFilename].Content
+			w.Header().Set("ETag", currentETag)
 			_ = json.NewEncoder(w).Encode(gistPayload{ID: testGistID})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -251,10 +264,22 @@ func TestGistClientAndServiceRoundTrip(t *testing.T) {
 		t.Fatalf("expected idempotent second sync (no PATCH), res=%+v err=%v patchDelta=%d", res2, err, patchCount-patchesBefore)
 	}
 
-	// Simulate phone adding a session & custom topic directly into the Gist JSON
+	// Simulate phone adding a session, topic, shuffleSeed, and active TimerState
 	var remoteSnap SyncSnapshot
 	if err := json.Unmarshal([]byte(storedContent), &remoteSnap); err != nil {
 		t.Fatalf("unmarshal stored gist: %v", err)
+	}
+	remoteSnap.Settings.ShuffleSeed = "seedXYZ"
+	startMs := int64(1700000000000)
+	remoteSnap.TimerState = &model.TimerState{
+		Kind:      model.TimerKindTopic,
+		Key:       "topic:mobile",
+		ElapsedMs: 12000,
+		StartedAt: &startMs,
+		Mode:      "down",
+		LimitMin:  45,
+		UpdatedAt: "2026-11-27T17:55:00Z",
+		UpdatedBy: "mobile-1",
 	}
 	remoteSnap.StudyTopics = append(remoteSnap.StudyTopics, model.StudyTopic{
 		ID:           "topic:mobile",
@@ -278,20 +303,79 @@ func TestGistClientAndServiceRoundTrip(t *testing.T) {
 		CreatedAt: "2026-11-27T17:50:00Z",
 	})
 	updatedBytes, _ := json.Marshal(remoteSnap)
+	mu.Lock()
 	storedContent = string(updatedBytes)
+	currentETag = `"etag-remote-2"`
 	truncateRaw = true // Also verify truncated raw_url path!
+	mu.Unlock()
 
-	res3, err := svc1.SyncNow(ctx)
-	if err != nil || res3.PulledSessions != 1 || res3.PulledTopics < 1 {
-		t.Fatalf("expected 1 pulled session & topic via raw_url, res=%+v err=%v", res3, err)
+	// Conditional SyncPoll should pick up new ETag and adopt TimerState + ShuffleSeed
+	res3, err := svc1.SyncPoll(ctx)
+	if err != nil || res3.NotModified || res3.PulledSessions != 1 || res3.PulledTopics < 1 || !res3.TimerUpdated {
+		t.Fatalf("expected SyncPoll to pull session/topic/timer, res=%+v err=%v", res3, err)
 	}
 	sessions, err := store1.ListStudySessions()
 	if err != nil || len(sessions) != 1 || sessions[0].ClientID != "phone-sess-999" {
 		t.Fatalf("expected synced phone session in SQLite, got %+v err=%v", sessions, err)
 	}
+	syncedTimer, err := store1.GetTimerState()
+	if err != nil || syncedTimer == nil || syncedTimer.Key != "topic:mobile" || syncedTimer.LimitMin != 45 || syncedTimer.StartedAt == nil {
+		t.Fatalf("expected synced TimerState, got %+v err=%v", syncedTimer, err)
+	}
+	syncedSeed, _ := store1.GetMeta("shuffle_seed")
+	if syncedSeed != "seedXYZ" {
+		t.Fatalf("expected synced shuffle_seed=seedXYZ, got %q", syncedSeed)
+	}
+	// Immediate SyncPoll when unchanged -> HTTP 304 NotModified
+	res4, err := svc1.SyncPoll(ctx)
+	if err != nil || !res4.NotModified {
+		t.Fatalf("expected 304 NotModified on idle SyncPoll, got %+v err=%v", res4, err)
+	}
 	// Machine-local zoom must stay 1.4
 	cfgAfter, _ := store1.GetSettings()
 	if cfgAfter.UIZoom != 1.4 {
 		t.Fatalf("expected local UIZoom 1.4 preserved, got %v", cfgAfter.UIZoom)
+	}
+}
+
+func TestMergeTimerStateConflictAndTombstone(t *testing.T) {
+	now := time.Date(2026, 11, 27, 19, 0, 0, 0, time.UTC)
+	startMs := int64(1700000000000)
+
+	// Older / empty UpdatedAt loses to newer explicit pause timestamp
+	local := SyncSnapshot{
+		StudyTopics: []model.StudyTopic{{ID: "topic:backend", Name: "Backend", UpdatedAt: "2026-11-27T18:00:00Z"}},
+		TimerState: &model.TimerState{
+			Kind:      model.TimerKindTopic,
+			Key:       "topic:backend",
+			ElapsedMs: 5000,
+			StartedAt: &startMs,
+			Mode:      "up",
+			LimitMin:  30,
+			UpdatedAt: "2026-11-27T18:00:00Z",
+		},
+	}
+	remote := SyncSnapshot{
+		StudyTopics: []model.StudyTopic{{ID: "topic:backend", Name: "Backend", UpdatedAt: "2026-11-27T18:00:00Z"}},
+		TimerState: &model.TimerState{
+			Kind:      model.TimerKindTopic,
+			Key:       "topic:backend",
+			ElapsedMs: 65000,
+			StartedAt: nil,
+			Mode:      "up",
+			LimitMin:  30,
+			UpdatedAt: "2026-11-27T18:02:00Z",
+		},
+	}
+	merged, mStats := MergeSnapshots(local, remote, now)
+	if !mStats.AdoptedTimer || merged.TimerState == nil || merged.TimerState.StartedAt != nil || merged.TimerState.ElapsedMs != 65000 {
+		t.Fatalf("expected newer paused timer to win, got %+v stats=%+v", merged.TimerState, mStats)
+	}
+
+	// Tombstoned timer topic clears timer state
+	remote.Tombstones = []model.Tombstone{{EntityType: "topic", EntityKey: "topic:backend", DeletedAt: "2026-11-27T18:05:00Z"}}
+	mergedDel, _ := MergeSnapshots(local, remote, now)
+	if mergedDel.TimerState != nil {
+		t.Fatalf("expected tombstoned topic to clear TimerState, got %+v", mergedDel.TimerState)
 	}
 }

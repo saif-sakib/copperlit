@@ -27,6 +27,7 @@ type SyncSettings struct {
 	GoalStudyMin    int    `json:"goalStudyMin"`
 	PlanMode        string `json:"planMode"`
 	PlanOrder       string `json:"planOrder"`
+	ShuffleSeed     string `json:"shuffleSeed,omitempty"`
 	AutoSolve       bool   `json:"autoSolve"`
 	ImportTried     bool   `json:"importTried"`
 	TriedMinRating  int    `json:"triedMinRating"`
@@ -38,6 +39,7 @@ type SyncSnapshot struct {
 	UpdatedAt     string               `json:"updatedAt"`
 	UpdatedBy     string               `json:"updatedBy"`
 	Settings      *SyncSettings        `json:"settings,omitempty"`
+	TimerState    *model.TimerState    `json:"timerState,omitempty"`
 	Problems      []model.Problem      `json:"problems"`
 	StudyTopics   []model.StudyTopic   `json:"studyTopics"`
 	StudySessions []model.StudySession `json:"studySessions"`
@@ -45,14 +47,16 @@ type SyncSnapshot struct {
 }
 
 type MergeStats struct {
-	PulledProblems  int
-	PulledTopics    int
-	PulledSessions  int
-	DeletedItems    int
-	AdoptedSettings bool
+	PulledProblems     int
+	PulledTopics       int
+	PulledSessions     int
+	DeletedItems       int
+	AdoptedSettings    bool
+	AdoptedShuffleSeed bool
+	AdoptedTimer       bool
 }
 
-func SettingsToSync(cfg model.Settings, updatedAt string) *SyncSettings {
+func SettingsToSync(cfg model.Settings, updatedAt, shuffleSeed string) *SyncSettings {
 	return &SyncSettings{
 		Handle:          cfg.Handle,
 		TrackFrom:       cfg.TrackFrom,
@@ -64,6 +68,7 @@ func SettingsToSync(cfg model.Settings, updatedAt string) *SyncSettings {
 		GoalStudyMin:    cfg.GoalStudyMin,
 		PlanMode:        cfg.PlanMode,
 		PlanOrder:       cfg.PlanOrder,
+		ShuffleSeed:     strings.TrimSpace(shuffleSeed),
 		AutoSolve:       cfg.AutoSolve,
 		ImportTried:     cfg.ImportTried,
 		TriedMinRating:  cfg.TriedMinRating,
@@ -408,7 +413,7 @@ func MergeSnapshots(local, remote SyncSnapshot, now time.Time) (SyncSnapshot, Me
 		mergedProbs = append(mergedProbs, winner)
 	}
 
-	// 5. Merge portable Settings
+	// 5. Merge portable Settings + ShuffleSeed
 	var mergedSettings *SyncSettings
 	switch {
 	case local.Settings != nil && remote.Settings != nil:
@@ -416,12 +421,19 @@ func MergeSnapshots(local, remote SyncSnapshot, now time.Time) (SyncSnapshot, Me
 		remoteHasHandle := strings.TrimSpace(remote.Settings.Handle) != ""
 		if compareRFC3339(remote.Settings.UpdatedAt, local.Settings.UpdatedAt) > 0 || (localEmptyHandle && remoteHasHandle) {
 			cp := *remote.Settings
+			if cp.ShuffleSeed == "" && local.Settings.ShuffleSeed != "" {
+				cp.ShuffleSeed = local.Settings.ShuffleSeed
+			}
 			mergedSettings = &cp
-			if !reflect.DeepEqual(local.Settings, remote.Settings) {
+			if !reflect.DeepEqual(local.Settings, mergedSettings) {
 				st.AdoptedSettings = true
 			}
 		} else {
 			cp := *local.Settings
+			if cp.ShuffleSeed == "" && remote.Settings.ShuffleSeed != "" {
+				cp.ShuffleSeed = remote.Settings.ShuffleSeed
+				st.AdoptedShuffleSeed = true
+			}
 			mergedSettings = &cp
 		}
 	case remote.Settings != nil:
@@ -433,6 +445,44 @@ func MergeSnapshots(local, remote SyncSnapshot, now time.Time) (SyncSnapshot, Me
 		mergedSettings = &cp
 	}
 
+	// 6. Merge TimerState (newest explicit UpdatedAt wins; validate target exists)
+	topicExists := make(map[string]bool, len(mergedTopics))
+	for _, t := range mergedTopics {
+		if !t.Archived {
+			topicExists[t.ID] = true
+		}
+	}
+	probExists := make(map[string]bool, len(mergedProbs))
+	for _, p := range mergedProbs {
+		probExists[p.Key] = true
+	}
+
+	lt := normalizeTimerPtr(local.TimerState)
+	rt := normalizeTimerPtr(remote.TimerState)
+	var mergedTimer *model.TimerState
+	switch {
+	case lt != nil && rt != nil:
+		if compareRFC3339(rt.UpdatedAt, lt.UpdatedAt) > 0 {
+			mergedTimer = copyTimerPtr(rt)
+		} else {
+			mergedTimer = copyTimerPtr(lt)
+		}
+	case rt != nil:
+		mergedTimer = copyTimerPtr(rt)
+	case lt != nil:
+		mergedTimer = copyTimerPtr(lt)
+	}
+	if mergedTimer != nil {
+		if mergedTimer.Kind == model.TimerKindTopic {
+			if !topicExists[mergedTimer.Key] {
+				mergedTimer = nil
+			}
+		} else if !probExists[mergedTimer.Key] {
+			mergedTimer = nil
+		}
+	}
+	st.AdoptedTimer = !timersEqual(lt, mergedTimer)
+
 	mergedTombs := make([]model.Tombstone, 0, len(tombMap))
 	for _, tb := range tombMap {
 		mergedTombs = append(mergedTombs, tb)
@@ -443,6 +493,7 @@ func MergeSnapshots(local, remote SyncSnapshot, now time.Time) (SyncSnapshot, Me
 		UpdatedAt:     nowUTC.Format(time.RFC3339),
 		UpdatedBy:     local.UpdatedBy,
 		Settings:      mergedSettings,
+		TimerState:    mergedTimer,
 		Problems:      mergedProbs,
 		StudyTopics:   mergedTopics,
 		StudySessions: mergedSessions,
@@ -480,7 +531,59 @@ func enrichProblem(winner, loser model.Problem) model.Problem {
 	return winner
 }
 
+func normalizeTimerPtr(ts *model.TimerState) *model.TimerState {
+	if ts == nil || strings.TrimSpace(ts.Key) == "" {
+		return nil
+	}
+	cp := copyTimerPtr(ts)
+	cp.Key = strings.TrimSpace(cp.Key)
+	if cp.Kind != model.TimerKindTopic {
+		cp.Kind = model.TimerKindProblem
+	}
+	if cp.Mode != "down" {
+		cp.Mode = "up"
+	}
+	if cp.LimitMin < 1 || cp.LimitMin > 300 {
+		cp.LimitMin = 30
+	}
+	if cp.ElapsedMs < 0 {
+		cp.ElapsedMs = 0
+	}
+	return cp
+}
+
+func copyTimerPtr(ts *model.TimerState) *model.TimerState {
+	if ts == nil {
+		return nil
+	}
+	cp := *ts
+	if ts.StartedAt != nil {
+		v := *ts.StartedAt
+		cp.StartedAt = &v
+	}
+	return &cp
+}
+
+func timersEqual(a, b *model.TimerState) bool {
+	na := normalizeTimerPtr(a)
+	nb := normalizeTimerPtr(b)
+	if na == nil || nb == nil {
+		return na == nil && nb == nil
+	}
+	sameStart := (na.StartedAt == nil && nb.StartedAt == nil) ||
+		(na.StartedAt != nil && nb.StartedAt != nil && *na.StartedAt == *nb.StartedAt)
+	return na.Kind == nb.Kind &&
+		na.Key == nb.Key &&
+		na.ElapsedMs == nb.ElapsedMs &&
+		sameStart &&
+		na.Mode == nb.Mode &&
+		na.LimitMin == nb.LimitMin &&
+		na.UpdatedAt == nb.UpdatedAt &&
+		na.UpdatedBy == nb.UpdatedBy
+}
+
 func normalizeSnapshot(snap *SyncSnapshot) {
+	snap.TimerState = normalizeTimerPtr(snap.TimerState)
 	if snap.Problems == nil {
 		snap.Problems = []model.Problem{}
 	}

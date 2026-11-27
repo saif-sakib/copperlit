@@ -108,4 +108,15 @@ func TestEngineTopicSelectionAndConsume(t *testing.T) {
 	if snap.Kind != "topic" || snap.Key != "topic:backend" || snap.Running || snap.TotalMs != 0 {
 		t.Fatalf("expected topic still loaded at 00:00, got %+v", snap)
 	}
+
+	touched := eng.Touch(base.Add(43*time.Minute), "pc-test1")
+	if touched.UpdatedAt == "" || touched.UpdatedBy != "pc-test1" {
+		t.Fatalf("expected Touch to populate UpdatedAt/UpdatedBy, got %+v", touched)
+	}
+	eng2 := NewEngine()
+	eng2.Restore(&touched, "Backend Study", "Engineering", "#38bdf8", 0, base.Add(43*time.Minute))
+	restored := eng2.State()
+	if restored.UpdatedAt != touched.UpdatedAt || restored.UpdatedBy != "pc-test1" {
+		t.Fatalf("expected Restore to preserve UpdatedAt/UpdatedBy, got %+v", restored)
+	}
 }

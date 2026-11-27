@@ -71,6 +71,8 @@ func (e *Engine) Restore(st *model.TimerState, name, category, color string, rat
 		StartedAt: copyPtr(st.StartedAt),
 		Mode:      mode,
 		LimitMin:  limit,
+		UpdatedAt: st.UpdatedAt,
+		UpdatedBy: st.UpdatedBy,
 	}
 	e.problemName = name
 	e.category = category
@@ -220,6 +222,15 @@ func (e *Engine) State() model.TimerState {
 	return e.stateCopyLocked()
 }
 
+// Touch updates timer sync timestamps on explicit user timer mutations.
+func (e *Engine) Touch(now time.Time, deviceID string) model.TimerState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.state.UpdatedAt = now.UTC().Format(time.RFC3339Nano)
+	e.state.UpdatedBy = deviceID
+	return e.stateCopyLocked()
+}
+
 func (e *Engine) totalMsLocked(now time.Time) int64 {
 	total := e.state.ElapsedMs
 	if e.state.StartedAt != nil {
@@ -285,6 +296,8 @@ func (e *Engine) stateCopyLocked() model.TimerState {
 		StartedAt: copyPtr(e.state.StartedAt),
 		Mode:      e.state.Mode,
 		LimitMin:  e.state.LimitMin,
+		UpdatedAt: e.state.UpdatedAt,
+		UpdatedBy: e.state.UpdatedBy,
 	}
 }
 

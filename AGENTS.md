@@ -118,3 +118,9 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/release.yml'))"
 7. **Git Hygiene & Safe Process Stopping**:
    - Never commit `.clasp.json`, `.env`, `*.db`, `*.cred`, `desktop/rsrc_windows_*.syso`, `desktop/dist/`, or `desktop/build/bin/`.
    - When restarting/stopping local test instances on Linux, always use `pkill -x upsolve-tracker` (never `pkill -f ...upsolve-tracker...`, which can kill the caller shell).
+
+---
+
+## Response Convention
+
+After completing any task, always end your final response with a concise, numbered **Action Required** section telling the user step-by-step what they need to do next (e.g., exact shell commands, settings to toggle, git push/GitHub Pages steps, or UI actions). If nothing is needed from the user, explicitly state `None` under **Action Required**.

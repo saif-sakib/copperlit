@@ -53,6 +53,8 @@ type StatePayload struct {
 	Stats           model.DashboardStats `json:"stats"`
 	StudyTopics     []model.StudyTopic   `json:"studyTopics"`
 	Problems        []model.Problem      `json:"problems"`
+	PlanOrder       string               `json:"planOrder"`
+	ShuffleSeed     string               `json:"shuffleSeed"`
 	LastSyncAt      string               `json:"lastSyncAt"`
 	LastSyncSummary string               `json:"lastSyncSummary"`
 	ServerNowMs     int64                `json:"serverNowMs"`
