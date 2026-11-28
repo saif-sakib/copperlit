@@ -7,9 +7,12 @@ import (
 	"strings"
 )
 
-const AppVersion = "1.0.0"
+var AppVersion = "1.0.0" // The release build sets this from the Git tag.
 const CFBaseURL = "https://codeforces.com"
-const DefaultCloudPWAURL = "https://saif-sakib.github.io/upsolve_tracker/"
+const (
+	DefaultCloudPWAURL = "https://saif-sakib.github.io/copperlit/"
+	LegacyCloudPWAURL  = "https://saif-sakib.github.io/upsolve_tracker/"
+)
 
 // LegacyStudySessionID identifies a session created before client IDs were stored.
 func LegacyStudySessionID(s StudySession) string {

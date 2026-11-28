@@ -180,7 +180,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	remote_port INTEGER NOT NULL DEFAULT 18421,
 	cloud_sync_enabled INTEGER NOT NULL DEFAULT 0,
 	cloud_gist_id TEXT NOT NULL DEFAULT '',
-	cloud_pwa_url TEXT NOT NULL DEFAULT 'https://saif-sakib.github.io/upsolve_tracker/',
+	cloud_pwa_url TEXT NOT NULL DEFAULT '',
 	ui_zoom REAL NOT NULL DEFAULT 1.0
 );
 
@@ -297,9 +297,13 @@ CREATE TABLE IF NOT EXISTS routine_minimum_days (
 		}
 	}
 	if !s.hasColumn("settings", "cloud_pwa_url") {
-		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN cloud_pwa_url TEXT NOT NULL DEFAULT 'https://saif-sakib.github.io/upsolve_tracker/'`); err != nil {
+		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN cloud_pwa_url TEXT NOT NULL DEFAULT ''`); err != nil {
 			return fmt.Errorf("migrate cloud_pwa_url: %w", err)
 		}
+	}
+	if _, err := s.db.Exec(`UPDATE settings SET cloud_pwa_url = ? WHERE rtrim(trim(cloud_pwa_url), '/') = rtrim(?, '/')`,
+		model.DefaultCloudPWAURL, model.LegacyCloudPWAURL); err != nil {
+		return fmt.Errorf("update default phone app URL: %w", err)
 	}
 	if !s.hasColumn("study_sessions", "client_id") {
 		if _, err := s.db.Exec(`ALTER TABLE study_sessions ADD COLUMN client_id TEXT NOT NULL DEFAULT ''`); err != nil {

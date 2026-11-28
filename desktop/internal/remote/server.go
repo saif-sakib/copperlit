@@ -308,6 +308,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /app.js", s.servePWAFile("pwa/app.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /sw.js", s.servePWAFile("pwa/sw.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /manifest.webmanifest", s.servePWAFile("pwa/manifest.webmanifest", "application/manifest+json; charset=utf-8"))
+	mux.HandleFunc("GET /icon-192.png", s.servePWAFile("pwa/icon-192.png", "image/png"))
+	mux.HandleFunc("GET /icon-512.png", s.servePWAFile("pwa/icon-512.png", "image/png"))
 	mux.HandleFunc("GET /icon.png", s.handleIcon)
 
 	mux.HandleFunc("GET /api/state", s.requireAuth(s.handleGetState))

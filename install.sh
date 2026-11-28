@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="Saif-Sakib/upsolve_tracker"
+REPO="Saif-Sakib/copperlit"
 BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"
 ICON_SVG_DIR="${HOME}/.local/share/icons/hicolor/scalable/apps"
@@ -24,8 +24,16 @@ for arg in "$@"; do
       echo "  --release      Download prebuilt binary from GitHub Releases"
       exit 0
       ;;
+    *)
+      echo "Unknown option '$arg'. Run with --help for usage." >&2
+      exit 1
+      ;;
   esac
 done
+if [ "$(uname -s)" != Linux ]; then
+  echo "This installer is for Linux. See https://github.com/${REPO}#desktop-app-recommended for other platforms." >&2
+  exit 1
+fi
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
 SCRIPT_DIR=""
@@ -43,13 +51,15 @@ fi
 mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_SVG_DIR" "$ICON_PNG_DIR"
 
 install_desktop_entry() {
+  local exec_path
+  exec_path="$(printf '%s' "$BIN_PATH" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')"
   cat > "$DESKTOP_PATH" <<EOF
 [Desktop Entry]
 Version=1.0
 Type=Application
 Name=Copperlit
 Comment=Daily planner and focus timer
-Exec=${BIN_PATH}
+Exec="${exec_path}"
 Icon=copperlit
 Terminal=false
 Categories=Office;
@@ -59,7 +69,8 @@ EOF
   chmod 0644 "$DESKTOP_PATH"
   if [ -f "$LEGACY_DESKTOP_PATH" ] &&
     { grep -Fxq "Exec=${LEGACY_BIN_PATH}" "$LEGACY_DESKTOP_PATH" ||
-      grep -Fxq "Exec=${BIN_PATH}" "$LEGACY_DESKTOP_PATH"; }; then
+      grep -Fxq "Exec=${BIN_PATH}" "$LEGACY_DESKTOP_PATH" ||
+      grep -Fxq "Exec=\"${exec_path}\"" "$LEGACY_DESKTOP_PATH"; }; then
     # Keep pinned launchers and existing commands pointing to the renamed app.
     if [ -f "$LEGACY_BIN_PATH" ] || [ -L "$LEGACY_BIN_PATH" ]; then
       ln -sfn copperlit "$LEGACY_BIN_PATH"
@@ -78,6 +89,15 @@ EOF
   fi
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+  fi
+}
+
+install_binary() {
+  local staged
+  staged="$(mktemp "${BIN_PATH}.XXXXXX")"
+  if ! install -m 0755 "$1" "$staged" || ! mv -fT "$staged" "$BIN_PATH"; then
+    rm -f "$staged"
+    return 1
   fi
 }
 
@@ -118,13 +138,13 @@ if [ "$MODE" = "source" ]; then
   fi
 
   echo "==> Building frontend..."
-  (cd "${SCRIPT_DIR}/desktop/frontend" && ([ -d node_modules ] || npm install) && npm run build)
+  (cd "${SCRIPT_DIR}/desktop/frontend" && npm ci && npm run build)
 
   echo "==> Compiling native copperlit binary (${BUILD_TAGS})..."
   mkdir -p "${SCRIPT_DIR}/desktop/build/bin"
   (cd "${SCRIPT_DIR}/desktop" && go build -tags "${BUILD_TAGS}" -ldflags="-s -w" -o build/bin/copperlit .)
 
-  install -m 0755 "${SCRIPT_DIR}/desktop/build/bin/copperlit" "$BIN_PATH"
+  install_binary "${SCRIPT_DIR}/desktop/build/bin/copperlit"
   install -m 0644 "${SCRIPT_DIR}/desktop/build/appicon.svg" "$ICON_SVG_PATH"
   if [ -f "${SCRIPT_DIR}/desktop/build/appicon.png" ]; then
     install -m 0644 "${SCRIPT_DIR}/desktop/build/appicon.png" "$ICON_PNG_PATH"
@@ -134,29 +154,42 @@ else
   ARCH="$(uname -m)"
   case "$ARCH" in
     x86_64|amd64)  ASSET="copperlit-linux-amd64.tar.gz" ;;
-    aarch64|arm64) ASSET="copperlit-linux-arm64.tar.gz" ;;
     *)
       echo "Unsupported architecture '$ARCH' for prebuilt download. Clone the repo and run './install.sh --from-source'." >&2
       exit 1
       ;;
   esac
+  for cmd in curl sha256sum tar; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      echo "Error: '$cmd' is required to install a release." >&2
+      exit 1
+    fi
+  done
 
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR"' EXIT
 
-  echo "==> Fetching latest release metadata from GitHub (${REPO})..."
-  API_URL="https://api.github.com/repos/${REPO}/releases/latest"
-  DL_URL="$(curl -fsSL "$API_URL" | grep -Eo '"browser_download_url":[[:space:]]*"[^"]+'"${ASSET}"'"' | head -n1 | cut -d'"' -f4 || true)"
-  if [ -z "$DL_URL" ]; then
-    echo "Error: Could not find release asset '${ASSET}' in ${REPO}. Build from source instead: ./install.sh --from-source" >&2
+  RELEASE_URL="https://github.com/${REPO}/releases/latest/download"
+  echo "==> Fetching published checksums from GitHub (${REPO})..."
+  if ! curl -fsSL "${RELEASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; then
+    echo "Error: Could not download checksums. See https://github.com/${REPO}/releases or build from a source checkout with ./install.sh --from-source." >&2
+    exit 1
+  fi
+  CHECKSUM="$(awk -v asset="$ASSET" '$2 == asset || $2 == "*" asset {print $1}' "${TMP_DIR}/SHA256SUMS.txt")"
+  if [[ ! "$CHECKSUM" =~ ^[[:xdigit:]]{64}$ ]]; then
+    echo "Error: The release lacks a valid checksum for '${ASSET}'." >&2
     exit 1
   fi
 
   echo "==> Downloading ${ASSET}..."
-  curl -fsSL "$DL_URL" -o "${TMP_DIR}/${ASSET}"
+  curl -fsSL "${RELEASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+  if ! (cd "$TMP_DIR" && printf '%s  %s\n' "$CHECKSUM" "$ASSET" | sha256sum -c -); then
+    echo "Error: Release download failed checksum verification. Download the current release again." >&2
+    exit 1
+  fi
   tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
 
-  install -m 0755 "${TMP_DIR}/copperlit" "$BIN_PATH"
+  install_binary "${TMP_DIR}/copperlit"
   if [ -f "${TMP_DIR}/copperlit.svg" ]; then
     install -m 0644 "${TMP_DIR}/copperlit.svg" "$ICON_SVG_PATH"
   fi
@@ -166,7 +199,7 @@ else
   install_desktop_entry
 
   if command -v ldconfig >/dev/null 2>&1; then
-    if ! ldconfig -p 2>/dev/null | grep -q "libwebkit2gtk-4.1.so.0"; then
+    if ! ldconfig -p 2>/dev/null | grep -F "libwebkit2gtk-4.1.so.0" >/dev/null; then
       echo ""
       echo "Warning: libwebkit2gtk-4.1.so.0 was not found in the runtime linker cache."
       echo "Install WebKit2GTK 4.1 before running copperlit:"

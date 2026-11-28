@@ -375,7 +375,7 @@ export function SettingsView({
                     {remoteStatus?.running ? `● LAN :${remoteStatus.port}` : '○ LAN Off'}
                   </span>
                 </div>
-                <div class="field-help">Offline-first Mobile App + Private GitHub Gist sync across devices (works when PC is off), plus live LAN/Tailscale remote.</div>
+                <div class="field-help">Offline mobile app, optional GitHub Gist sync, and live LAN or Tailscale controls.</div>
               </div>
               <div style={{ display: 'flex', gap: '0.4rem' }}>
                 {cloudStatus?.connected && (

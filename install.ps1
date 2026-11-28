@@ -7,7 +7,10 @@ param(
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
-$Repo = "Saif-Sakib/upsolve_tracker"
+$Repo = "Saif-Sakib/copperlit"
+if ($env:OS -ne "Windows_NT") {
+  throw "This installer is for Windows. See https://github.com/$Repo#desktop-app-recommended for other platforms."
+}
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Copperlit"
 $ExePath = Join-Path $InstallDir "copperlit.exe"
 $LegacyExePath = Join-Path $env:LOCALAPPDATA "Programs\UpsolveTracker\upsolve-tracker.exe"
@@ -44,75 +47,107 @@ try {
 } catch {
 }
 
-if ($ArchRaw -match "ARM64") {
+if ($ArchRaw -eq "ARM64") {
   $GoArch = "arm64"
   $Asset = "copperlit-windows-arm64.exe"
-} else {
+} elseif ($ArchRaw -match "^(AMD64|X64)$") {
   $GoArch = "amd64"
   $Asset = "copperlit-windows-amd64.exe"
+} else {
+  throw "Copperlit requires 64-bit Windows on an x64 or ARM64 processor."
 }
 
+if (Get-Process -Name "copperlit" -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ExePath }) {
+  throw "Quit Copperlit from the tray or the app menu before updating it."
+}
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$StageDir = Join-Path $InstallDir ([Guid]::NewGuid().ToString())
+$StagedExe = Join-Path $StageDir "copperlit.exe"
+New-Item -ItemType Directory -Path $StageDir | Out-Null
 
-if ($Mode -eq "source") {
-  if (-not $HasLocalSource) {
-    throw "Cannot build from source: desktop/main.go not found next to install.ps1."
-  }
-  foreach ($cmd in @("go", "node", "npm")) {
-    if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
-      throw "'$cmd' is required to build from source."
+try {
+  if ($Mode -eq "source") {
+    if (-not $HasLocalSource) {
+      throw "Cannot build from source: desktop/main.go not found next to install.ps1."
+    }
+    foreach ($cmd in @("go", "node", "npm")) {
+      if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
+        throw "'$cmd' is required to build from source."
+      }
+    }
+
+    Write-Host "==> Building frontend..."
+    Push-Location (Join-Path $ScriptDir "desktop\frontend")
+    try {
+      npm ci
+      if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+      npm run build
+      if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+    } finally {
+      Pop-Location
+    }
+
+    Write-Host "==> Generating Windows icon & manifest resources (${GoArch})..."
+    $PreviousCGO = $env:CGO_ENABLED
+    $PreviousOS = $env:GOOS
+    $PreviousArch = $env:GOARCH
+    Push-Location (Join-Path $ScriptDir "desktop")
+    try {
+      go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --arch $GoArch
+      if ($LASTEXITCODE -ne 0) { throw "go-winres failed" }
+
+      Write-Host "==> Compiling native copperlit.exe (${GoArch})..."
+      $env:CGO_ENABLED = "0"
+      $env:GOOS = "windows"
+      $env:GOARCH = $GoArch
+      go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o $StagedExe .
+      if ($LASTEXITCODE -ne 0) { throw "go build failed" }
+    } finally {
+      $env:CGO_ENABLED = $PreviousCGO
+      $env:GOOS = $PreviousOS
+      $env:GOARCH = $PreviousArch
+      Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $ScriptDir "desktop\rsrc_windows_*.syso")
+      Pop-Location
+    }
+  } else {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $Headers = @{ "User-Agent" = "copperlit-installer" }
+    $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+    Write-Host "==> Fetching latest release metadata from GitHub ($Repo)..."
+    try {
+      $ReleaseData = Invoke-RestMethod -Uri $ApiUrl -Headers $Headers
+    } catch {
+      throw "Could not fetch the latest Copperlit release. See https://github.com/$Repo/releases. $($_.Exception.Message)"
+    }
+    $MatchedAsset = $ReleaseData.assets | Where-Object { $_.name -eq $Asset } | Select-Object -First 1
+    $ChecksumAsset = $ReleaseData.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
+    if (-not $MatchedAsset -or -not $ChecksumAsset) {
+      throw "The latest release is missing '$Asset' or its checksums."
+    }
+
+    $Checksums = Join-Path $StageDir "SHA256SUMS.txt"
+    Invoke-WebRequest -Uri $ChecksumAsset.browser_download_url -OutFile $Checksums -Headers $Headers -UseBasicParsing
+    $Pattern = '^([a-fA-F0-9]{64}) [ *]' + [Regex]::Escape($Asset) + '$'
+    $ExpectedHashes = @(Get-Content -LiteralPath $Checksums | ForEach-Object {
+      if ($_ -match $Pattern) { $Matches[1] }
+    })
+    if ($ExpectedHashes.Count -ne 1) {
+      throw "The release lacks a valid checksum for '$Asset'."
+    }
+    Write-Host "==> Downloading $Asset..."
+    Invoke-WebRequest -Uri $MatchedAsset.browser_download_url -OutFile $StagedExe -Headers $Headers -UseBasicParsing
+    if ((Get-FileHash -LiteralPath $StagedExe -Algorithm SHA256).Hash -ne $ExpectedHashes[0]) {
+      throw "The release download failed checksum verification. Download the current release again."
     }
   }
 
-  Write-Host "==> Building frontend..."
-  Push-Location (Join-Path $ScriptDir "desktop\frontend")
-  try {
-    if (-not (Test-Path "node_modules")) {
-      npm install
-      if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
-    }
-    npm run build
-    if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
-  } finally {
-    Pop-Location
+  if (Test-Path -LiteralPath $ExePath) {
+    [System.IO.File]::Replace($StagedExe, $ExePath, (Join-Path $StageDir "previous.exe"))
+  } else {
+    [System.IO.File]::Move($StagedExe, $ExePath)
   }
-
-  Write-Host "==> Generating Windows icon & manifest resources (${GoArch})..."
-  Push-Location (Join-Path $ScriptDir "desktop")
-  try {
-    go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --arch $GoArch
-    if ($LASTEXITCODE -ne 0) { throw "go-winres failed" }
-
-    Write-Host "==> Compiling native copperlit.exe (${GoArch})..."
-    Get-Process -Name "copperlit" -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 300
-    $env:CGO_ENABLED = "0"
-    $env:GOOS = "windows"
-    $env:GOARCH = $GoArch
-    go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o $ExePath .
-    if ($LASTEXITCODE -ne 0) { throw "go build failed" }
-  } finally {
-    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $ScriptDir "desktop\rsrc_windows_*.syso")
-    Pop-Location
-  }
-} else {
-  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  $Headers = @{ "User-Agent" = "copperlit-installer" }
-  $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
-
-  Write-Host "==> Fetching latest release metadata from GitHub ($Repo)..."
-  $ReleaseData = Invoke-RestMethod -Uri $ApiUrl -Headers $Headers
-  $MatchedAsset = $ReleaseData.assets | Where-Object { $_.name -eq $Asset } | Select-Object -First 1
-  if (-not $MatchedAsset) {
-    throw "Could not find release asset '$Asset' in $Repo."
-  }
-
-  $TmpExe = "$ExePath.tmp"
-  Write-Host "==> Downloading $Asset..."
-  Invoke-WebRequest -Uri $MatchedAsset.browser_download_url -OutFile $TmpExe -Headers $Headers
-  Get-Process -Name "copperlit" -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Sleep -Milliseconds 300
-  Move-Item -Force $TmpExe $ExePath
+} finally {
+  Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $Shell = New-Object -ComObject WScript.Shell

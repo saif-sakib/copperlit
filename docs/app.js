@@ -4,7 +4,10 @@
 const DB_KEY = 'upsolve_pwa_v1';
 const LEGACY_LAN_KEY = 'upsolve_remote_token';
 const GIST_FILE = 'upsolve-tracker-sync.json';
-const TOPIC_COLORS = ['#38bdf8', '#a855f7', '#22c55e', '#f59e0b', '#ec4899', '#ef4444'];
+const TOPIC_COLORS = [
+  ['Blue', '#38bdf8'], ['Purple', '#a855f7'], ['Green', '#22c55e'],
+  ['Amber', '#f59e0b'], ['Pink', '#ec4899'], ['Red', '#ef4444'],
+];
 const $ = (id) => document.getElementById(id);
 
 const STARTER_TOPICS = [
@@ -72,11 +75,15 @@ function showToast(msg) {
   el._t = setTimeout(() => el.classList.add('hidden'), 3200);
 }
 
+function readStorage(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
 function loadDB() {
   let d = null;
-  try { d = JSON.parse(localStorage.getItem(DB_KEY) || 'null'); } catch {}
+  try { d = JSON.parse(readStorage(DB_KEY) || 'null'); } catch {}
   const nowISO = new Date().toISOString();
-  if (!d || typeof d !== 'object') {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) {
     d = {
       mode: 'local',
       setupDismissed: false,
@@ -87,7 +94,7 @@ function loadDB() {
       clockOffsetMs: 0,
       maxTimerRev: 0,
       lastSyncError: '',
-      lanToken: localStorage.getItem(LEGACY_LAN_KEY) || '',
+      lanToken: readStorage(LEGACY_LAN_KEY) || '',
       queueSort: 'priority',
       lastSyncAt: '',
       lastSyncSummary: '',
@@ -206,34 +213,44 @@ function parseIncomingParams() {
   const qTok = url.searchParams.get('token');
   let changedURL = false;
   if (qTok) {
-    db.lanToken = qTok.trim().toUpperCase();
-    db.mode = 'lan';
-    db.setupDismissed = true;
-    localStorage.setItem(LEGACY_LAN_KEY, db.lanToken);
+    if (url.protocol === 'http:') {
+      db.lanToken = qTok.trim().toUpperCase();
+      db.mode = 'lan';
+      db.setupDismissed = true;
+    }
     url.searchParams.delete('token');
     changedURL = true;
   }
-  if (window.location.hash.startsWith('#cloud=')) {
+  if (url.hash.startsWith('#cloud=')) {
+    const encoded = url.hash.slice(7);
+    url.hash = '';
+    changedURL = true;
     try {
-      let b64 = window.location.hash.slice(7).replace(/-/g, '+').replace(/_/g, '/');
+      if (!window.isSecureContext) throw new Error('Cloud pairing requires a secure connection');
+      let b64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
       while (b64.length % 4) b64 += '=';
       const bin = atob(b64);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       const json = new TextDecoder().decode(bytes);
       const payload = JSON.parse(json);
-      if (payload && payload.t && payload.g) {
-        db.cloudToken = String(payload.t).trim();
-        db.cloudGistId = String(payload.g).trim();
-        db.mode = 'cloud';
-        db.setupDismissed = true;
-        url.hash = '';
-        changedURL = true;
+      if (typeof payload?.t === 'string' && typeof payload?.g === 'string' && payload.t.trim() && payload.g.trim()) {
+        if (db.cloudToken && db.cloudGistId) {
+          if (db.cloudToken !== payload.t || db.cloudGistId !== payload.g) {
+            showToast('Disconnect the current Gist before pairing a different one.');
+          }
+        } else {
+          const form = db.setupDismissed ? 'cfg' : 'setup';
+          if (db.setupDismissed) switchTab('sync');
+          else $('setup-cloud-pane').open = true;
+          $(form + '-gh-token').value = payload.t.trim();
+          $(form + '-gh-gist').value = payload.g.trim();
+        }
       }
     } catch {}
   }
   if (changedURL) {
-    window.history.replaceState({}, '', url.pathname + url.search);
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash);
   }
   if (db.cloudToken && db.cloudGistId && !qTok && db.mode === 'local') {
     db.mode = 'cloud';
@@ -293,6 +310,19 @@ async function ghRequest(pathOrUrl, token, opts = {}) {
   return res.data;
 }
 
+async function readGistSnapshot(gist) {
+  if (gist?.public !== false) throw new Error('Choose a secret GitHub Gist for sync.');
+  const file = gist.files?.[GIST_FILE];
+  let raw = file?.content || '';
+  if (file?.truncated) {
+    if (!file.raw_url) throw new Error('GitHub did not provide the full Gist.');
+    const response = await fetch(file.raw_url, { cache: 'no-store', credentials: 'omit' });
+    if (!response.ok) throw new Error('Could not download the full GitHub Gist.');
+    raw = await response.text();
+  }
+  return raw.trim() ? parseSnapshot(raw) : null;
+}
+
 async function connectCloud(token, gistIdInput) {
   token = token.trim();
   let gistId = String(gistIdInput || '').trim();
@@ -303,12 +333,14 @@ async function connectCloud(token, gistIdInput) {
     const found = (list || []).find((g) => !g.public && g.files?.[GIST_FILE]);
     if (found) gistId = found.id;
   }
-  if (!gistId) {
+  if (gistId) {
+    await readGistSnapshot(await ghRequest('/gists/' + encodeURIComponent(gistId), token));
+  } else {
     db.snapshot.timerState = isTouchedTimer(db.localTimer) ? normalizeTimerObj(db.localTimer) : null;
     const cRes = await ghFetchRaw('/gists', token, {
       method: 'POST',
       body: JSON.stringify({
-        description: 'Copperlit Cloud Sync (Private)',
+        description: 'Copperlit Cloud Sync',
         public: false,
         files: { [GIST_FILE]: { content: JSON.stringify(normalizeSnapshot(db.snapshot), null, 2) } },
       }),
@@ -317,7 +349,8 @@ async function connectCloud(token, gistIdInput) {
       const ms = Date.parse(cRes.data.updated_at);
       if (!Number.isNaN(ms)) calibrateClock(ms + 500, cRes.reqStartMs, cRes.reqEndMs);
     }
-    gistId = cRes.data.id;
+    gistId = cRes.data?.id;
+    if (!gistId) throw new Error('GitHub did not return a Gist ID.');
   }
   db.cloudToken = token;
   db.cloudGistId = gistId;
@@ -360,21 +393,13 @@ async function syncCloudNow(opts = {}) {
       }
       return;
     }
-    if (remote.data?.public === true) throw new Error('Choose a secret GitHub Gist for sync.');
-    const file = remote.data?.files?.[GIST_FILE];
-    let raw = file?.content || '';
-    if (file?.truncated && file.raw_url) {
-      const response = await fetch(file.raw_url, { cache: 'no-store' });
-      if (!response.ok) throw new Error('Could not download the full GitHub Gist.');
-      raw = await response.text();
-    }
+    const remoteSnap = await readGistSnapshot(remote.data);
     if (!sameConnection()) return;
-    const remoteSnap = raw.trim() ? JSON.parse(raw) : {};
     db.snapshot.timerState = isTouchedTimer(db.localTimer) ? normalizeTimerObj(db.localTimer) : null;
-    const merged = mergeSnapshots(db.snapshot, remoteSnap, db.deviceId);
+    const merged = mergeSnapshots(db.snapshot, remoteSnap || {}, db.deviceId);
     const mergedSig = snapshotBodySig(merged);
     const localChanged = snapshotBodySig(db.snapshot) !== mergedSig;
-    const remoteNeedsPush = !raw.trim() || snapshotBodySig(remoteSnap) !== mergedSig;
+    const remoteNeedsPush = !remoteSnap || snapshotBodySig(remoteSnap) !== mergedSig;
     if (localChanged) {
       db.snapshot = merged;
       if (!timersEqual(merged.timerState, db.localTimer)) {
@@ -900,6 +925,8 @@ function renderTimer() {
   $('t-cat').textContent = snap.key ? (snap.kind === 'topic' ? snap.category : (snap.problemRating || 'CF')) : '';
   $('mode-up').className = snap.mode === 'up' ? 'active' : '';
   $('mode-down').className = snap.mode === 'down' ? 'active' : '';
+  $('mode-up').setAttribute('aria-pressed', String(snap.mode === 'up'));
+  $('mode-down').setAttribute('aria-pressed', String(snap.mode === 'down'));
   $('presets-row').classList.toggle('hidden', snap.mode !== 'down');
   document.querySelectorAll('.preset').forEach((b) => b.classList.toggle('primary', Number(b.dataset.min) === snap.limitMin));
   $('btn-toggle').textContent = snap.running ? '⏸ Pause' : snap.totalMs > 0 ? '▶ Resume' : '▶ Start';
@@ -912,23 +939,27 @@ function renderTimer() {
 
   // Topics list
   const tEl = $('topics-list');
+  const focusedTopic = tEl.contains(document.activeElement) ? document.activeElement.dataset.topicId : null;
   tEl.innerHTML = '';
   if (topics.length === 0) {
     tEl.innerHTML = '<div style="color:var(--muted); font-size:13px; text-align:center; padding:8px 0;">No topics yet — tap + New Topic.</div>';
   } else {
     topics.forEach((t) => {
-      const div = document.createElement('div');
-      div.className = 'row' + (snap.kind === 'topic' && snap.key === t.id ? ' active' : '');
-      div.style.cursor = 'pointer';
-      div.innerHTML = `
+      const button = document.createElement('button');
+      const selected = snap.kind === 'topic' && snap.key === t.id;
+      button.type = 'button';
+      button.dataset.topicId = t.id;
+      button.className = 'row topic-row' + (selected ? ' active' : '');
+      button.setAttribute('aria-pressed', String(selected));
+      button.innerHTML = `
         <span class="dot" style="background:${cleanColor(t.color)}"></span>
-        <div style="flex:1; min-width:0;">
-          <div style="font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(t.name)}</div>
-          <div style="font-size:11px; color:var(--muted);">${esc(t.category)} · ${fmtDur(t.totalMinutes)}</div>
-        </div>
-        <span style="font-size:12px; color:var(--accent); font-weight:700;">Select</span>
+        <span style="flex:1; min-width:0;">
+          <span style="display:block; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(t.name)}</span>
+          <span style="display:block; font-size:11px; color:var(--muted);">${esc(t.category)} · ${fmtDur(t.totalMinutes)}</span>
+        </span>
+        <span aria-hidden="true" style="font-size:12px; color:var(--accent); font-weight:700;">Select</span>
       `;
-      div.onclick = async () => {
+      button.onclick = async () => {
         if (isUsingLiveLAN()) {
           try { await lanFetch('/api/timer/select', { method: 'POST', body: JSON.stringify({ kind: 'topic', key: t.id }) }); await pollLAN(); }
           catch (e) { showToast(e.message); }
@@ -938,7 +969,8 @@ function renderTimer() {
         }
         showToast('Loaded ' + t.name);
       };
-      tEl.appendChild(div);
+      tEl.appendChild(button);
+      if (focusedTopic === t.id) button.focus({ preventScroll: true });
     });
   }
   renderClock(snap);
@@ -1191,7 +1223,7 @@ function renderQueue() {
             <span style="font-size:11px; color:var(--muted);">${p.deadline ? 'Do ' + esc(p.deadline) : esc(p.key)}</span>
           </div>
         </div>
-        <a class="btn sm" style="text-decoration:none;" href="${esc(safeURL(p.problemUrl))}" target="_blank" rel="noopener">↗</a>
+        <a class="btn sm" style="text-decoration:none;" href="${esc(safeURL(p.problemUrl))}" target="_blank" rel="noopener" aria-label="Open ${esc(p.name)} on Codeforces">↗</a>
         <button type="button" class="btn primary sm p-load" aria-label="Load ${esc(p.name)} in timer">▶</button>
       `;
       row.querySelector('.st-cycle').onclick = () => cycleProblemStatus(p);
@@ -1217,7 +1249,7 @@ function renderQueue() {
 function renderSync() {
   // Sync tab
   $('sync-status-text').innerHTML = `
-    <div><strong>Active Mode:</strong> ${isUsingLiveLAN() ? 'LAN Live PC' : (db.cloudToken && db.cloudGistId ? 'Offline-First + Private GitHub Gist Cloud' : 'Local Offline Storage')}</div>
+    <div><strong>Active Mode:</strong> ${isUsingLiveLAN() ? 'LAN Live PC' : (db.cloudToken && db.cloudGistId ? 'GitHub Gist Sync' : 'Local Offline Storage')}</div>
     <div style="color:var(--muted); margin-top:3px;"><strong>Last Sync:</strong> ${esc(db.lastSyncSummary || 'Not synced yet')} ${db.lastSyncAt ? '(' + esc(new Date(db.lastSyncAt).toLocaleString()) + ')' : ''}</div>
     ${db.lastSyncError ? `<div style="color:var(--red); margin-top:4px;"><strong>Error:</strong> ${esc(db.lastSyncError)}</div>` : ''}
   `;
@@ -1311,41 +1343,42 @@ async function loadProblemInTimer(p) {
 function switchTab(tab) {
   activeTab = tab;
   ['timer', 'today', 'queue', 'sync'].forEach((t) => $('tab-' + t).classList.toggle('hidden', t !== tab));
-  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.nav-btn').forEach((b) => {
+    const active = b.dataset.tab === tab;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-current', active ? 'page' : 'false');
+  });
   renderAll();
 }
 
 // Color swatches
 const swatchesEl = $('nt-colors');
-TOPIC_COLORS.forEach((col, i) => {
+TOPIC_COLORS.forEach(([name, color], i) => {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'swatch' + (i === 0 ? ' active' : '');
-  btn.style.background = col;
+  btn.style.background = color;
+  btn.setAttribute('aria-label', name);
+  btn.setAttribute('aria-pressed', String(i === 0));
   btn.onclick = () => {
-    newTopicColor = col;
-    swatchesEl.querySelectorAll('.swatch').forEach((s) => s.classList.remove('active'));
-    btn.classList.add('active');
+    newTopicColor = color;
+    swatchesEl.querySelectorAll('.swatch').forEach((swatch) => {
+      swatch.classList.toggle('active', swatch === btn);
+      swatch.setAttribute('aria-pressed', String(swatch === btn));
+    });
   };
   swatchesEl.appendChild(btn);
 });
 
 // Event bindings
 document.querySelectorAll('.nav-btn').forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
-$('setup-tab-cloud').onclick = () => {
-  $('setup-tab-cloud').classList.add('active'); $('setup-tab-lan').classList.remove('active');
-  $('setup-cloud-pane').classList.remove('hidden'); $('setup-lan-pane').classList.add('hidden');
-};
-$('setup-tab-lan').onclick = () => {
-  $('setup-tab-lan').classList.add('active'); $('setup-tab-cloud').classList.remove('active');
-  $('setup-lan-pane').classList.remove('hidden'); $('setup-cloud-pane').classList.add('hidden');
-};
 
 $('setup-cloud-btn').onclick = async () => {
   $('setup-err').textContent = '';
   $('setup-cloud-btn').disabled = true;
   try {
     await connectCloud($('setup-gh-token').value, $('setup-gh-gist').value);
+    $('setup-gh-token').value = '';
     renderAll();
   } catch (e) { $('setup-err').textContent = e.message; }
   finally { $('setup-cloud-btn').disabled = false; }
@@ -1365,7 +1398,6 @@ $('setup-lan-btn').onclick = () => {
   db.lanToken = tok;
   db.mode = 'lan';
   db.setupDismissed = true;
-  localStorage.setItem(LEGACY_LAN_KEY, tok);
   saveDB();
   renderAll();
   scheduleLANPoll();
@@ -1611,14 +1643,14 @@ $('btn-save-lan').onclick = () => {
   const tok = $('cfg-lan-token').value.trim().toUpperCase();
   if (!tok) return;
   db.lanToken = tok;
-  localStorage.setItem(LEGACY_LAN_KEY, tok);
   saveDB();
   scheduleLANPoll();
   showToast('Updated LAN token');
 };
 
 $('btn-export-json').onclick = () => {
-  const blob = new Blob([JSON.stringify(normalizeSnapshot(db.snapshot), null, 2)], { type: 'application/json' });
+  const backup = normalizeSnapshot({ ...db.snapshot });
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `copperlit-mobile-backup-${todayISO()}.json`;
@@ -1630,7 +1662,7 @@ $('import-file').onchange = async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
   try {
-    const parsed = JSON.parse(await file.text());
+    const parsed = parseSnapshot(await file.text());
     db.snapshot = mergeSnapshots(db.snapshot, parsed, db.deviceId);
     saveDB();
     scheduleCloudSync();
@@ -1641,24 +1673,36 @@ $('import-file').onchange = async (e) => {
 };
 
 // PWA Install & Service Worker
-if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+if ('serviceWorker' in navigator && window.isSecureContext) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }
+const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+$('install-help').classList.toggle('hidden', !window.isSecureContext || isStandalone);
+
+function clearInstallPrompt() {
+  deferredInstallPrompt = null;
+  $('install-btn').classList.add('hidden');
+}
+
 window.addEventListener('beforeinstallprompt', (e) => {
+  if (isStandalone) return;
   e.preventDefault();
   deferredInstallPrompt = e;
-  $('install-banner').classList.remove('hidden');
+  $('install-btn').classList.remove('hidden');
 });
+window.addEventListener('appinstalled', clearInstallPrompt);
 $('install-btn').onclick = async () => {
-  if (!deferredInstallPrompt) return;
-  deferredInstallPrompt.prompt();
-  await deferredInstallPrompt.userChoice;
-  deferredInstallPrompt = null;
-  $('install-banner').classList.add('hidden');
+  const prompt = deferredInstallPrompt;
+  if (!prompt) return;
+  clearInstallPrompt();
+  try {
+    await prompt.prompt();
+  } catch {
+    showToast('Try the install option in your browser menu, or keep using Copperlit here.');
+  }
 };
-$('install-dismiss').onclick = () => $('install-banner').classList.add('hidden');
 
 // Auto sync hooks
 window.addEventListener('online', () => {
@@ -1684,6 +1728,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 parseIncomingParams();
+window.addEventListener('hashchange', parseIncomingParams);
+if (window.location.protocol === 'https:') $('setup-lan-pane').classList.add('hidden');
 if (!db.setupDismissed && isLANOriginCapable()) db.setupDismissed = true;
 if (db.setupDismissed && db.mode === 'local') ensureStarterTopicsIfLocalOnly();
 renderAll();

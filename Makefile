@@ -4,17 +4,18 @@ BINARY := desktop/build/bin/copperlit
 WEBKIT_TAG := $(shell pkg-config --exists webkit2gtk-4.1 2>/dev/null && echo ",webkit2_41")
 BUILD_TAGS := desktop,production$(WEBKIT_TAG)
 LDFLAGS := -s -w
+PWA_FILES := index.html app.css sync.js app.js sw.js manifest.webmanifest icon-192.png icon-512.png
 
 all: build
 
 sync-pwa:
 	mkdir -p desktop/internal/remote/pwa
 	cp desktop/build/appicon.png docs/icon.png
-	cp docs/index.html docs/app.css docs/sync.js docs/app.js docs/sw.js docs/manifest.webmanifest desktop/internal/remote/pwa/
+	cp $(addprefix docs/,$(PWA_FILES)) desktop/internal/remote/pwa/
 
 check-pwa:
 	cmp -s desktop/build/appicon.png docs/icon.png
-	for f in index.html app.css sync.js app.js sw.js manifest.webmanifest; do diff -u "docs/$$f" "desktop/internal/remote/pwa/$$f" || exit; done
+	for f in $(PWA_FILES); do diff -u "docs/$$f" "desktop/internal/remote/pwa/$$f" || exit; done
 
 frontend:
 	cd desktop/frontend && ([ -d node_modules ] || npm ci) && npx tsc --noEmit && npm run build

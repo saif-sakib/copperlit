@@ -87,7 +87,9 @@ func (c *GistClient) doReqWithHeaders(
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+	if token = strings.TrimSpace(token); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "Copperlit/1.0")
@@ -180,10 +182,10 @@ func (c *GistClient) FindExistingSyncGist(ctx context.Context, token string) (st
 	return "", nil
 }
 
-// CreateSyncGist creates a new private gist holding SyncFilename.
+// CreateSyncGist creates a new secret gist holding SyncFilename.
 func (c *GistClient) CreateSyncGist(ctx context.Context, token string, content []byte) (string, error) {
 	reqBody := gistPayload{
-		Description: "Copperlit Cloud Sync (Private)",
+		Description: "Copperlit Cloud Sync",
 		Public:      false,
 		Files: map[string]gistFile{
 			SyncFilename: {Content: string(content)},
@@ -232,8 +234,12 @@ func (c *GistClient) FetchGistConditional(ctx context.Context, token, gistID, et
 	if !ok {
 		return nil, newETag, false, nil
 	}
-	if f.Truncated && strings.TrimSpace(f.RawURL) != "" {
-		rawContent, _, _, err := c.doReqWithHeaders(ctx, http.MethodGet, f.RawURL, token, nil, nil)
+	if f.Truncated {
+		if strings.TrimSpace(f.RawURL) == "" {
+			return nil, newETag, false, errors.New("GitHub did not provide the full Gist")
+		}
+		// Secret Gists can be read by URL. Only the GitHub API needs the token.
+		rawContent, _, err := c.doReq(ctx, http.MethodGet, f.RawURL, "", nil)
 		if err != nil {
 			return nil, newETag, false, fmt.Errorf("fetch truncated gist content: %w", err)
 		}

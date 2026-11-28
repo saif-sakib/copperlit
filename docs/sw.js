@@ -1,4 +1,4 @@
-const CACHE_NAME = 'copperlit-pwa-v6';
+const CACHE_NAME = 'copperlit-pwa-v8';
 const APP_SHELL = [
   './',
   './index.html',
@@ -7,6 +7,8 @@ const APP_SHELL = [
   './app.js',
   './manifest.webmanifest',
   './icon.png',
+  './icon-192.png',
+  './icon-512.png',
 ];
 const shellURLs = new Set(APP_SHELL.map((path) => new URL(path, self.registration.scope).href));
 

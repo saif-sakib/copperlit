@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0d1117" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Copperlit" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -14,45 +15,45 @@
   <title>Copperlit</title>
 </head>
 <body>
+  <noscript>Copperlit needs JavaScript to run the timer and save study sessions.</noscript>
   <!-- SETUP / PAIRING SCREEN -->
-  <div id="setup-screen" class="app hidden" style="justify-content:center; padding:18px;">
+  <div id="setup-screen" class="app hidden">
     <div class="card">
       <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
         <img src="./icon.png" alt="icon" style="width:34px; height:34px; border-radius:8px;" onerror="this.style.display='none'" />
         <div>
           <h2 style="margin:0; font-size:18px;">Copperlit</h2>
-          <div style="font-size:12px; color:var(--muted);">Works 100% offline &amp; syncs across your devices</div>
+          <div style="font-size:12px; color:var(--muted);">Focus timer and study tracker</div>
         </div>
       </div>
 
-      <div class="seg" id="setup-mode-seg">
-        <button id="setup-tab-cloud" class="active" type="button">☁ Cloud Sync</button>
-        <button id="setup-tab-lan" type="button">📡 LAN PC</button>
-      </div>
+      <p class="setup-hint">Your progress is saved in this browser. You can set up sync later.</p>
+      <button id="setup-offline-btn" class="btn primary setup-start" type="button">Start without an account</button>
 
-      <div id="setup-cloud-pane">
-        <p style="color:var(--muted); margin:0 0 10px; font-size:13px; line-height:1.45;">
-          Sync securely via your own <strong>Private GitHub Gist</strong> — works offline on mobile and merges with your PC whenever online. Or start immediately without an account.
+      <details id="setup-cloud-pane" class="disclosure">
+        <summary>Set up GitHub sync</summary>
+        <p>
+          Use your own GitHub account to sync across devices. Anyone with your secret Gist link can read the synced data.
         </p>
-        <input id="setup-gh-token" class="input" type="password" style="font-family:var(--mono); margin-bottom:8px;" placeholder="GitHub PAT (gist scope, e.g. ghp_...)" />
-        <input id="setup-gh-gist" class="input" style="font-family:var(--mono); margin-bottom:10px;" placeholder="Gist ID (optional — auto-created/found)" />
-        <button id="setup-cloud-btn" class="btn primary" style="width:100%; margin-bottom:8px;">Connect Private Cloud Sync</button>
+        <input id="setup-gh-token" class="input" type="password" aria-label="GitHub personal access token" style="font-family:var(--mono); margin-bottom:8px;" placeholder="GitHub PAT (gist scope, e.g. ghp_...)" />
+        <input id="setup-gh-gist" class="input" aria-label="Gist ID (optional)" style="font-family:var(--mono); margin-bottom:10px;" placeholder="Gist ID (optional)" />
+        <button id="setup-cloud-btn" class="btn primary" style="width:100%; margin-bottom:8px;">Connect Cloud Sync</button>
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:12px;">
           <a href="https://github.com/settings/tokens/new?scopes=gist&description=Copperlit+Sync" target="_blank" rel="noopener" style="color:var(--accent); text-decoration:none; font-weight:600;">Create GitHub Token (gist) ↗</a>
           <span style="color:var(--muted);">Or scan QR from PC</span>
         </div>
-        <button id="setup-offline-btn" class="btn" style="width:100%;">Use Offline Only (No Account)</button>
-      </div>
+      </details>
 
-      <div id="setup-lan-pane" class="hidden">
-        <p style="color:var(--muted); margin:0 0 10px; font-size:13px; line-height:1.45;">
-          When opened from your PC over Wi-Fi / Tailscale, enter the 12-character pairing token from Phone Remote Control:
+      <details id="setup-lan-pane" class="disclosure">
+        <summary>Connect to your PC</summary>
+        <p>
+          Enter the 12-character pairing token from Phone &amp; Cloud Sync on your PC.
         </p>
-        <input id="setup-lan-token" class="input" style="font-family:var(--mono); text-transform:uppercase; margin-bottom:10px;" placeholder="e.g. ABCD2345EFGH" />
+        <input id="setup-lan-token" class="input" aria-label="LAN pairing token" style="font-family:var(--mono); text-transform:uppercase; margin-bottom:10px;" placeholder="e.g. ABCD2345EFGH" />
         <button id="setup-lan-btn" class="btn primary" style="width:100%;">Connect to PC</button>
-      </div>
+      </details>
 
-      <div id="setup-err" style="color:var(--red); font-size:12px; margin-top:8px;"></div>
+      <div id="setup-err" role="alert" style="color:var(--red); font-size:12px; margin-top:8px;"></div>
     </div>
   </div>
 
@@ -73,13 +74,14 @@
     </header>
 
     <main>
-      <div id="install-banner" class="banner hidden">
-        <span>Install for full offline Home Screen use</span>
-        <div style="display:flex; gap:6px;">
-          <button id="install-btn" class="btn primary xs">Install</button>
-          <button id="install-dismiss" class="btn xs">✕</button>
-        </div>
-      </div>
+      <details id="install-help" class="disclosure install-help hidden">
+        <summary>Add to Home Screen</summary>
+        <p>You can also keep using Copperlit in this browser.</p>
+        <button id="install-btn" class="btn primary sm hidden" type="button">Install Copperlit</button>
+        <p><strong>Android</strong> Open the browser menu and look for <b>Install</b> or <b>Add to Home screen</b>.</p>
+        <p><strong>Samsung Galaxy</strong> If the layout is locked, touch and hold an empty spot on your Home screen. Tap <b>Settings</b>, turn off <b>Lock Home screen layout</b>, then retry in your browser.</p>
+        <p><strong>iPhone</strong> In Safari, open <b>Share</b> and choose <b>Add to Home Screen</b>. Turn on <b>Open as Web App</b> if offered, then tap <b>Add</b>.</p>
+      </details>
 
       <!-- TAB 1: TIMER -->
       <section id="tab-timer">
@@ -129,7 +131,7 @@
           <div id="new-topic-box" class="hidden" style="margin-bottom:10px; padding:10px; background:var(--surface2); border-radius:10px;">
             <input id="nt-name" class="input" style="margin-bottom:6px;" placeholder="Topic (e.g. Backend Study)" />
             <input id="nt-cat" class="input" style="margin-bottom:8px;" placeholder="Category (e.g. Engineering)" value="Engineering" />
-            <div id="nt-colors" style="display:flex; gap:8px; margin-bottom:8px;"></div>
+            <div id="nt-colors" role="group" aria-label="Topic color" style="display:flex; gap:8px; margin-bottom:8px;"></div>
             <button id="nt-submit" class="btn primary sm" style="width:100%;">Create &amp; Load</button>
           </div>
           <div id="topics-list"></div>
@@ -162,11 +164,11 @@
             <button id="btn-quick-log-toggle" class="btn sm">+ Log Study</button>
           </div>
           <div id="quick-log-box" class="hidden" style="margin-bottom:10px; padding:10px; background:var(--surface2); border-radius:10px;">
-            <select id="ql-target" class="select" style="margin-bottom:6px;"></select>
+            <select id="ql-target" class="select" aria-label="Study topic or problem" style="margin-bottom:6px;"></select>
             <input id="ql-custom" class="input hidden" style="margin-bottom:6px;" placeholder="Custom subject name" />
             <div style="display:flex; gap:6px; margin-bottom:6px; align-items:center;">
-              <input id="ql-date" class="input" type="date" style="flex:1;" />
-              <input id="ql-min" class="input" type="number" min="1" max="1440" value="30" style="width:84px; font-family:var(--mono);" />
+              <input id="ql-date" class="input" type="date" aria-label="Study date" style="flex:1;" />
+              <input id="ql-min" class="input" type="number" aria-label="Minutes studied" min="1" max="1440" value="30" style="width:84px; font-family:var(--mono);" />
             </div>
             <div style="display:flex; gap:6px; margin-bottom:6px;">
               <button class="btn sm ql-chip" style="flex:1;" data-m="15">15m</button>
@@ -202,7 +204,7 @@
           <div class="card-title">
             <span>Codeforces Problems</span>
             <div style="display:flex; align-items:center; gap:6px;">
-              <select id="q-sort" class="select" style="width:auto; padding:4px 8px; font-size:11.5px; font-weight:700; text-transform:none; letter-spacing:0;">
+              <select id="q-sort" class="select" aria-label="Sort problems" style="width:auto; padding:4px 8px; font-size:11.5px; font-weight:700; text-transform:none; letter-spacing:0;">
                 <option value="priority">Sort: Priority (PC)</option>
                 <option value="deadline">Sort: Do By</option>
                 <option value="rating_desc">Sort: Hard → Easy</option>
@@ -234,19 +236,19 @@
         </div>
 
         <div class="card">
-          <div class="card-title"><span>Private Cloud Sync (GitHub Gist)</span></div>
+          <div class="card-title"><span>GitHub Gist Sync</span></div>
           <div id="cloud-cfg-connected" class="hidden">
             <div style="font-size:13px; margin-bottom:8px; color:var(--muted);">
-              Connected to Private Gist: <a id="cloud-gist-link" href="#" target="_blank" rel="noopener" style="color:var(--accent); font-family:var(--mono);"></a>
+              Connected to secret Gist <a id="cloud-gist-link" href="#" target="_blank" rel="noopener" style="color:var(--accent); font-family:var(--mono);"></a>
             </div>
             <button id="btn-cloud-disconnect" class="btn danger sm">Disconnect Cloud Sync</button>
           </div>
           <div id="cloud-cfg-form">
             <div style="font-size:12px; color:var(--muted); margin-bottom:8px; line-height:1.4;">
-              Connect a GitHub PAT with <code style="color:var(--ink);">gist</code> scope so your phone and PC stay in sync even when your PC is off.
+              Use a token from your own GitHub account with <code style="color:var(--ink);">gist</code> permission. Anyone with the Gist link can read the synced data.
             </div>
-            <input id="cfg-gh-token" class="input" type="password" style="font-family:var(--mono); margin-bottom:6px;" placeholder="GitHub PAT (ghp_...)" />
-            <input id="cfg-gh-gist" class="input" style="font-family:var(--mono); margin-bottom:8px;" placeholder="Gist ID (optional)" />
+            <input id="cfg-gh-token" class="input" type="password" aria-label="GitHub personal access token" style="font-family:var(--mono); margin-bottom:6px;" placeholder="GitHub PAT (ghp_...)" />
+            <input id="cfg-gh-gist" class="input" aria-label="Gist ID (optional)" style="font-family:var(--mono); margin-bottom:8px;" placeholder="Gist ID (optional)" />
             <div style="display:flex; gap:8px; align-items:center;">
               <button id="btn-cloud-connect" class="btn primary sm" style="flex:1;">Connect &amp; Sync</button>
               <a href="https://github.com/settings/tokens/new?scopes=gist&description=Copperlit+Sync" target="_blank" rel="noopener" class="btn sm" style="text-decoration:none;">Get PAT ↗</a>
@@ -257,7 +259,7 @@
         <div class="card">
           <div class="card-title"><span>Study Preferences</span></div>
           <div style="display:flex; gap:8px; align-items:center;">
-            <label style="font-size:13px; flex:1;">Daily Study Goal (min)</label>
+            <label for="cfg-goal-min" style="font-size:13px; flex:1;">Daily Study Goal (min)</label>
             <input id="cfg-goal-min" class="input" type="number" min="15" max="960" step="15" style="width:90px; font-family:var(--mono);" />
             <button id="btn-save-goal" class="btn sm">Save</button>
           </div>
@@ -286,14 +288,14 @@
     </main>
 
     <nav>
-      <button class="nav-btn active" data-tab="timer"><span class="ico">⏱</span><span>Timer</span></button>
+      <button class="nav-btn active" data-tab="timer" aria-current="page"><span class="ico">⏱</span><span>Timer</span></button>
       <button class="nav-btn" data-tab="today"><span class="ico">◔</span><span>Today</span></button>
       <button class="nav-btn" data-tab="queue"><span class="ico">☰</span><span>Queue</span></button>
       <button class="nav-btn" data-tab="sync"><span class="ico">☁</span><span>Sync</span></button>
     </nav>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="./sync.js"></script>
   <script src="./app.js"></script>

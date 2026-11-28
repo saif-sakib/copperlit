@@ -154,6 +154,19 @@ function timersEqual(a, b) {
     na.updatedBy === nb.updatedBy;
 }
 
+function parseSnapshot(raw) {
+  const snapshot = JSON.parse(raw);
+  const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const lists = ['problems', 'studyTopics', 'studySessions', 'tombstones'];
+  const invalidList = (entries) => entries != null && (!Array.isArray(entries) || entries.some((item) => !isRecord(item)));
+  if (!isRecord(snapshot) || !lists.some((key) => Object.hasOwn(snapshot, key)) ||
+      lists.some((key) => invalidList(snapshot[key])) ||
+      (snapshot.settings != null && !isRecord(snapshot.settings))) {
+    throw new Error('Expected Copperlit backup or sync data.');
+  }
+  return snapshot;
+}
+
 function normalizeSnapshot(snap) {
   snap.timerState = normalizeTimerObj(snap.timerState);
   snap.problems = (snap.problems || []).slice().sort((a, b) => String(a.key).localeCompare(String(b.key)));

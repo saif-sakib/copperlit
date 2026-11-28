@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,26 +95,30 @@ type pairPayload struct {
 	GistID string `json:"g"`
 }
 
-func NormalizePWAURL(raw string) string {
-	s := strings.TrimSpace(raw)
-	if idx := strings.Index(s, "#"); idx >= 0 {
-		s = s[:idx]
+func normalizePWAURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return model.DefaultCloudPWAURL, nil
 	}
-	if idx := strings.Index(s, "?"); idx >= 0 {
-		s = s[:idx]
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return "", errors.New("enter an HTTPS mobile app URL")
 	}
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return model.DefaultCloudPWAURL
+	u.RawQuery, u.ForceQuery = "", false
+	u.Fragment, u.RawFragment = "", ""
+	if !strings.HasSuffix(u.Path, "/") && !strings.HasSuffix(strings.ToLower(u.Path), ".html") {
+		u.Path += "/"
+		if u.RawPath != "" {
+			u.RawPath += "/"
+		}
 	}
-	if !strings.HasSuffix(s, "/") && !strings.HasSuffix(strings.ToLower(s), ".html") {
-		s += "/"
+	if u.String() == model.LegacyCloudPWAURL {
+		return model.DefaultCloudPWAURL, nil
 	}
-	return s
+	return u.String(), nil
 }
 
-func BuildPairURL(pwaURL, token, gistID string) string {
-	base := NormalizePWAURL(pwaURL)
+func buildPairURL(base, token, gistID string) string {
 	tok := strings.TrimSpace(token)
 	gid := strings.TrimSpace(gistID)
 	if tok == "" || gid == "" {
@@ -235,7 +240,10 @@ func (s *Service) Status() model.CloudSyncStatus {
 	if err != nil {
 		cfg = model.DefaultSettings()
 	}
-	pwaURL := NormalizePWAURL(cfg.CloudPWAURL)
+	pwaURL, pwaErr := normalizePWAURL(cfg.CloudPWAURL)
+	if pwaErr != nil {
+		pwaURL = cfg.CloudPWAURL
+	}
 
 	var connected bool
 	var gistURL, pairURL, qr string
@@ -245,8 +253,8 @@ func (s *Service) Status() model.CloudSyncStatus {
 	if cfg.CloudSyncEnabled && strings.TrimSpace(cfg.CloudGistID) != "" {
 		token, err := s.loadToken(s.dataDir)
 		connected = err == nil && strings.TrimSpace(token) != ""
-		if connected {
-			pairURL = BuildPairURL(pwaURL, token, cfg.CloudGistID)
+		if connected && pwaErr == nil {
+			pairURL = buildPairURL(pwaURL, token, cfg.CloudGistID)
 			qr = s.renderPairQR(pairURL)
 		}
 	}
@@ -256,6 +264,9 @@ func (s *Service) Status() model.CloudSyncStatus {
 	s.cacheMu.Lock()
 	lastErr := s.lastError
 	s.cacheMu.Unlock()
+	if lastErr == "" && pwaErr != nil {
+		lastErr = pwaErr.Error()
+	}
 
 	return model.CloudSyncStatus{
 		Connected:       connected,
@@ -274,7 +285,10 @@ func (s *Service) Status() model.CloudSyncStatus {
 func (s *Service) Connect(ctx context.Context, token, gistID, pwaURL string) (model.CloudSyncStatus, error) {
 	token = strings.TrimSpace(token)
 	gistID = strings.TrimSpace(gistID)
-	pwaURL = NormalizePWAURL(pwaURL)
+	pwaURL, err := normalizePWAURL(pwaURL)
+	if err != nil {
+		return s.Status(), err
+	}
 
 	if token == "" {
 		return s.Status(), errors.New("GitHub Personal Access Token (with gist scope) is required")
@@ -365,11 +379,15 @@ func (s *Service) Disconnect() (model.CloudSyncStatus, error) {
 }
 
 func (s *Service) UpdatePWAURL(pwaURL string) (model.CloudSyncStatus, error) {
+	pwaURL, err := normalizePWAURL(pwaURL)
+	if err != nil {
+		return s.Status(), err
+	}
 	cfg, err := s.store.GetSettings()
 	if err != nil {
 		return s.Status(), err
 	}
-	cfg.CloudPWAURL = NormalizePWAURL(pwaURL)
+	cfg.CloudPWAURL = pwaURL
 	if _, err := s.store.SaveSettingsPreserveTimestamp(cfg, ""); err != nil {
 		return s.Status(), err
 	}

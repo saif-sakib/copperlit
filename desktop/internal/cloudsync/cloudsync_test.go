@@ -178,7 +178,11 @@ func TestGistClientAndServiceRoundTrip(t *testing.T) {
 
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+testToken {
+		expectedAuth := "Bearer " + testToken
+		if r.URL.Path == "/raw/"+testGistID {
+			expectedAuth = ""
+		}
+		if r.Header.Get("Authorization") != expectedAuth {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"message":"Bad credentials"}`))
 			return
@@ -269,8 +273,12 @@ func TestGistClientAndServiceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	if !st.Connected || st.GistID != testGistID || !strings.HasPrefix(st.PairURL, "https://saif-sakib.github.io/upsolve_tracker/#cloud=") || !strings.HasPrefix(st.QRDataURL, "data:image/png;base64,") {
+	if !st.Connected || st.GistID != testGistID || !strings.HasPrefix(st.PairURL, model.DefaultCloudPWAURL+"#cloud=") || !strings.HasPrefix(st.QRDataURL, "data:image/png;base64,") {
 		t.Fatalf("unexpected CloudSyncStatus: %+v", st)
+	}
+	st, err = svc1.UpdatePWAURL("http://example.com/phone/")
+	if err == nil || st.PWAURL != model.DefaultCloudPWAURL {
+		t.Fatal("an insecure URL must leave the hosted pairing URL unchanged")
 	}
 
 	// Second sync immediately -> should be no-op and NOT push to Gist

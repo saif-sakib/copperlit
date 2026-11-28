@@ -6,17 +6,27 @@ Plan recurring study goals, set a smaller target for busy days, and log progress
 
 ---
 
+## Use on a phone or in a browser
+
+Everyone can open the same hosted Copperlit app. Open it once while online and choose **Start without an account**. The timer and study log are stored in your browser and work offline after the app loads. [Open Copperlit](https://saif-sakib.github.io/copperlit/)
+
+Add a Home screen icon through your browser’s install menu, or continue in the browser. On a Samsung Galaxy, touch and hold a blank area on your Home screen, tap **Settings**, and turn off **Lock Home screen layout** before retrying. [Samsung Home screen guide](https://www.samsung.com/us/support/answer/ANS10001898/)
+
+For automatic cloud sync across devices, connect your own GitHub account under **Sync**. To control a desktop over the same Wi-Fi without an account, enable **LAN Live PC Remote** on that desktop and open its pairing link on your phone.
+
 ## Desktop App (Recommended)
 
 Built with **Go + Wails + SQLite + Preact**. The executable uses the operating system’s WebView, and the desktop loads charts and settings when you open them.
 
+Download published installers and `SHA256SUMS.txt` from the release list. If it is empty, build from source or use the mobile app. [GitHub Releases](https://github.com/Saif-Sakib/copperlit/releases) · [Mobile app](https://saif-sakib.github.io/copperlit/)
+
 ### Install on Windows (Windows 10 & 11 — x64 & ARM64)
 
-1. **Direct / Portable**: Download `copperlit-windows-amd64.exe` (or `copperlit-windows-arm64.exe` / `copperlit-windows-amd64.zip`) from **GitHub Releases** and double-click to run.
-2. **One-line PowerShell Installer** (installs to `%LOCALAPPDATA%\Programs\Copperlit` and creates a Start Menu shortcut without admin privileges):
+1. **Portable** — Download `copperlit-windows-amd64.exe` for x64 or `copperlit-windows-arm64.exe` for ARM64, then double-click it.
+2. **PowerShell installer** — Downloads and verifies the release, installs to `%LOCALAPPDATA%\Programs\Copperlit`, and creates a Start Menu shortcut. Administrator access is unnecessary.
 
 ```powershell
-irm https://raw.githubusercontent.com/Saif-Sakib/upsolve_tracker/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Saif-Sakib/copperlit/main/install.ps1 | iex
 ```
 
 Or build locally on Windows from source (with Go 1.26+ & Node.js 20+ installed):
@@ -25,29 +35,33 @@ Or build locally on Windows from source (with Go 1.26+ & Node.js 20+ installed):
 .\install.ps1 -FromSource -DesktopShortcut
 ```
 
-> **Note**: Uses the built-in **Microsoft Edge WebView2 Runtime** (preinstalled on Windows 11 and modern Windows 10; if absent, `install.ps1` prints the Microsoft download link).
+Copperlit requires [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
-### Install on Linux (Ubuntu, Debian, Mint, Pop!_OS, Arch, Manjaro, Fedora, openSUSE)
+### Install on Linux (x86-64)
 
-Choose any option from **GitHub Releases**:
-- **Universal AppImage (all major distros)**: Download `Copperlit-x86_64.AppImage`, `chmod +x`, and run `./Copperlit-x86_64.AppImage`.
-- **Ubuntu 22.04+ / Debian 12+ / Mint 21+ / Pop!_OS (`.deb`)**: `sudo apt install ./copperlit-linux-amd64.deb`
-- **Quick User Install (`~/.local/bin` + desktop icon)**:
+Release builds require glibc 2.35 or later, GTK 3, and WebKit2GTK 4.1.
+
+- **AppImage** — Download `Copperlit-x86_64.AppImage`, make it executable with `chmod +x Copperlit-x86_64.AppImage`, then run it. On systems without FUSE, run `./Copperlit-x86_64.AppImage --appimage-extract-and-run`.
+- **Ubuntu 22.04+, Debian 12+, and compatible distributions** — Run `sudo apt install ./copperlit-linux-amd64.deb` to install Copperlit and its runtime dependencies.
+- **Quick user install** — Installs to `~/.local/bin` and adds a desktop launcher.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Saif-Sakib/upsolve_tracker/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Saif-Sakib/copperlit/main/install.sh | bash
 ```
 
 ### Build & Install from Source on Linux
 
-Prerequisites: **Go 1.26+**, **Node.js 20+**, `pkg-config`, GTK 3, and WebKit2GTK (`webkit2gtk-4.1`, or `webkit2gtk-4.0` automatically detected on older distros like Ubuntu 20.04 / Debian 11):
-- **Arch / Manjaro**: `sudo pacman -S go nodejs npm gtk3 webkit2gtk-4.1`
-- **Ubuntu / Debian / Mint / Pop!_OS**: `sudo apt install golang-go nodejs npm pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev`
-- **Fedora**: `sudo dnf install golang nodejs pkgconf-pkg-config gtk3-devel webkit2gtk4.1-devel`
-- **openSUSE**: `sudo zypper install go nodejs pkg-config gtk3-devel webkit2gtk3-devel`
+Install **Go 1.26+** and **Node.js 20+** with npm. Check `go version` and `node --version` before building. [Go downloads](https://go.dev/dl/) · [Node.js downloads](https://nodejs.org/en/download)
+
+Install your distribution’s GTK 3 and WebKit2GTK development packages. The source build detects WebKit2GTK 4.1 or 4.0.
+
+- **Arch / Manjaro** — `sudo pacman -S base-devel gtk3 webkit2gtk-4.1`
+- **Ubuntu / Debian / Mint / Pop!_OS** — `sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev`
+- **Fedora** — `sudo dnf install gcc pkgconf-pkg-config gtk3-devel webkit2gtk4.1-devel`
+- **openSUSE** — `sudo zypper install gcc pkg-config gtk3-devel webkit2gtk3-devel`
 
 ```bash
-git clone https://github.com/Saif-Sakib/upsolve_tracker.git copperlit
+git clone https://github.com/Saif-Sakib/copperlit.git
 cd copperlit
 ./install.sh --from-source
 ```
@@ -56,7 +70,7 @@ This compiles the native binary, installs `copperlit` into `~/.local/bin/`, and 
 
 ### macOS (`Apple Silicon`)
 
-Download `copperlit-darwin-arm64.tar.gz` from **GitHub Releases**, extract, and run `./copperlit` (first launch on unsigned macOS binaries may require Right-Click → Open).
+Download `copperlit-darwin-arm64.tar.gz` from **GitHub Releases**, extract it, and run `./copperlit`. The current build produces an unsigned executable, which macOS may block on first launch.
 
 ### Linux Desktop Environment Tips
 
@@ -79,10 +93,9 @@ Download `copperlit-darwin-arm64.tar.gz` from **GitHub Releases**, extract, and 
 - **Pomodorolm-Style System Tray Watch & Floating HUD**:
   - Minimizing (`_`) or closing (`X`) hides the window to your system tray while keeping the watch running. **Left-click** toggles Show/Hide window (or Start/Pause timer if configured in Settings); **right-click** opens quick controls (*Show/Hide*, *Float HUD*, *Start/Pause*, *Save*, *Save & Mark Solved*, *Reset*, *Sync*, *Quit*).
   - **📌 Float Always-On-Top** shrinks the window into a compact `332×186` HUD above your code editor / browser.
-- **Offline-First Mobile PWA & Multi-Device Cloud Sync (works when PC is off!)**:
-  - **Cloud Sync (Private GitHub Gist)**: Click **📱** in the sidebar footer (or Settings → *Phone & Cloud Sync*) and connect a GitHub PAT (`gist` scope) to sync problems, study topics, sessions, goals, and deletions across your phone, Linux PC, and Windows PC through your own private GitHub Gist.
-  - **Offline-First Mobile App (`docs/`)**: Hosted over HTTPS via GitHub Pages (Repository **Settings → Pages → `main` / `/docs`** → `https://saif-sakib.github.io/upsolve_tracker/`). Scan the 1-tap QR code on your phone and **Install / Add to Home Screen** — it runs completely offline even when your PC is turned off, and automatically merges changes when back online.
-  - **LAN / Tailscale Live PC Remote**: Toggle the local server for live PC timer control over Wi-Fi or Tailscale (with automatic offline queue fallback if connection drops). If your desktop firewall blocks the port, open it once:
+- **Phone & Cloud Sync**
+  - **Cloud sync** — Connect a GitHub token with `gist` permission under **Settings → Phone & Cloud Sync**. Scan the desktop QR code and tap **Connect Cloud Sync** on your phone to sync problems, study topics, sessions, and the daily study target. Keep the pairing code and its URL private because both contain the token. Anyone with the secret Gist link can read its contents. [GitHub’s guide to secret Gists](https://docs.github.com/en/get-started/writing-on-github/editing-and-sharing-content-with-gists/creating-gists)
+  - **LAN or Tailscale remote** — Turn on the local server to control the PC timer and use its daily plan. An open phone tab can queue supported changes if the connection drops. The LAN connection uses HTTP. Use it on your trusted local network or via Tailscale. If a firewall blocks the connection, allow TCP port `18421` from your local network.
     - Ubuntu / Debian / Arch / Manjaro (`ufw`): `sudo ufw allow 18421/tcp`
     - Fedora / RHEL (`firewalld`): `sudo firewall-cmd --add-port=18421/tcp --permanent && sudo firewall-cmd --reload`
     - Windows (Admin PowerShell): `New-NetFirewallRule -DisplayName "Copperlit Remote" -Direction Inbound -LocalPort 18421 -Protocol TCP -Action Allow -Profile Private`

@@ -26,7 +26,7 @@ export function PhoneRemoteModal({
 
   const [ghToken, setGhToken] = useState('');
   const [gistId, setGistId] = useState('');
-  const [pwaUrl, setPwaUrl] = useState('https://saif-sakib.github.io/upsolve_tracker/');
+  const [pwaUrl, setPwaUrl] = useState('');
   const [cloudBusy, setCloudBusy] = useState(false);
 
   useEffect(() => {
@@ -48,6 +48,7 @@ export function PhoneRemoteModal({
   const token = status?.token || '';
   const pairUrl = status?.pairUrl || '';
   const cloudConnected = Boolean(cloudStatus?.connected);
+  const appLink = cloudStatus?.pwaUrl || '';
 
   const copyText = async (val: string, label: string) => {
     if (!val) return;
@@ -105,7 +106,7 @@ export function PhoneRemoteModal({
       onCloudStatusChange(next);
       setGhToken('');
       if (next.gistId) setGistId(next.gistId);
-      notifyToast(next.lastSyncSummary || 'Connected & synced with Private GitHub Gist.', 'ok', 'Cloud Sync Ready');
+      notifyToast(next.lastSyncSummary || 'Connected to GitHub Gist.', 'ok', 'Cloud Sync Ready');
     } catch (err: any) {
       notifyToast(err?.message || String(err), 'err', 'Cloud Sync Error');
     } finally {
@@ -188,15 +189,33 @@ export function PhoneRemoteModal({
         {tab === 'cloud' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <div class="field-help" style={{ lineHeight: 1.45 }}>
-              Works <strong>100% offline</strong> on your phone even when your PC is turned off, and syncs automatically across your phone &amp; other computers using your own <strong>Private GitHub Gist</strong>.
+              Anyone can use the mobile app without an account. Optional cloud sync uses your own GitHub account and stores data in a secret Gist that anyone with its link can read.
             </div>
+
+            {appLink.startsWith('https://') && (
+              <div class="field">
+                <label class="field-label" for="mobile-app-link">Shareable app link</label>
+                <div style={{ display: 'flex', gap: '0.45rem' }}>
+                  <input
+                    id="mobile-app-link"
+                    class="input mono"
+                    readOnly
+                    value={appLink}
+                    style={{ flex: 1, minWidth: 0 }}
+                    onClick={(e) => e.currentTarget.select()}
+                  />
+                  <button type="button" class="btn sm" onClick={() => void copyText(appLink, 'App link')}>Copy link</button>
+                  <button type="button" class="btn sm" onClick={() => void api.openExternalURL(appLink)}>Open app ↗</button>
+                </div>
+              </div>
+            )}
 
             {cloudConnected && cloudStatus ? (
               <>
                 <div style={{ padding: '0.75rem 0.85rem', borderRadius: '0.7rem', background: 'var(--surface-2)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <div style={{ fontSize: '0.84rem' }}>
-                      <strong>Private Gist:</strong>{' '}
+                      <strong>Secret Gist:</strong>{' '}
                       <span class="mono" style={{ color: 'var(--accent-fg)' }}>{cloudStatus.gistId.slice(0, 14)}…</span>
                       <div style={{ fontSize: '0.78rem', color: 'var(--ink-secondary)', marginTop: '0.15rem' }}>
                         {cloudStatus.lastSyncAt
@@ -229,7 +248,7 @@ export function PhoneRemoteModal({
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem', alignItems: 'center', padding: '0.85rem', borderRadius: '0.75rem', background: 'var(--surface-2)', border: '1px solid var(--border-subtle)' }}>
                     <img
                       src={cloudStatus.qrDataUrl}
-                      alt="Scan to pair phone with Private Cloud Sync"
+                      alt="Scan to pair your phone for cloud sync"
                       style={{
                         width: '13rem',
                         height: '13rem',
@@ -239,7 +258,7 @@ export function PhoneRemoteModal({
                       }}
                     />
                     <div style={{ fontSize: '0.81rem', color: 'var(--ink-secondary)', textAlign: 'center', lineHeight: 1.4 }}>
-                      Scan with your phone camera to open the HTTPS mobile app &amp; auto-pair. Tap <strong>Install / Add to Home Screen</strong> on your phone to use offline anywhere.
+                      Scan with your phone camera, then tap Connect Cloud Sync. Keep this QR code and link private because they contain your GitHub token.
                     </div>
                     <div style={{ display: 'flex', gap: '0.45rem', width: '100%' }}>
                       <input
@@ -258,9 +277,11 @@ export function PhoneRemoteModal({
 
                 <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'flex-end' }}>
                   <div class="field" style={{ flex: 1 }}>
-                    <label class="field-label">Hosted Mobile App URL (GitHub Pages)</label>
+                    <label class="field-label" for="cloud-pwa-url">Hosted Mobile App URL</label>
                     <input
+                      id="cloud-pwa-url"
                       class="input mono"
+                      type="url"
                       style={{ fontSize: '0.8rem' }}
                       value={pwaUrl}
                       onInput={(e) => setPwaUrl((e.target as HTMLInputElement).value)}
@@ -272,14 +293,14 @@ export function PhoneRemoteModal({
                 </div>
 
                 <div class="field-help" style={{ lineHeight: 1.4 }}>
-                  One-time GitHub setup: enable <strong>GitHub Pages → Deploy from branch <code>main</code> / folder <code>/docs</code></strong> in your repo settings so this HTTPS URL is live.
+                  Use the default Copperlit site or a trusted HTTPS copy that you host.
                 </div>
               </>
             ) : (
               <form onSubmit={handleConnectCloud} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
                 <div class="field">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <label class="field-label">GitHub Personal Access Token (PAT)</label>
+                    <label class="field-label" for="cloud-github-token">GitHub Personal Access Token (PAT)</label>
                     <button
                       type="button"
                       class="btn ghost sm"
@@ -290,19 +311,21 @@ export function PhoneRemoteModal({
                     </button>
                   </div>
                   <input
+                    id="cloud-github-token"
                     class="input mono"
                     type="password"
                     placeholder="ghp_... or github_pat_... (gist permission only)"
                     value={ghToken}
                     onInput={(e) => setGhToken((e.target as HTMLInputElement).value)}
                   />
-                  <span class="field-help">Stored securely in your OS keyring (never uploaded anywhere except GitHub Gists API).</span>
+                  <span class="field-help">Stored in the system keyring when available, with a local file as a fallback.</span>
                 </div>
 
                 <div class="form-grid">
                   <div class="field">
-                    <label class="field-label">Existing Gist ID (optional)</label>
+                    <label class="field-label" for="cloud-gist-id">Existing Gist ID (optional)</label>
                     <input
+                      id="cloud-gist-id"
                       class="input mono"
                       placeholder="Leave blank to auto-create/find"
                       value={gistId}
@@ -310,9 +333,11 @@ export function PhoneRemoteModal({
                     />
                   </div>
                   <div class="field">
-                    <label class="field-label">Mobile PWA URL (GitHub Pages)</label>
+                    <label class="field-label" for="cloud-pwa-url">Hosted Mobile App URL</label>
                     <input
+                      id="cloud-pwa-url"
                       class="input mono"
+                      type="url"
                       value={pwaUrl}
                       onInput={(e) => setPwaUrl((e.target as HTMLInputElement).value)}
                     />
@@ -326,7 +351,7 @@ export function PhoneRemoteModal({
                 )}
 
                 <button type="submit" class="btn primary" disabled={cloudBusy}>
-                  {cloudBusy ? 'Connecting & Syncing…' : 'Connect Private Cloud Sync'}
+                  {cloudBusy ? 'Connecting & Syncing…' : 'Connect Cloud Sync'}
                 </button>
               </form>
             )}

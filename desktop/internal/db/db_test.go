@@ -64,6 +64,37 @@ func TestResolveDataDirOverrides(t *testing.T) {
 	}
 }
 
+func TestUpgradeMigratesOldHostedPhoneURL(t *testing.T) {
+	for _, tc := range []struct{ saved, want string }{
+		{model.LegacyCloudPWAURL, model.DefaultCloudPWAURL},
+		{"https://example.com/phone/", "https://example.com/phone/"},
+	} {
+		dir := t.TempDir()
+		store, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := model.DefaultSettings()
+		cfg.CloudPWAURL = tc.saved
+		if _, err := store.SaveSettings(cfg); err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = reopened.Close() })
+		got, err := reopened.GetSettings()
+		if err != nil || got.CloudPWAURL != tc.want {
+			t.Fatalf("saved URL %q reopened as %q, want %q, error %v", tc.saved, got.CloudPWAURL, tc.want, err)
+		}
+	}
+}
+
 func TestStoreCRUDAndTimerState(t *testing.T) {
 	dir := t.TempDir()
 	store, err := Open(dir)
@@ -76,7 +107,8 @@ func TestStoreCRUDAndTimerState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSettings: %v", err)
 	}
-	if cfg.GoalDay != 2 || cfg.PlanOrder != model.PlanOrderNewest || cfg.UIZoom != 1.0 {
+	if cfg.GoalDay != 2 || cfg.PlanOrder != model.PlanOrderNewest || cfg.UIZoom != 1.0 ||
+		cfg.CloudPWAURL != model.DefaultCloudPWAURL {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 

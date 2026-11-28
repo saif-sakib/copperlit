@@ -73,15 +73,21 @@ func runSelfTest() error {
 		Title:     topic.Name,
 		Category:  topic.Category,
 		Color:     topic.Color,
-		StudyDate: time.Now().In(time.Local).Format("2006-01-02"),
+		StudyDate: planNow.Format("2006-01-02"),
 		Minutes:   30,
 	})
 	if err != nil {
 		return fmt.Errorf("add study session: %w", err)
 	}
-	topics, _ := store.ListStudyTopics()
-	sessions, _ := store.ListStudySessions()
-	st := stats.Compute(list, sessions, topics, cfg, "", time.Now())
+	topics, err := store.ListStudyTopics()
+	if err != nil {
+		return fmt.Errorf("list study topics: %w", err)
+	}
+	sessions, err := store.ListStudySessions()
+	if err != nil {
+		return fmt.Errorf("list study sessions: %w", err)
+	}
+	st := stats.Compute(list, sessions, topics, cfg, "", planNow)
 	if st.Pending != 1 {
 		return fmt.Errorf("expected 1 pending, got %d", st.Pending)
 	}
