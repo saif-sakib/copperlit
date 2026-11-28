@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS problems (
 	contest_name TEXT NOT NULL DEFAULT '',
 	contest_date TEXT NOT NULL DEFAULT '',
 	deadline TEXT NOT NULL DEFAULT '',
+	deadline_auto INTEGER NOT NULL DEFAULT 0,
 	status TEXT NOT NULL DEFAULT 'Todo',
 	solved_at TEXT NOT NULL DEFAULT '',
 	time_minutes INTEGER NOT NULL DEFAULT 0,
@@ -235,6 +236,11 @@ CREATE TABLE IF NOT EXISTS routine_minimum_days (
 	}
 
 	// Idempotent column migrations for existing databases.
+	if !s.hasColumn("problems", "deadline_auto") {
+		if _, err := s.db.Exec(`ALTER TABLE problems ADD COLUMN deadline_auto INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("migrate deadline_auto: %w", err)
+		}
+	}
 	if !s.hasColumn("settings", "minimize_to_tray") {
 		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN minimize_to_tray INTEGER NOT NULL DEFAULT 1`); err != nil {
 			return fmt.Errorf("migrate minimize_to_tray: %w", err)

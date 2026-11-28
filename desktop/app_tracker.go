@@ -130,17 +130,13 @@ func (a *App) Replan(order string, reshuffle bool) (int, error) {
 		}
 	}
 	seed, _ := a.store.GetMeta("shuffle_seed")
-	problems, err := a.store.ListProblems()
+	count, err := a.store.ScheduleDeadlines(cfg, seed, planner.ScheduleAll, time.Now())
 	if err != nil {
-		return 0, err
-	}
-	updates := planner.PlanDeadlines(problems, cfg, seed, true, time.Now())
-	if err := a.store.BulkUpdateDeadlines(updates); err != nil {
 		return 0, err
 	}
 	a.emitDataRefresh()
 	a.scheduleCloudSync()
-	return len(updates), nil
+	return count, nil
 }
 
 func (a *App) UpdateProblemStatus(key, status string) (model.Problem, error) {

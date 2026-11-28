@@ -63,15 +63,31 @@ func ParseDate(s string, loc *time.Location) (time.Time, bool) {
 	return t, true
 }
 
+type ScheduleMode uint8
+
+const (
+	ScheduleNew ScheduleMode = iota
+	ScheduleAll
+	// ScheduleRefill compacts automatically dated work when sync has left
+	// tomorrow empty. User-set dates and work already due stay in place.
+	ScheduleRefill
+)
+
 // PlanDeadlines returns a map of key -> YYYY-MM-DD deadline updates.
 // Solved and Skipped problems are never touched.
-func PlanDeadlines(problems []model.Problem, cfg model.Settings, seed string, replanAll bool, now time.Time) map[string]string {
+func PlanDeadlines(problems []model.Problem, cfg model.Settings, seed string, mode ScheduleMode, now time.Time) map[string]string {
 	perDay := cfg.GoalDay
 	if perDay < 1 {
 		perDay = 1
 	}
 	loc := now.Location()
 	today := StartOfDay(now)
+	firstDay := today.AddDate(0, 0, 1).Format("2006-01-02")
+	if mode == ScheduleRefill && slices.ContainsFunc(problems, func(p model.Problem) bool {
+		return p.Deadline == firstDay && (p.Status == model.StatusTodo || p.Status == model.StatusDoing)
+	}) {
+		mode = ScheduleNew
+	}
 
 	used := make(map[int]int)
 	type queueItem struct {
@@ -90,7 +106,9 @@ func PlanDeadlines(problems []model.Problem, cfg model.Settings, seed string, re
 		if p.Status != model.StatusTodo && p.Status != model.StatusDoing {
 			continue
 		}
-		if !replanAll {
+		canMove := mode == ScheduleAll ||
+			(mode == ScheduleRefill && p.DeadlineAuto && p.Deadline > firstDay)
+		if !canMove {
 			if due, ok := ParseDate(p.Deadline, loc); ok {
 				off := DayDiff(today, due)
 				if off >= 1 {

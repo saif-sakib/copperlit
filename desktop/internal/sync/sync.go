@@ -13,7 +13,6 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/codeforces"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/db"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
-	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/planner"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/secrets"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/vjudge"
 )
@@ -321,11 +320,10 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 
 	// 5. Two-way status reconciliation: mark Solved if AC on CF/Vjudge,
 	//    or revert falsely-Solved rows back to Todo if not solved on CF/Vjudge.
-	autoSolvedCount := 0
-	revertedCount := 0
+	var solvedMap map[string]string
+	var revertKeys []string
 	if cfg.AutoSolve {
-		solvedMap := make(map[string]string)
-		revertKeys := make([]string, 0)
+		solvedMap = make(map[string]string)
 		for _, row := range allProblems {
 			cfTS, solvedCF := lookupCFAC(row, acAt, acByName, siblings)
 			solvedVJ := vjSolved[row.Key]
@@ -345,27 +343,15 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 				revertKeys = append(revertKeys, row.Key)
 			}
 		}
-		autoSolvedCount, err = s.store.BulkMarkSolved(solvedMap)
-		if err != nil {
-			return model.SyncResult{}, err
-		}
-		revertedCount, err = s.store.BulkRevertToTodo(revertKeys)
-		if err != nil {
-			return model.SyncResult{}, err
-		}
 	}
 
-	// 6. Plan deadlines (includes newly reverted Todo rows)
-	allProblems, err = s.store.ListProblems()
+	// 6. Commit the status corrections and plan together.
+	seed, _ := s.store.GetMeta("shuffle_seed")
+	scheduledCount, err := s.store.ReconcileSyncedProblems(solvedMap, revertKeys, cfg, seed, time.Now())
 	if err != nil {
 		return model.SyncResult{}, err
 	}
-	seed, _ := s.store.GetMeta("shuffle_seed")
-	replanAll := cfg.PlanMode == model.PlanModeReplanAll
-	plannedMap := planner.PlanDeadlines(allProblems, cfg, seed, replanAll, time.Now())
-	if err := s.store.BulkUpdateDeadlines(plannedMap); err != nil {
-		return model.SyncResult{}, err
-	}
+	autoSolvedCount, revertedCount := len(solvedMap), len(revertKeys)
 
 	parts := make([]string, 0)
 	if addedCount > 0 {
@@ -386,8 +372,8 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 	if revertedCount > 0 {
 		parts = append(parts, fmt.Sprintf("%d marked todo", revertedCount))
 	}
-	if len(plannedMap) > 0 {
-		parts = append(parts, fmt.Sprintf("%d scheduled", len(plannedMap)))
+	if scheduledCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d scheduled", scheduledCount))
 	}
 	parts = append(parts, warnings...)
 
@@ -406,7 +392,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		Refreshed:  refreshedCount,
 		AutoSolved: autoSolvedCount,
 		Reverted:   revertedCount,
-		Scheduled:  len(plannedMap),
+		Scheduled:  scheduledCount,
 		Warnings:   warnings,
 		Summary:    summary,
 		LastSyncAt: nowStr,

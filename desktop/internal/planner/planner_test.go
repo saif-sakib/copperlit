@@ -38,7 +38,7 @@ func TestPlanDeadlinesNewOnlyVsReplanAll(t *testing.T) {
 	}
 
 	// new_only: tomorrow (2026-11-28) already has 2 problems booked, so new ones start at 2026-11-29
-	updates := PlanDeadlines(problems, cfg, "", false, now)
+	updates := PlanDeadlines(problems, cfg, "", ScheduleNew, now)
 	if len(updates) != 2 {
 		t.Fatalf("expected 2 updates in new_only, got %d: %+v", len(updates), updates)
 	}
@@ -50,7 +50,7 @@ func TestPlanDeadlinesNewOnlyVsReplanAll(t *testing.T) {
 	}
 
 	// replan_all: Doing goes first on 2026-11-28 alongside newest contest (101#D), then 100#C/D on 2026-11-29
-	replan := PlanDeadlines(problems, cfg, "", true, now)
+	replan := PlanDeadlines(problems, cfg, "", ScheduleAll, now)
 	if len(replan) != 4 {
 		t.Fatalf("expected 4 updates in replan_all, got %d", len(replan))
 	}
@@ -74,7 +74,7 @@ func TestPlanDeadlinesHardFirst(t *testing.T) {
 		{Key: "3#C", Rating: 0, ContestDate: "2026-11-01", Status: model.StatusTodo},
 	}
 
-	updates := PlanDeadlines(problems, cfg, "", true, now)
+	updates := PlanDeadlines(problems, cfg, "", ScheduleAll, now)
 	if updates["2#D"] != "2026-11-28" || updates["1#C"] != "2026-11-29" || updates["3#C"] != "2026-11-30" {
 		t.Fatalf("unexpected hard-first order (unrated must be last): %+v", updates)
 	}

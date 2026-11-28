@@ -99,6 +99,8 @@ type Problem struct {
 	ContestURL  string   `json:"contestUrl"`
 	CreatedAt   string   `json:"createdAt"`
 	UpdatedAt   string   `json:"updatedAt"`
+
+	DeadlineAuto bool `json:"-"` // Assigned by this device's planner
 }
 
 type Settings struct {

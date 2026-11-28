@@ -52,15 +52,17 @@ func runSelfTest() error {
 	if err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
+	planNow := time.Now()
+	if _, err := store.ScheduleDeadlines(cfg, "", planner.ScheduleAll, planNow); err != nil {
+		return fmt.Errorf("plan: %w", err)
+	}
 	list, err := store.ListProblems()
 	if err != nil {
 		return fmt.Errorf("list: %w", err)
 	}
-	deadlines := planner.PlanDeadlines(list, cfg, "", true, time.Now())
-	if err := store.BulkUpdateDeadlines(deadlines); err != nil {
-		return fmt.Errorf("plan: %w", err)
+	if len(list) != 1 || list[0].Deadline != planNow.AddDate(0, 0, 1).Format("2006-01-02") {
+		return fmt.Errorf("expected the plan to start tomorrow")
 	}
-	list, _ = store.ListProblems()
 	topic, err := store.CreateStudyTopic("Backend Study Test", "Engineering", "#38bdf8")
 	if err != nil {
 		return fmt.Errorf("create study topic: %w", err)

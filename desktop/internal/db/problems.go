@@ -8,22 +8,26 @@ import (
 	"time"
 
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
+	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/planner"
 )
 
 const problemColumns = `key, contest_id, idx, name, rating, contest_name, contest_date, deadline,
-       status, solved_at, time_minutes, source, tags_json, notes, created_at, updated_at`
+       status, solved_at, time_minutes, source, tags_json, notes, created_at, updated_at, deadline_auto`
+
+const selectPendingProblems = `SELECT ` + problemColumns + ` FROM problems WHERE status IN (?, ?)`
 
 func (s *Store) ListProblems() ([]model.Problem, error) {
-	return s.listProblems(`SELECT ` + problemColumns + ` FROM problems`)
+	return listProblems(s.db, `SELECT `+problemColumns+` FROM problems`)
 }
 
 func (s *Store) ListPendingProblems() ([]model.Problem, error) {
-	return s.listProblems(`SELECT `+problemColumns+` FROM problems WHERE status IN (?, ?)`,
-		model.StatusTodo, model.StatusDoing)
+	return listProblems(s.db, selectPendingProblems, model.StatusTodo, model.StatusDoing)
 }
 
-func (s *Store) listProblems(query string, args ...any) ([]model.Problem, error) {
-	rows, err := s.db.Query(query, args...)
+func listProblems(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, query string, args ...any) ([]model.Problem, error) {
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list problems: %w", err)
 	}
@@ -57,7 +61,7 @@ func scanProblem(r rowScanner) (model.Problem, error) {
 	err := r.Scan(
 		&p.Key, &p.ContestID, &p.Index, &p.Name, &p.Rating, &p.ContestName, &p.ContestDate,
 		&p.Deadline, &p.Status, &p.SolvedAt, &p.TimeMinutes, &p.Source, &tagsJSON, &p.Notes,
-		&p.CreatedAt, &p.UpdatedAt,
+		&p.CreatedAt, &p.UpdatedAt, &p.DeadlineAuto,
 	)
 	if err != nil {
 		return model.Problem{}, err
@@ -154,6 +158,7 @@ ON CONFLICT(key) DO UPDATE SET
 	rating = excluded.rating,
 	contest_name = excluded.contest_name,
 	contest_date = excluded.contest_date,
+	deadline_auto = CASE WHEN problems.deadline = excluded.deadline THEN problems.deadline_auto ELSE 0 END,
 	deadline = excluded.deadline,
 	status = excluded.status,
 	solved_at = excluded.solved_at,
@@ -243,10 +248,12 @@ func (s *Store) UpdateProblemDetails(key, notes, deadline string, timeMinutes in
 		solvedAt = ""
 	}
 	now := time.Now()
+	deadline = strings.TrimSpace(deadline)
+	deadlineAuto := cur.DeadlineAuto && deadline == cur.Deadline
 	updated, err := scanProblem(tx.QueryRow(`
-UPDATE problems SET notes = ?, deadline = ?, time_minutes = ?, status = ?, solved_at = ?, updated_at = ?
+UPDATE problems SET notes = ?, deadline = ?, deadline_auto = ?, time_minutes = ?, status = ?, solved_at = ?, updated_at = ?
 WHERE key = ? RETURNING `+problemColumns,
-		notes, strings.TrimSpace(deadline), timeMinutes, status, solvedAt, now.UTC().Format(time.RFC3339Nano), key))
+		notes, deadline, deadlineAuto, timeMinutes, status, solvedAt, now.UTC().Format(time.RFC3339Nano), key))
 	if err != nil {
 		return model.Problem{}, err
 	}
@@ -311,29 +318,44 @@ func (s *Store) DeleteProblem(key string) error {
 	return tx.Commit()
 }
 
-func (s *Store) BulkUpdateDeadlines(deadlines map[string]string) error {
-	if len(deadlines) == 0 {
-		return nil
-	}
+// ScheduleDeadlines reads and writes the plan in one transaction so a manual
+// edit or a status change cannot be overwritten using an outdated snapshot.
+func (s *Store) ScheduleDeadlines(cfg model.Settings, seed string, mode planner.ScheduleMode, now time.Time) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	stmt, err := tx.Prepare(`UPDATE problems SET deadline = ?, updated_at = ? WHERE key = ?`)
+	count, err := scheduleDeadlines(tx, cfg, seed, mode, now)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	return count, tx.Commit()
+}
+
+func scheduleDeadlines(tx *sql.Tx, cfg model.Settings, seed string, mode planner.ScheduleMode, now time.Time) (int, error) {
+	pending, err := listProblems(tx, selectPendingProblems, model.StatusTodo, model.StatusDoing)
+	if err != nil {
+		return 0, err
+	}
+	deadlines := planner.PlanDeadlines(pending, cfg, seed, mode, now)
+	if len(deadlines) == 0 {
+		return 0, nil
+	}
+
+	stmt, err := tx.Prepare(`UPDATE problems SET deadline = ?, deadline_auto = 1, updated_at = ? WHERE key = ?`)
+	if err != nil {
+		return 0, err
 	}
 	defer stmt.Close()
 
-	now := time.Now().UTC().Format(time.RFC3339)
+	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	for key, dl := range deadlines {
-		if _, err := stmt.Exec(dl, now, key); err != nil {
-			return err
+		if _, err := stmt.Exec(dl, updatedAt, key); err != nil {
+			return 0, err
 		}
 	}
-	return tx.Commit()
+	return len(deadlines), nil
 }
 
 type MetadataPatch struct {
@@ -363,7 +385,7 @@ WHERE key = ?`)
 	}
 	defer stmt.Close()
 
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, p := range patches {
 		tagsBytes, _ := json.Marshal(nonNilSlice(p.Tags))
 		if _, err := stmt.Exec(p.Name, p.Rating, p.ContestName, p.ContestDate, string(tagsBytes), now, p.Key); err != nil {
@@ -376,58 +398,49 @@ WHERE key = ?`)
 	return len(patches), nil
 }
 
-func (s *Store) BulkMarkSolved(solvedTimes map[string]string) (int, error) {
-	if len(solvedTimes) == 0 {
-		return 0, nil
-	}
+// ReconcileSyncedProblems corrects statuses and updates the schedule together.
+func (s *Store) ReconcileSyncedProblems(solvedTimes map[string]string, revertKeys []string, cfg model.Settings, seed string, now time.Time) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.Prepare(`UPDATE problems SET status = ?, solved_at = ?, updated_at = ? WHERE key = ?`)
-	if err != nil {
-		return 0, err
-	}
-	defer stmt.Close()
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	for key, ts := range solvedTimes {
-		if _, err := stmt.Exec(model.StatusSolved, ts, now, key); err != nil {
+	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	if len(solvedTimes) > 0 {
+		stmt, err := tx.Prepare(`UPDATE problems SET status = ?, solved_at = ?, updated_at = ? WHERE key = ?`)
+		if err != nil {
 			return 0, err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return len(solvedTimes), nil
-}
-
-func (s *Store) BulkRevertToTodo(keys []string) (int, error) {
-	if len(keys) == 0 {
-		return 0, nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	stmt, err := tx.Prepare(`UPDATE problems SET status = ?, solved_at = '', updated_at = ? WHERE key = ?`)
-	if err != nil {
-		return 0, err
-	}
-	defer stmt.Close()
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, key := range keys {
-		if _, err := stmt.Exec(model.StatusTodo, now, key); err != nil {
-			return 0, err
+		defer stmt.Close()
+		for key, solvedAt := range solvedTimes {
+			if _, err := stmt.Exec(model.StatusSolved, solvedAt, updatedAt, key); err != nil {
+				return 0, err
+			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if len(revertKeys) > 0 {
+		stmt, err := tx.Prepare(`UPDATE problems SET status = ?, solved_at = '', updated_at = ? WHERE key = ?`)
+		if err != nil {
+			return 0, err
+		}
+		defer stmt.Close()
+		for _, key := range revertKeys {
+			if _, err := stmt.Exec(model.StatusTodo, updatedAt, key); err != nil {
+				return 0, err
+			}
+		}
+	}
+
+	mode := planner.ScheduleNew
+	if cfg.PlanMode == model.PlanModeReplanAll {
+		mode = planner.ScheduleAll
+	} else if len(solvedTimes) > 0 {
+		mode = planner.ScheduleRefill
+	}
+	count, err := scheduleDeadlines(tx, cfg, seed, mode, now)
+	if err != nil {
 		return 0, err
 	}
-	return len(keys), nil
+	return count, tx.Commit()
 }

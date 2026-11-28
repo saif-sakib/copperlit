@@ -13,6 +13,7 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/codeforces"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/db"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
+	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/planner"
 )
 
 func TestSyncTwoWayReconciliation(t *testing.T) {
@@ -144,6 +145,77 @@ func TestSyncTwoWayReconciliation(t *testing.T) {
 	}
 	if contests.Load() != 1 || catalog.Load() != 1 || history.Load() != 2 {
 		t.Fatalf("warm sync should reuse catalogs and reload verdicts: contests=%d problems=%d history=%d", contests.Load(), catalog.Load(), history.Load())
+	}
+}
+
+func TestSyncRefillsTomorrowWhenReplannedProblemsWereAlreadySolved(t *testing.T) {
+	now := time.Now()
+	date := func(days int) string { return now.AddDate(0, 0, days).Format("2006-01-02") }
+	responses := map[string]any{
+		"/api/contest.list":        []codeforces.Contest{},
+		"/api/problemset.problems": map[string]any{"problems": []codeforces.Problem{}},
+		"/api/user.status": []codeforces.Submission{
+			{ID: 1, CreationTimeSeconds: now.AddDate(0, 0, -1).Unix(), Verdict: "OK",
+				Problem: codeforces.Problem{ContestID: 2000, Index: "C"}},
+		},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if response, ok := responses[r.URL.Path]; ok {
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "OK", "result": response})
+		} else {
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cfg := model.DefaultSettings()
+	cfg.Handle, cfg.GoalDay, cfg.PlanOrder = "tester", 1, model.PlanOrderEasy
+	if _, err := store.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	problems := []model.Problem{
+		{Key: "2000#C", ContestID: 2000, Index: "C", Rating: 1200, Status: model.StatusTodo},
+		{Key: "2000#D", ContestID: 2000, Index: "D", Rating: 1400, Status: model.StatusTodo},
+		{Key: "2001#C", ContestID: 2001, Index: "C", Rating: 1600, Status: model.StatusTodo},
+	}
+	if _, err := store.InsertProblemsIgnore(problems); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ScheduleDeadlines(cfg, "", planner.ScheduleAll, now); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.GetProblem("2000#D")
+	if err != nil || pending.Deadline != date(2) || !pending.DeadlineAuto {
+		t.Fatalf("expected second problem on day two before sync, got %+v, %v", pending, err)
+	}
+	if _, err := store.UpdateProblemDetails("2001#C", "Pinned for later", date(8), 0, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(store, &codeforces.Client{BaseURL: srv.URL, HTTP: srv.Client()}, nil)
+	res, err := svc.SyncNow(nil)
+	if err != nil || res.AutoSolved != 1 || res.Scheduled != 1 {
+		t.Fatalf("expected one solve and one deadline refill, got %+v, %v", res, err)
+	}
+	solved, err := store.GetProblem("2000#C")
+	if err != nil || solved.Status != model.StatusSolved || solved.Deadline != date(1) {
+		t.Fatalf("expected sync to keep the solved row's date, got %+v, %v", solved, err)
+	}
+	pending, err = store.GetProblem("2000#D")
+	if err != nil || pending.Deadline != date(1) || !pending.DeadlineAuto {
+		t.Fatalf("expected first pending problem tomorrow, got %+v, %v", pending, err)
+	}
+	pinned, err := store.GetProblem("2001#C")
+	if err != nil || pinned.Deadline != date(8) || pinned.DeadlineAuto || pinned.Notes != "Pinned for later" {
+		t.Fatalf("manual deadline should remain in place, got %+v, %v", pinned, err)
+	}
+	if next, err := svc.SyncNow(nil); err != nil || next.Scheduled != 0 {
+		t.Fatalf("expected no deadline changes on retry, got %+v, %v", next, err)
 	}
 }
 
