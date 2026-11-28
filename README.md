@@ -103,12 +103,6 @@ Download `copperlit-darwin-arm64.tar.gz` from **GitHub Releases**, extract it, a
 
 ---
 
-## Google Sheets + Apps Script Edition (Legacy / Standalone)
-
-The original spreadsheet edition is archived in [legacy/google-sheets/](legacy/google-sheets/README.md) with its `clasp` setup instructions if you prefer a zero-install Google Sheets version.
-
----
-
 ## How Dates & Color Coding Work
 
 - **"Do By" is the day you plan to solve that problem.** Problems are handed out from tomorrow forward at your daily pace (`Problems per day`), with **In Progress** problems jumping to the front.

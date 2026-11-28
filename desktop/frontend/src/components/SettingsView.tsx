@@ -421,7 +421,7 @@ export function SettingsView({
               class="btn"
               onClick={async () => {
                 try {
-                  const res = await api.importSheetsCSV();
+                  const res = await api.importProblemsCSV();
                   if (res.imported > 0 || res.skipped > 0) {
                     notifyToast(`Imported ${res.imported} problems (${res.skipped} skipped)`, 'ok', 'Sheets CSV Imported');
                   }
@@ -430,7 +430,7 @@ export function SettingsView({
                 }
               }}
             >
-              📥 Import Google Sheets CSV
+              📥 Import Problems CSV
             </button>
 
             <button

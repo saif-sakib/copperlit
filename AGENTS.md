@@ -25,7 +25,6 @@ Token-efficient guide for coding agents. Primary target is **`desktop/`** (Go 1.
 | GitHub Pages Mobile PWA (**canonical source** -> `make sync-pwa`) | `docs/{index.html,app.css,sync.js,app.js,sw.js,manifest.webmanifest,icon.png}` |
 | Desktop UI (Preact + TypeScript + Vite) | `desktop/frontend/src/{App.tsx,api.ts,types.ts,styles/app.css,components/}` |
 | Build, install, Windows resources, CI releases | `Makefile`, `install.sh`, `install.ps1`, `desktop/{build,winres}/`, `.github/workflows/release.yml` |
-| Google Sheets + Apps Script edition (archived) | `legacy/google-sheets/` (**leave untouched** unless explicitly asked) |
 
 ---
 

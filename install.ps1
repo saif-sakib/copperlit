@@ -100,7 +100,7 @@ try {
       $env:CGO_ENABLED = "0"
       $env:GOOS = "windows"
       $env:GOARCH = $GoArch
-      go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o $StagedExe .
+      go build -tags "desktop,production" -ldflags "-s -w -H=windowsgui" -o $StagedExe .
       if ($LASTEXITCODE -ne 0) { throw "go build failed" }
     } finally {
       $env:CGO_ENABLED = $PreviousCGO

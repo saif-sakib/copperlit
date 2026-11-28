@@ -102,7 +102,7 @@ interface WailsApp {
   ExportBackupJSON(): Promise<string>;
   ImportBackupJSON(): Promise<ImportResult>;
   ExportProblemsCSV(): Promise<string>;
-  ImportSheetsCSV(): Promise<ImportResult>;
+  ImportProblemsCSV(): Promise<ImportResult>;
   OpenDataFolder(): Promise<void>;
 }
 
@@ -222,7 +222,7 @@ export const api = {
   exportBackupJSON: () => backend().ExportBackupJSON(),
   importBackupJSON: () => backend().ImportBackupJSON(),
   exportProblemsCSV: () => backend().ExportProblemsCSV(),
-  importSheetsCSV: () => backend().ImportSheetsCSV(),
+  importProblemsCSV: () => backend().ImportProblemsCSV(),
   openDataFolder: () => backend().OpenDataFolder(),
 };
 

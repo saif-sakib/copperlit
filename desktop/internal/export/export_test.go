@@ -9,7 +9,7 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 )
 
-func TestExportAndImportSheetsCSV(t *testing.T) {
+func TestExportAndImportProblemsCSV(t *testing.T) {
 	store, err := db.Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -21,9 +21,9 @@ Competitive Fishing,1800,Ed Round 172,C,2024-12-02,2026-11-28,In Progress,,45 m,
 Digital String Maximization,1300,Round 991,D,2024-12-05,2026-11-27,Solved,2026-11-26 20:15,30 m,Codeforces,greedy,Done,2050#D
 `
 	now := time.Date(2026, 11, 27, 10, 0, 0, 0, time.Local)
-	res, err := ImportSheetsCSV(store, []byte(csvData), now)
+	res, err := ImportProblemsCSV(store, []byte(csvData), now)
 	if err != nil || res.Imported != 2 {
-		t.Fatalf("ImportSheetsCSV: res=%+v err=%v", res, err)
+		t.Fatalf("ImportProblemsCSV: res=%+v err=%v", res, err)
 	}
 
 	list, err := store.ListProblems()

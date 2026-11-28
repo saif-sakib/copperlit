@@ -184,11 +184,11 @@ jobs:
           }
 
           $env:GOARCH = "amd64"
-          go build -tags "desktop,production" -ldflags=$LinkFlags -o out/copperlit-windows-amd64.exe .
+          go build -tags "desktop,production" -ldflags "$LinkFlags" -o out/copperlit-windows-amd64.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $env:GOARCH = "arm64"
-          go build -tags "desktop,production" -ldflags=$LinkFlags -o out/copperlit-windows-arm64.exe .
+          go build -tags "desktop,production" -ldflags "$LinkFlags" -o out/copperlit-windows-arm64.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $p = Start-Process -FilePath (Resolve-Path out/copperlit-windows-amd64.exe) -ArgumentList '--self-test' -Wait -PassThru

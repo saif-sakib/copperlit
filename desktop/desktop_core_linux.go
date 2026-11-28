@@ -140,7 +140,7 @@ func desktopMethods(a *App) map[string]any {
 		"ExportBackupJSON":        a.ExportBackupJSON,
 		"ImportBackupJSON":        a.ImportBackupJSON,
 		"ExportProblemsCSV":       a.ExportProblemsCSV,
-		"ImportSheetsCSV":         a.ImportSheetsCSV,
+		"ImportProblemsCSV":       a.ImportProblemsCSV,
 		"OpenDataFolder":          a.OpenDataFolder,
 	}
 }

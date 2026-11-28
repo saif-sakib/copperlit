@@ -371,9 +371,9 @@ func (a *App) ExportProblemsCSV() (string, error) {
 	return path, nil
 }
 
-func (a *App) ImportSheetsCSV() (model.ImportResult, error) {
+func (a *App) ImportProblemsCSV() (model.ImportResult, error) {
 	dialog, err := a.applyWindow(WindowCommand{Kind: windowOpenFile, Open: runtime.OpenDialogOptions{
-		Title:   "Import Google Sheets CSV",
+		Title:   "Import Problems (CSV)",
 		Filters: []runtime.FileFilter{{DisplayName: "CSV Files", Pattern: "*.csv"}},
 	}})
 	path := dialog.Path
@@ -384,7 +384,7 @@ func (a *App) ImportSheetsCSV() (model.ImportResult, error) {
 	if err != nil {
 		return model.ImportResult{}, err
 	}
-	res, err := export.ImportSheetsCSV(a.store, data, time.Now())
+	res, err := export.ImportProblemsCSV(a.store, data, time.Now())
 	if err == nil && res.Imported > 0 {
 		a.ensureDefaultTimerSelection()
 		a.emitTimerSnapshot()

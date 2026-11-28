@@ -190,7 +190,7 @@ var (
 	keyRe    = regexp.MustCompile(`^(\d+)#([A-Z0-9]+)$`)
 )
 
-func ImportSheetsCSV(store *db.Store, raw []byte, now time.Time) (model.ImportResult, error) {
+func ImportProblemsCSV(store *db.Store, raw []byte, now time.Time) (model.ImportResult, error) {
 	r := csv.NewReader(bytes.NewReader(raw))
 	r.FieldsPerRecord = -1
 	header, err := r.Read()
