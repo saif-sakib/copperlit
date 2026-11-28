@@ -4,9 +4,7 @@ import (
 	"embed"
 	"flag"
 	"fmt"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/db"
@@ -14,11 +12,6 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/planner"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/stats"
-	"github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
-	"github.com/wailsapp/wails/v2/pkg/options/linux"
-	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
 //go:embed all:frontend/dist
@@ -102,6 +95,7 @@ func runSelfTest() error {
 func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	selfTest := flag.Bool("self-test", false, "Run local database, planner, and stats self-test and exit")
+	windowProcess := flag.Bool("desktop-window", false, "Internal desktop window process")
 	flag.Parse()
 
 	if *showVersion {
@@ -117,60 +111,7 @@ func main() {
 		return
 	}
 
-	store, err := db.Open("")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to open tracker database: %v\n", err)
-		os.Exit(1)
-	}
-
-	winTheme := windows.Dark
-	if cfg, err := store.GetSettings(); err == nil && cfg.Theme == "light" {
-		winTheme = windows.Light
-	}
-
-	distFS, err := fs.Sub(assets, "frontend/dist")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to load embedded assets: %v\n", err)
-		os.Exit(1)
-	}
-
-	app := NewApp(store, appIconPNG)
-
-	err = wails.Run(&options.App{
-		Title:     "Upsolve Tracker",
-		Width:     1180,
-		Height:    720,
-		MinWidth:  680,
-		MinHeight: 480,
-		AssetServer: &assetserver.Options{
-			Assets: distFS,
-		},
-		BackgroundColour: &options.RGBA{R: 13, G: 17, B: 23, A: 255},
-		OnStartup:        app.startup,
-		OnBeforeClose:    app.beforeClose,
-		OnShutdown:       app.shutdown,
-		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId:               "upsolve_tracker_saif_sakib",
-			OnSecondInstanceLaunch: app.onSecondInstanceLaunch,
-		},
-		Bind: []interface{}{
-			app,
-		},
-		Linux: &linux.Options{
-			Icon:                appIconPNG,
-			ProgramName:         "upsolve-tracker",
-			WebviewGpuPolicy:    linux.WebviewGpuPolicyOnDemand,
-			WindowIsTranslucent: false,
-		},
-		Windows: &windows.Options{
-			WebviewUserDataPath:  filepath.Join(store.DataDir(), "webview2"),
-			Theme:                winTheme,
-			DisablePinchZoom:     true,
-			IsZoomControlEnabled: false,
-			WindowClassName:      "UpsolveTrackerWindow",
-		},
-	})
-	if err != nil {
+	if err := runPlatformDesktop(*windowProcess); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

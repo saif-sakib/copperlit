@@ -5,6 +5,34 @@ export type PlanOrder = 'newest' | 'hard' | 'easy' | 'random';
 export type SortBy = 'priority' | 'deadline' | 'rating_asc' | 'rating_desc' | 'newest';
 export type ThemeMode = 'dark' | 'light';
 export type TimerKind = 'problem' | 'topic';
+
+export type RoutineKind = 'study' | 'solves' | 'problem' | 'task';
+export type RoutineCheckIn = '' | 'done' | 'skip';
+
+export interface RoutineGoal {
+  id: string;
+  title: string;
+  kind: RoutineKind;
+  refKey: string;
+  target: number;
+  minimum: number;
+  startDate: string;
+  weekdays: number;
+}
+
+export interface RoutineItem extends RoutineGoal {
+  progress: number;
+  effectiveGoal: number;
+  skipped: boolean;
+  missingTarget: boolean;
+}
+
+export interface RoutineDay {
+  date: string;
+  minimumDay: boolean;
+  items: RoutineItem[];
+  goals: RoutineGoal[];
+}
 export type TrayClickAction = 'toggle_window' | 'toggle_timer';
 
 export interface Problem {

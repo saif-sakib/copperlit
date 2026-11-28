@@ -97,20 +97,16 @@ func (a *App) SyncNow() (model.SyncResult, error) {
 	}
 	defer a.cfSyncInFlight.Store(false)
 	res, err := a.syncer.SyncNow(func(stage, message string) {
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "sync:progress", model.SyncProgress{Stage: stage, Message: message})
-		}
+		a.emitUI("sync:progress", model.SyncProgress{Stage: stage, Message: message})
 	})
 	if err == nil {
 		a.finishCodeforcesSync(res)
 		a.scheduleCloudSync()
 	}
-	if a.ctx != nil {
-		if err != nil {
-			runtime.EventsEmit(a.ctx, "sync:error", err.Error())
-		} else {
-			runtime.EventsEmit(a.ctx, "sync:completed", res)
-		}
+	if err != nil {
+		a.emitUI("sync:error", err.Error())
+	} else {
+		a.emitUI("sync:completed", res)
 	}
 	return res, err
 }
@@ -270,7 +266,7 @@ func (a *App) SaveSettings(cfg model.Settings) (model.Settings, error) {
 	cfg.RemoteEnabled, cfg.RemotePort = prev.RemoteEnabled, prev.RemotePort
 	saved, err := a.store.SaveSettings(cfg)
 	if err == nil {
-		a.minimizeToTray.Store(saved.MinimizeToTray)
+		a.setMinimizeToTray(saved.MinimizeToTray)
 		if saved.PlanOrder != prev.PlanOrder || saved.GoalDay != prev.GoalDay ||
 			saved.GoalWeek != prev.GoalWeek || saved.GoalStudyMin != prev.GoalStudyMin {
 			a.emitDataRefresh()
@@ -304,14 +300,12 @@ func (a *App) DisconnectVjudge() error {
 }
 
 func (a *App) ExportBackupJSON() (string, error) {
-	if a.ctx == nil {
-		return "", fmt.Errorf("window not ready")
-	}
-	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+	dialog, err := a.applyWindow(WindowCommand{Kind: windowSaveFile, Save: runtime.SaveDialogOptions{
 		Title:           "Export Upsolve Tracker Backup (JSON)",
 		DefaultFilename: "upsolve-tracker-backup-" + time.Now().Format("2006-01-02") + ".json",
 		Filters:         []runtime.FileFilter{{DisplayName: "JSON Files", Pattern: "*.json"}},
-	})
+	}})
+	path := dialog.Path
 	if err != nil || path == "" {
 		return "", err
 	}
@@ -326,13 +320,11 @@ func (a *App) ExportBackupJSON() (string, error) {
 }
 
 func (a *App) ImportBackupJSON() (model.ImportResult, error) {
-	if a.ctx == nil {
-		return model.ImportResult{}, fmt.Errorf("window not ready")
-	}
-	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	dialog, err := a.applyWindow(WindowCommand{Kind: windowOpenFile, Open: runtime.OpenDialogOptions{
 		Title:   "Import Upsolve Tracker Backup (JSON)",
 		Filters: []runtime.FileFilter{{DisplayName: "JSON Files", Pattern: "*.json"}},
-	})
+	}})
+	path := dialog.Path
 	if err != nil || path == "" {
 		return model.ImportResult{}, err
 	}
@@ -343,8 +335,8 @@ func (a *App) ImportBackupJSON() (model.ImportResult, error) {
 	res, err := export.ImportJSON(a.store, data)
 	if res.SettingsRestored {
 		if cfg, cfgErr := a.store.GetSettings(); cfgErr == nil {
-			a.minimizeToTray.Store(cfg.MinimizeToTray)
-			runtime.EventsEmit(a.ctx, "settings:changed", cfg)
+			a.setMinimizeToTray(cfg.MinimizeToTray)
+			a.emitUI("settings:changed", cfg)
 		}
 	}
 	if res.Imported > 0 || res.SettingsRestored {
@@ -357,14 +349,12 @@ func (a *App) ImportBackupJSON() (model.ImportResult, error) {
 }
 
 func (a *App) ExportProblemsCSV() (string, error) {
-	if a.ctx == nil {
-		return "", fmt.Errorf("window not ready")
-	}
-	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+	dialog, err := a.applyWindow(WindowCommand{Kind: windowSaveFile, Save: runtime.SaveDialogOptions{
 		Title:           "Export Problems (CSV)",
 		DefaultFilename: "upsolve-tracker-" + time.Now().Format("2006-01-02") + ".csv",
 		Filters:         []runtime.FileFilter{{DisplayName: "CSV Files", Pattern: "*.csv"}},
-	})
+	}})
+	path := dialog.Path
 	if err != nil || path == "" {
 		return "", err
 	}
@@ -386,13 +376,11 @@ func (a *App) ExportProblemsCSV() (string, error) {
 }
 
 func (a *App) ImportSheetsCSV() (model.ImportResult, error) {
-	if a.ctx == nil {
-		return model.ImportResult{}, fmt.Errorf("window not ready")
-	}
-	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	dialog, err := a.applyWindow(WindowCommand{Kind: windowOpenFile, Open: runtime.OpenDialogOptions{
 		Title:   "Import Google Sheets Upsolve Tracker CSV",
 		Filters: []runtime.FileFilter{{DisplayName: "CSV Files", Pattern: "*.csv"}},
-	})
+	}})
+	path := dialog.Path
 	if err != nil || path == "" {
 		return model.ImportResult{}, err
 	}

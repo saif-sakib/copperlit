@@ -152,6 +152,8 @@ let lanOnline = false;
 let lanPoll = null;
 let lanPollAgain = false;
 let lanPollTimeout;
+let phoneRoutineKey = '';
+let phoneRoutineRequest = '';
 let clockTimeout;
 let cloudDirty = true;
 let activeTab = 'timer';
@@ -529,6 +531,7 @@ async function pollLANOnce() {
       Object.assign(lanState, live);
       cacheLANTimer(live);
       if (changed || !wasLive) renderAll();
+      else if (activeTab === 'today') void refreshPhoneRoutine();
       return;
     }
     cacheLANState(pushed || await lanFetch('/api/state'));
@@ -940,7 +943,108 @@ function renderTimer() {
   renderClock(snap);
 }
 
+function phoneRoutineVersion() {
+  return isUsingLiveLAN() && typeof lanState.routineRevision === 'number'
+    ? `${lanState.dataVersion}/${lanState.routineRevision}/${todayISO()}` : '';
+}
+
+async function refreshPhoneRoutine() {
+  const key = phoneRoutineVersion();
+  const section = $('phone-routine');
+  if (!key) {
+    section.classList.add('hidden');
+    phoneRoutineKey = '';
+    return;
+  }
+  if (key === phoneRoutineKey || key === phoneRoutineRequest) return;
+  phoneRoutineRequest = key;
+  try {
+    const plan = await lanFetch('/api/routine?date=' + todayISO());
+    if (phoneRoutineVersion() !== key || activeTab !== 'today') return;
+    phoneRoutineKey = key;
+    renderPhoneRoutine(plan);
+  } catch {
+    if (phoneRoutineVersion() === key) section.classList.add('hidden');
+  } finally {
+    if (phoneRoutineRequest === key) phoneRoutineRequest = '';
+  }
+}
+
+function renderPhoneRoutine(plan) {
+  const section = $('phone-routine');
+  section.classList.toggle('hidden', !plan.items.length);
+  const content = $('phone-routine-content');
+  content.replaceChildren();
+  if (!plan.items.length) return;
+
+  const run = async (path, payload, control, openTimer = false) => {
+    control.disabled = true;
+    try {
+      await lanFetch(path, { method: 'POST', body: JSON.stringify(payload) });
+      phoneRoutineKey = '';
+      await pollLAN();
+      if (openTimer) switchTab('timer');
+      else await refreshPhoneRoutine();
+    } catch (error) {
+      showToast(error.message);
+      phoneRoutineKey = '';
+      await refreshPhoneRoutine();
+    } finally {
+      control.disabled = false;
+    }
+  };
+
+  if (plan.items.some((item) => item.minimum > 0)) {
+    const mode = document.createElement('label');
+    mode.className = 'phone-routine-minimum';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = plan.minimumDay;
+    check.onchange = () => run('/api/routine/minimum', { date: plan.date, enabled: check.checked }, check);
+    mode.append(check, ' Busy-day plan');
+    content.append(mode);
+  }
+
+  const nextProblem = lanState.problems.find((p) => p.status === 'In Progress' || p.status === 'Todo');
+  for (const item of plan.items) {
+    const row = document.createElement('div');
+    row.className = 'row phone-routine-row';
+    const done = !item.skipped && item.progress >= item.effectiveGoal;
+    const info = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = item.title;
+    const progress = document.createElement('small');
+    progress.textContent = item.skipped ? 'Skipped' : item.missingTarget ? 'Link unavailable' : item.kind === 'study'
+      ? `${fmtDur(item.progress)} / ${fmtDur(item.effectiveGoal)}`
+      : item.kind === 'solves' ? `${item.progress} / ${item.effectiveGoal} problems` : done ? 'Done' : 'To do';
+    info.append(title, progress);
+    row.append(info);
+
+    if (item.kind === 'task' && !item.skipped) {
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = done;
+      check.setAttribute('aria-label', item.title);
+      check.onchange = () => run('/api/routine/check-in', { goalId: item.id, date: plan.date, action: check.checked ? 'done' : '' }, check);
+      row.prepend(check);
+    } else if (!done && !item.skipped && !item.missingTarget) {
+      const key = item.kind === 'solves' ? nextProblem?.key : item.refKey;
+      if (key) {
+        const start = document.createElement('button');
+        const minutes = item.kind === 'study' ? Math.max(1, Math.min(10, item.effectiveGoal - item.progress)) : 10;
+        start.type = 'button';
+        start.className = 'btn sm';
+        start.textContent = `Start ${minutes}m`;
+        start.onclick = () => run('/api/routine/focus', { kind: item.kind === 'study' ? 'topic' : 'problem', key, minutes }, start, true);
+        row.append(start);
+      }
+    }
+    content.append(row);
+  }
+}
+
 function renderToday() {
+  void refreshPhoneRoutine();
   const live = isUsingLiveLAN() ? lanState : null;
   const liveStats = live?.stats;
   const topics = (live?.studyTopics || db.snapshot.studyTopics).filter((t) => !t.archived);

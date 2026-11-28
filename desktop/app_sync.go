@@ -11,7 +11,6 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/planner"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/remote"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/stats"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func (a *App) syncedNow() time.Time {
@@ -152,9 +151,7 @@ func (a *App) runBackgroundCloudSync(pollOnly bool) {
 		return
 	}
 	a.applyCloudSyncResult(res)
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "cloud:synced", a.cloudSync.Status())
-	}
+	a.emitUI("cloud:synced", a.cloudSync.Status())
 }
 
 func (a *App) applyCloudSyncResult(res model.CloudSyncResult) {
@@ -168,9 +165,10 @@ func (a *App) applyCloudSyncResult(res model.CloudSyncResult) {
 		}
 		a.emitDataRefresh()
 	}
-	if res.SettingsUpdated && a.ctx != nil {
+	if res.SettingsUpdated {
 		if cfg, err := a.store.GetSettings(); err == nil {
-			runtime.EventsEmit(a.ctx, "settings:changed", cfg)
+			a.setMinimizeToTray(cfg.MinimizeToTray)
+			a.emitUI("settings:changed", cfg)
 		}
 	}
 }
@@ -280,6 +278,7 @@ func (a *App) RemoteLiveState() remote.LiveState {
 	now := a.syncedNow()
 	state := remote.LiveState{
 		TimerSnapshot: a.timerEngine.Snapshot(now), DataVersion: a.remoteDataVersion(now),
+		RoutineRevision: a.routineRevision.Load(),
 	}
 	if timerState := a.timerEngine.State(); timerState.Key != "" {
 		state.TimerState = &timerState
@@ -471,9 +470,7 @@ func (a *App) ConnectCloudSync(token, gistID, pwaURL string) (model.CloudSyncSta
 	if err == nil {
 		a.applySyncedTimerState()
 		a.emitDataRefresh()
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "cloud:synced", st)
-		}
+		a.emitUI("cloud:synced", st)
 	}
 	return st, err
 }
@@ -483,8 +480,8 @@ func (a *App) DisconnectCloudSync() (model.CloudSyncStatus, error) {
 		return model.CloudSyncStatus{}, fmt.Errorf("cloud sync unavailable")
 	}
 	st, err := a.cloudSync.Disconnect()
-	if err == nil && a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "cloud:synced", st)
+	if err == nil {
+		a.emitUI("cloud:synced", st)
 	}
 	return st, err
 }
@@ -498,9 +495,7 @@ func (a *App) SyncCloudNow() (model.CloudSyncResult, error) {
 
 	res, err := a.cloudSync.SyncNow(ctx)
 	a.applyCloudSyncResult(res)
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "cloud:synced", a.cloudSync.Status())
-	}
+	a.emitUI("cloud:synced", a.cloudSync.Status())
 	return res, err
 }
 
@@ -509,8 +504,8 @@ func (a *App) UpdateCloudPWAURL(pwaURL string) (model.CloudSyncStatus, error) {
 		return model.CloudSyncStatus{}, fmt.Errorf("cloud sync unavailable")
 	}
 	st, err := a.cloudSync.UpdatePWAURL(pwaURL)
-	if err == nil && a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "cloud:synced", st)
+	if err == nil {
+		a.emitUI("cloud:synced", st)
 	}
 	return st, err
 }

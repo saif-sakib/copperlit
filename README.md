@@ -61,12 +61,15 @@ Download `upsolve-tracker-darwin-arm64.tar.gz` from **GitHub Releases**, extract
 ### Linux Desktop Environment Tips
 
 - **GNOME**: Stock GNOME removes system tray icons by default. Install the *AppIndicator and KStatusNotifierItem Support* extension to keep the Pomodorolm tray watch visible; if no tray host is detected, the app automatically falls back to normal taskbar minimize/close so the window is never hidden without a way back.
+- **Tray memory**: With a tray host, minimizing or hiding the planner releases the desktop window and WebKit once the window is idle. The tray timer, notifications, sync, and LAN remote continue in the background. Use the tray or application launcher to reopen the planner. Open editors and file dialogs keep their window loaded so you can resume them.
+- **WebKit acceleration**: The Linux planner uses software rendering by default. Launch with `UPSOLVE_WEBVIEW_ACCELERATION=1 upsolve-tracker` if your system renders more smoothly with WebKit acceleration.
 - **NVIDIA + Wayland blank window**: Launch with `WEBKIT_DISABLE_DMABUF_RENDERER=1 upsolve-tracker`.
 
 ---
 
 ### Desktop Features
 
+- **Today plan**: Add study-time targets by subject, solve-count goals, a tracked problem, and checklist tasks in the same daily routine. Schedule a goal once, daily, on weekdays, or on selected days. Saved timer sessions and solved problems update the plan automatically. Set a smaller target for busy days and start with a focus block of up to 10 minutes. Move one-time tasks to tomorrow or skip a repeat for the day. Routines are stored on the desktop, included in JSON backups, and available in **Today** on a phone connected via LAN remote.
 - **Problem Tracker**: Search the entire backlog (`/`), filter by status, rating, or deadline, and edit statuses and notes. The list shows 50 problems per page and keeps your filters when you switch tabs. Add a Codeforces problem by link or key even while offline.
 - **Universal Daily Study & Upsolve Timer + Dashboard**:
   - Track **any study subject** (e.g., *Backend Study*, *System Design*, or your own color-coded custom topics) alongside Codeforces problems in the Stopwatch/Countdown timer, Floating Mini-HUD, System Tray, and **+ Log Study Time** modal.
@@ -83,7 +86,7 @@ Download `upsolve-tracker-darwin-arm64.tar.gz` from **GitHub Releases**, extract
     - Ubuntu / Debian / Arch / Manjaro (`ufw`): `sudo ufw allow 18421/tcp`
     - Fedora / RHEL (`firewalld`): `sudo firewall-cmd --add-port=18421/tcp --permanent && sudo firewall-cmd --reload`
     - Windows (Admin PowerShell): `New-NetFirewallRule -DisplayName "Upsolve Tracker Remote" -Direction Inbound -LocalPort 18421 -Protocol TCP -Action Allow -Profile Private`
-- **UI Zoom (`75%–175%`) & Shortcuts**: `Ctrl++ / Ctrl+- / Ctrl+0` (or `Ctrl + Mouse Wheel`) zoom slider · `Ctrl+K` Command Palette · `Ctrl+R` Sync Now · `Ctrl+H` Hide to Tray · `/` Focus Search · `1–4` Switch Tabs.
+- **UI Zoom (`75%–175%`) & Shortcuts**: `Ctrl++ / Ctrl+- / Ctrl+0` (or `Ctrl + Mouse Wheel`) zoom slider · `Ctrl+K` Command Palette · `Ctrl+R` Sync Now · `Ctrl+H` Hide to Tray · `/` Focus Search · `1–4` Tracker, Dashboard, Timer, and Settings · `5` Today.
 
 ---
 

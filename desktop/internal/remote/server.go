@@ -46,9 +46,10 @@ type OfflinePushResult struct {
 }
 
 type LiveState struct {
-	TimerState    *model.TimerState   `json:"timerState"`
-	TimerSnapshot model.TimerSnapshot `json:"timerSnapshot"`
-	DataVersion   string              `json:"dataVersion"`
+	TimerState      *model.TimerState   `json:"timerState"`
+	TimerSnapshot   model.TimerSnapshot `json:"timerSnapshot"`
+	DataVersion     string              `json:"dataVersion"`
+	RoutineRevision uint64              `json:"routineRevision"`
 }
 
 type StatePayload struct {
@@ -66,6 +67,10 @@ type StatePayload struct {
 type Backend interface {
 	RemoteState() (StatePayload, error)
 	RemoteLiveState() LiveState
+	GetRoutineDay(date string) (model.RoutineDay, error)
+	SetRoutineCheckIn(id, date, action string) error
+	SetRoutineMinimumDay(date string, enabled bool) error
+	StartRoutineFocus(kind, key string, minutes int) (model.TimerSnapshot, error)
 	TimerToggle() (model.TimerSnapshot, error)
 	TimerReset() model.TimerSnapshot
 	TimerSetMode(mode string) model.TimerSnapshot
@@ -309,6 +314,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/live", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.backend.RemoteLiveState())
 	}))
+	mux.HandleFunc("GET /api/routine", s.requireAuth(s.handleGetRoutine))
+	mux.HandleFunc("POST /api/routine/check-in", s.requireAuth(s.handleRoutineCheckIn))
+	mux.HandleFunc("POST /api/routine/minimum", s.requireAuth(s.handleRoutineMinimum))
+	mux.HandleFunc("POST /api/routine/focus", s.requireAuth(s.handleRoutineFocus))
 	mux.HandleFunc("POST /api/timer/toggle", s.requireAuth(s.handleTimerToggle))
 	mux.HandleFunc("POST /api/timer/reset", s.requireAuth(s.handleTimerReset))
 	mux.HandleFunc("POST /api/timer/save", s.requireAuth(s.handleTimerSave))

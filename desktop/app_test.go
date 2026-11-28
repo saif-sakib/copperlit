@@ -146,3 +146,43 @@ func TestUnavailableRemotePortDoesNotSaveBrokenConfiguration(t *testing.T) {
 		t.Fatalf("failed bind changed remote configuration: %+v, %v", settings, err)
 	}
 }
+
+func TestRoutineFocusPreservesUnsavedTimer(t *testing.T) {
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	app := NewApp(store, nil)
+
+	first, err := store.CreateStudyTopic("Physics", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.CreateStudyTopic("AI/ML", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := app.StartRoutineFocus(model.TimerKindTopic, first.ID, 10)
+	if err != nil || !started.Running || started.Mode != "down" || started.LimitMin != 10 {
+		t.Fatalf("start focus: %+v, %v", started, err)
+	}
+	same, err := app.StartRoutineFocus(model.TimerKindTopic, first.ID, 5)
+	if err != nil || !same.Running || *same.StartedAt != *started.StartedAt || same.LimitMin != 10 {
+		t.Fatalf("repeat start changed the running timer: %+v, %v", same, err)
+	}
+	paused := app.timerEngine.State()
+	paused.ElapsedMs, paused.StartedAt = 42000, nil
+	app.timerEngine.Restore(&paused, first.Name, first.Category, first.Color, 0, app.syncedNow())
+	if _, err := app.StartRoutineFocus(model.TimerKindTopic, second.ID, 10); err == nil {
+		t.Fatal("switching goals discarded unsaved time")
+	}
+	current := app.GetTimerSnapshot()
+	if current.Key != first.ID || current.TotalMs != 42000 {
+		t.Fatalf("paused progress changed: %+v", current)
+	}
+	resumed, err := app.StartRoutineFocus(model.TimerKindTopic, first.ID, 5)
+	if err != nil || resumed.LimitMin != 10 || !resumed.Running {
+		t.Fatalf("resume focus changed the time limit: %+v, %v", resumed, err)
+	}
+}

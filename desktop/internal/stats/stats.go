@@ -111,7 +111,7 @@ func Compute(
 		}
 
 		if p.Status == model.StatusSolved && p.SolvedAt != "" {
-			if t, ok := parseSolvedTime(p.SolvedAt, loc); ok {
+			if t, ok := model.ParseSolvedTime(p.SolvedAt, loc); ok {
 				day := planner.StartOfDay(t)
 				dayStr := day.Format("2006-01-02")
 				solvedDays[dayStr]++
@@ -442,25 +442,4 @@ func ComputeStreaks(solvedDays map[string]int, today time.Time) (current int, be
 		cursor = cursor.AddDate(0, 0, -1)
 	}
 	return current, best
-}
-
-func parseSolvedTime(raw string, loc *time.Location) (time.Time, bool) {
-	layouts := []string{
-		time.RFC3339,
-		"2006-01-02 15:04:05",
-		"2006-01-02 15:04",
-		"2006-01-02",
-	}
-	for _, l := range layouts {
-		if l == time.RFC3339 {
-			if t, err := time.Parse(l, raw); err == nil {
-				return t.In(loc), true
-			}
-		} else {
-			if t, err := time.ParseInLocation(l, raw, loc); err == nil {
-				return t, true
-			}
-		}
-	}
-	return time.Time{}, false
 }

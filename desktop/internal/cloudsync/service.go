@@ -236,17 +236,19 @@ func (s *Service) Status() model.CloudSyncStatus {
 		cfg = model.DefaultSettings()
 	}
 	pwaURL := NormalizePWAURL(cfg.CloudPWAURL)
-	tok, tokErr := s.loadToken(s.dataDir)
-	hasTok := tokErr == nil && strings.TrimSpace(tok) != ""
-	connected := cfg.CloudSyncEnabled && strings.TrimSpace(cfg.CloudGistID) != "" && hasTok
 
+	var connected bool
 	var gistURL, pairURL, qr string
 	if cfg.CloudGistID != "" {
 		gistURL = "https://gist.github.com/" + cfg.CloudGistID
 	}
-	if connected {
-		pairURL = BuildPairURL(pwaURL, tok, cfg.CloudGistID)
-		qr = s.renderPairQR(pairURL)
+	if cfg.CloudSyncEnabled && strings.TrimSpace(cfg.CloudGistID) != "" {
+		token, err := s.loadToken(s.dataDir)
+		connected = err == nil && strings.TrimSpace(token) != ""
+		if connected {
+			pairURL = BuildPairURL(pwaURL, token, cfg.CloudGistID)
+			qr = s.renderPairQR(pairURL)
+		}
 	}
 
 	lastAt, _ := s.store.GetMeta("last_cloud_sync_at")

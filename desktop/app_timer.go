@@ -8,7 +8,6 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/notify"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/planner"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func (a *App) restoreInitialTimer() {
@@ -111,9 +110,7 @@ func (a *App) timerLoop() {
 				if err != nil || cfg.SoundEnabled {
 					notify.PlayAlertSound()
 				}
-				if a.ctx != nil {
-					runtime.EventsEmit(a.ctx, "timer:overtime", snap)
-				}
+				a.emitUI("timer:overtime", snap)
 			}
 			a.trayCtrl.Update(snap, !a.isWindowHidden(), pulse)
 		}
@@ -169,7 +166,11 @@ func (a *App) TimerToggle() (model.TimerSnapshot, error) {
 			return model.TimerSnapshot{}, fmt.Errorf("no study topic or problem selected")
 		}
 	}
-	running, key, nextState := a.timerEngine.Toggle(a.syncedNow())
+	return a.toggleTimerAt(a.syncedNow()), nil
+}
+
+func (a *App) toggleTimerAt(now time.Time) model.TimerSnapshot {
+	running, key, nextState := a.timerEngine.Toggle(now)
 	if running && key != "" && nextState.Kind != model.TimerKindTopic {
 		if p, err := a.store.GetProblem(key); err == nil && (p.Status == "" || p.Status == model.StatusTodo) {
 			_, _ = a.store.SetProblemStatus(key, model.StatusDoing)
@@ -177,7 +178,7 @@ func (a *App) TimerToggle() (model.TimerSnapshot, error) {
 		}
 	}
 	a.touchAndSaveTimerState()
-	return a.emitTimerSnapshot(), nil
+	return a.emitTimerSnapshot()
 }
 
 func (a *App) TimerReset() model.TimerSnapshot {

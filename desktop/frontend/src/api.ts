@@ -8,20 +8,44 @@ import type {
   Problem,
   ProblemStatus,
   RemoteStatus,
+  RoutineCheckIn,
+  RoutineDay,
+  RoutineGoal,
   Settings,
   StudySession,
   StudyTopic,
   SyncResult,
+  TimerKind,
   TimerSaveResult,
   TimerSnapshot,
   VjudgeStatus,
   Workspace,
 } from './types';
+import type { TrackerFilters } from './components/TrackerView';
+
+export interface DesktopViewState {
+  tab: 'today' | 'tracker' | 'dashboard' | 'timer' | 'settings';
+  filters: TrackerFilters;
+  sidebarCollapsed: boolean;
+}
+
+interface WindowBridge {
+  Call(method: string, args: unknown[]): Promise<unknown>;
+  GetView(): Promise<{ mini: boolean; view: DesktopViewState | null }>;
+  SaveView(view: DesktopViewState): Promise<void>;
+  Protect(protectedWindow: boolean): Promise<void>;
+}
 
 interface WailsApp {
   GetBootstrap(): Promise<Bootstrap>;
   GetWorkspace(): Promise<Workspace>;
   GetDashboardStats(): Promise<DashboardStats>;
+  GetRoutineDay(date: string): Promise<RoutineDay>;
+  SaveRoutineGoal(goal: RoutineGoal, newSubject: string): Promise<RoutineGoal>;
+  RemoveRoutineGoal(id: string): Promise<void>;
+  SetRoutineCheckIn(id: string, date: string, action: RoutineCheckIn): Promise<void>;
+  SetRoutineMinimumDay(date: string, enabled: boolean): Promise<void>;
+  StartRoutineFocus(kind: TimerKind, key: string, minutes: number): Promise<TimerSnapshot>;
   SyncNow(): Promise<SyncResult>;
   Replan(order: string, reshuffle: boolean): Promise<number>;
   UpdateProblemStatus(key: string, status: string): Promise<Problem>;
@@ -87,6 +111,7 @@ declare global {
     go?: {
       main?: {
         App?: WailsApp;
+        WindowBridge?: WindowBridge;
       };
     };
     runtime?: {
@@ -95,18 +120,43 @@ declare global {
   }
 }
 
+function windowBridge(): WindowBridge | undefined {
+  return window.go?.main?.WindowBridge;
+}
+
+const detachedBackend = new Proxy({} as WailsApp, {
+  get: (_target, method: string) => (...args: unknown[]) => windowBridge()!.Call(method, args),
+});
+
 function backend(): WailsApp {
   const app = window.go?.main?.App;
-  if (!app) {
-    throw new Error('Wails desktop runtime unavailable');
-  }
-  return app;
+  if (app) return app;
+  if (windowBridge()) return detachedBackend;
+  throw new Error('Wails desktop runtime unavailable');
+}
+
+export async function restoreDesktopView() {
+  return windowBridge()?.GetView() ?? null;
+}
+
+export function saveDesktopView(view: DesktopViewState) {
+  void windowBridge()?.SaveView(view).catch(() => {});
+}
+
+export async function protectDesktopView(protectedWindow: boolean) {
+  await windowBridge()?.Protect(protectedWindow);
 }
 
 export const api = {
   getBootstrap: () => backend().GetBootstrap(),
   getWorkspace: () => backend().GetWorkspace(),
   getDashboardStats: () => backend().GetDashboardStats(),
+  getRoutineDay: (date: string) => backend().GetRoutineDay(date),
+  saveRoutineGoal: (goal: RoutineGoal, newSubject = '') => backend().SaveRoutineGoal(goal, newSubject),
+  removeRoutineGoal: (id: string) => backend().RemoveRoutineGoal(id),
+  setRoutineCheckIn: (id: string, date: string, action: RoutineCheckIn) => backend().SetRoutineCheckIn(id, date, action),
+  setRoutineMinimumDay: (date: string, enabled: boolean) => backend().SetRoutineMinimumDay(date, enabled),
+  startRoutineFocus: (kind: TimerKind, key: string, minutes: number) => backend().StartRoutineFocus(kind, key, minutes),
   syncNow: () => backend().SyncNow(),
   replan: (order: PlanOrder | '', reshuffle: boolean) => backend().Replan(order, reshuffle),
   updateStatus: (key: string, status: ProblemStatus) => backend().UpdateProblemStatus(key, status),
@@ -162,8 +212,8 @@ export const api = {
   enterMiniMode: () => backend().EnterMiniMode(),
   exitMiniMode: () => backend().ExitMiniMode(),
   openExternalURL: (url: string) => {
-    if (window.go?.main?.App) {
-      return window.go.main.App.OpenExternalURL(url);
+    if (window.go?.main?.App || windowBridge()) {
+      return backend().OpenExternalURL(url);
     }
     window.open(url, '_blank', 'noopener');
     return Promise.resolve();

@@ -1,13 +1,14 @@
 import { lazy, Suspense } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { api, onEvent } from './api';
+import { api, onEvent, restoreDesktopView, saveDesktopView, type DesktopViewState } from './api';
 import { AddProblemModal } from './components/AddProblemModal';
 import { CommandAction, CommandPalette } from './components/CommandPalette';
 import { MiniTimer } from './components/MiniTimer';
 import { ProblemDrawer } from './components/ProblemDrawer';
 import { ToastStack } from './components/Toast';
-import { TrackerView, type TrackerFilters } from './components/TrackerView';
+import type { TrackerFilters } from './components/TrackerView';
 import { useTimerClock, type TimerReading } from './hooks/useTimerClock';
+import { useWindowProtection } from './hooks/useWindowProtection';
 import { VjudgeModal } from './components/VjudgeModal';
 import type {
   CloudSyncStatus,
@@ -32,8 +33,10 @@ const LogStudyModal = lazy(() => import('./components/LogStudyModal').then((modu
 const PhoneRemoteModal = lazy(() => import('./components/PhoneRemoteModal').then((module) => ({ default: module.PhoneRemoteModal })));
 const SettingsView = lazy(() => import('./components/SettingsView').then((module) => ({ default: module.SettingsView })));
 const TimerView = lazy(() => import('./components/TimerView').then((module) => ({ default: module.TimerView })));
+const TodayView = lazy(() => import('./components/TodayView'));
+const TrackerView = lazy(() => import('./components/TrackerView').then((module) => ({ default: module.TrackerView })));
 
-type Tab = 'tracker' | 'dashboard' | 'timer' | 'settings';
+type Tab = DesktopViewState['tab'];
 
 const EMPTY_TIMER: TimerSnapshot = {
   kind: 'problem',
@@ -67,7 +70,7 @@ function applyRootZoom(z: number) {
 
 export function App() {
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<Tab>('tracker');
+  const [tab, setTab] = useState<Tab>('today');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [appVersion, setAppVersion] = useState('1.0.0');
@@ -93,7 +96,8 @@ export function App() {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const selectedProblem = useMemo(() => problems.find((p) => p.key === selectedKey) ?? null, [problems, selectedKey]);
   const [addOpen, setAddOpen] = useState(false);
-  const [logStudyOpen, setLogStudyOpen] = useState(false);
+  const [logStudy, setLogStudy] = useState<{ topicId?: string } | null>(null);
+  const logStudyOpen = logStudy !== null;
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus | null>(null);
@@ -108,10 +112,25 @@ export function App() {
   const zoomSaveTimerRef = useRef<number | null>(null);
   const settingsRef = useRef<Settings | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const focusTrackerSearch = useRef(false);
   const toastIdRef = useRef(1);
+
+  useWindowProtection(loading || !!selectedProblem || addOpen || logStudyOpen || remoteOpen || vjudgeOpen);
+
+  useEffect(() => {
+    if (!loading && !bootError) saveDesktopView({ tab, filters, sidebarCollapsed });
+  }, [loading, bootError, tab, filters, sidebarCollapsed]);
 
   const updateTimerSnap = useCallback((snap: TimerSnapshot) => {
     setTimer({ snapshot: snap, receivedAt: performance.now() });
+  }, []);
+
+  const setTrackerSearchInput = useCallback((input: HTMLInputElement | null) => {
+    searchInputRef.current = input;
+    if (input && focusTrackerSearch.current) {
+      input.focus();
+      focusTrackerSearch.current = false;
+    }
   }, []);
 
   useEffect(() => {
@@ -197,11 +216,21 @@ export function App() {
     setLoading(true);
     setBootError('');
     try {
-      const boot = await api.getBootstrap();
+      const [boot, resume] = await Promise.all([
+        api.getBootstrap(),
+        bootReady.current ? null : restoreDesktopView(),
+      ]);
       setAppVersion(boot.appVersion);
       setSettings(boot.settings);
       setWorkspace({ problems: boot.problems, studyTopics: boot.studyTopics });
-      setFilters((previous) => ({ ...previous, filter: boot.settings.hideSolved ? 'active' : 'all' }));
+      setFilters((previous) => resume?.view?.filters ?? {
+        ...previous, filter: boot.settings.hideSolved ? 'active' : 'all',
+      });
+      if (resume?.view) {
+        setTab(resume.view.tab);
+        setSidebarCollapsed(resume.view.sidebarCollapsed);
+      }
+      if (resume) setMiniMode(resume.mini);
       setVjudge(boot.vjudge);
       setLastSyncAt(boot.lastSyncAt);
       setLastSyncSummary(boot.lastSyncSummary);
@@ -423,6 +452,13 @@ export function App() {
     [notifyToast, updateTimerSnap],
   );
 
+  const handleRoutineFocus = useCallback(async (kind: TimerKind, key: string, minutes: number) => {
+    if (!timerSnap.running) unlockAudioContext();
+    const snap = await api.startRoutineFocus(kind, key, minutes);
+    updateTimerSnap(snap);
+    setTab('timer');
+  }, [timerSnap.running, updateTimerSnap]);
+
   const handleCreateTopic = useCallback(
     async (name: string, category: string, color: string) => {
       try {
@@ -582,7 +618,7 @@ export function App() {
 
   const commandActions: CommandAction[] = useMemo(
     () => [
-      { id: 'log-study', label: 'Log Study Session', run: () => setLogStudyOpen(true) },
+      { id: 'log-study', label: 'Log Study Session', run: () => setLogStudy({}) },
       { id: 'phone-remote', label: 'Phone & Cloud Sync (QR Code)', run: () => setRemoteOpen(true) },
       { id: 'cloud-sync', label: 'Sync Cloud Now (GitHub Gist)', run: handleSyncCloudNow },
       { id: 'sync', label: 'Sync Now with Codeforces', shortcut: 'Ctrl+R', run: handleSyncNow },
@@ -590,6 +626,7 @@ export function App() {
       { id: 'zoom-in', label: 'Zoom In UI', shortcut: 'Ctrl++', run: () => applyZoom(zoom + 0.1) },
       { id: 'zoom-out', label: 'Zoom Out UI', shortcut: 'Ctrl+-', run: () => applyZoom(zoom - 0.1) },
       { id: 'zoom-reset', label: 'Reset UI Zoom (100%)', shortcut: 'Ctrl+0', run: () => applyZoom(1.0) },
+      { id: 'tab-today', label: 'Go to Today’s Plan', shortcut: '5', run: () => setTab('today') },
       { id: 'tab-tracker', label: 'Go to Tracker', shortcut: '1', run: () => setTab('tracker') },
       { id: 'tab-dash', label: 'Go to Study & Upsolve Dashboard', shortcut: '2', run: () => setTab('dashboard') },
       { id: 'tab-timer', label: 'Go to Study Timer', shortcut: '3', run: () => setTab('timer') },
@@ -644,7 +681,7 @@ export function App() {
       if (e.key === 'Escape') {
         if (paletteOpen) setPaletteOpen(false);
         else if (remoteOpen) setRemoteOpen(false);
-        else if (logStudyOpen) setLogStudyOpen(false);
+        else if (logStudyOpen) setLogStudy(null);
         else if (addOpen) setAddOpen(false);
         else if (vjudgeOpen) setVjudgeOpen(false);
         else if (selectedKey) setSelectedKey(null);
@@ -654,12 +691,16 @@ export function App() {
       if ((e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable]')) return;
       if (e.key === '/') {
         e.preventDefault();
-        setTab('tracker');
-        setTimeout(() => searchInputRef.current?.focus(), 10);
+        if (searchInputRef.current) searchInputRef.current.focus();
+        else {
+          focusTrackerSearch.current = true;
+          setTab('tracker');
+        }
       } else if (e.key === '1') setTab('tracker');
       else if (e.key === '2') setTab('dashboard');
       else if (e.key === '3') setTab('timer');
       else if (e.key === '4') setTab('settings');
+      else if (e.key === '5') setTab('today');
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -728,6 +769,10 @@ export function App() {
         </div>
 
         <nav class="nav-list">
+          <button class={`nav-btn ${tab === 'today' ? 'active' : ''}`} onClick={() => setTab('today')} title="Today (5)">
+            <span>✓</span>
+            {!sidebarCollapsed && <span>Today</span>}
+          </button>
           <button class={`nav-btn ${tab === 'tracker' ? 'active' : ''}`} onClick={() => setTab('tracker')} title="Tracker (1)">
             <span>☰</span>
             {!sidebarCollapsed && <span>Tracker</span>}
@@ -845,6 +890,16 @@ export function App() {
       {/* Main Content */}
       <main class="main">
         <Suspense fallback={<ViewMessage>Loading…</ViewMessage>}>
+          {tab === 'today' && (
+            <TodayView
+              today={localDay}
+              workspace={workspace}
+              nextProblem={workLists.active[0] || workLists.upcoming[0]}
+              onFocus={handleRoutineFocus}
+              onLogStudy={(topicId) => setLogStudy({ topicId })}
+              onOpenTracker={() => setTab('tracker')}
+            />
+          )}
           {tab === 'tracker' && (
             <TrackerView
               problems={problems}
@@ -854,7 +909,7 @@ export function App() {
               filters={filters}
               onFiltersChange={setFilters}
               today={localDay}
-              searchInputRef={searchInputRef}
+              onSearchInput={setTrackerSearchInput}
               onSelectProblem={(p) => setSelectedKey(p.key)}
               onStatusChange={handleStatusChange}
               onStartTimer={handleStartTimerFor}
@@ -894,7 +949,7 @@ export function App() {
               lastSyncSummary={lastSyncSummary}
               onStartTimer={handleStartTimerFor}
               onStartTopicTimer={handleSelectTopic}
-              onOpenLogStudy={() => setLogStudyOpen(true)}
+              onOpenLogStudy={() => setLogStudy({})}
               onDeleteSession={handleDeleteSession}
             />
           ))}
@@ -937,7 +992,7 @@ export function App() {
               }}
               onEnterMini={handleEnterMini}
               onHideToTray={handleHideToTray}
-              onOpenLogStudy={() => setLogStudyOpen(true)}
+              onOpenLogStudy={() => setLogStudy({})}
             />
           )}
 
@@ -996,8 +1051,8 @@ export function App() {
             open
             topics={studyTopics}
             problems={problems}
-            initialTopicId={timerSnap.kind === 'topic' ? timerSnap.key : undefined}
-            onClose={() => setLogStudyOpen(false)}
+            initialTopicId={logStudy?.topicId ?? (timerSnap.kind === 'topic' ? timerSnap.key : undefined)}
+            onClose={() => setLogStudy(null)}
             onSubmit={handleLogManualSession}
           />
         )}

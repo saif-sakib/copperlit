@@ -15,6 +15,22 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 )
 
+func TestDisconnectedStatusSkipsKeyring(t *testing.T) {
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service := NewService(store, store.DataDir())
+	service.loadToken = func(string) (string, error) {
+		t.Fatal("disconnected status should not access the keyring")
+		return "", nil
+	}
+	if status := service.Status(); status.Enabled || status.Connected || status.PairURL != "" {
+		t.Fatalf("unexpected disconnected status: %+v", status)
+	}
+}
+
 func TestMergeSnapshotsConcurrentSessionsAndLegacyNoDoubleCount(t *testing.T) {
 	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
 

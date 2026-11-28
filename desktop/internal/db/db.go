@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS problems (
 
 CREATE INDEX IF NOT EXISTS idx_problems_status ON problems(status);
 CREATE INDEX IF NOT EXISTS idx_problems_deadline ON problems(deadline);
+CREATE INDEX IF NOT EXISTS idx_problems_solved_date ON problems(solved_at) WHERE status = 'Solved';
 
 CREATE TABLE IF NOT EXISTS settings (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -205,6 +206,28 @@ CREATE TABLE IF NOT EXISTS sync_tombstones (
 	entity_key TEXT NOT NULL,
 	deleted_at TEXT NOT NULL,
 	PRIMARY KEY (entity_type, entity_key)
+);
+
+CREATE TABLE IF NOT EXISTS routine_goals (
+	id TEXT NOT NULL PRIMARY KEY,
+	title TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('study', 'solves', 'problem', 'task')),
+	ref_key TEXT NOT NULL,
+	target INTEGER NOT NULL CHECK (target > 0),
+	minimum INTEGER NOT NULL CHECK (minimum >= 0 AND minimum < target),
+	start_date TEXT NOT NULL,
+	weekdays INTEGER NOT NULL CHECK (weekdays BETWEEN 0 AND 127)
+);
+
+CREATE TABLE IF NOT EXISTS routine_check_ins (
+	goal_id TEXT NOT NULL REFERENCES routine_goals(id) ON DELETE CASCADE,
+	day TEXT NOT NULL,
+	action TEXT NOT NULL CHECK (action IN ('done', 'skip')),
+	PRIMARY KEY (goal_id, day)
+);
+
+CREATE TABLE IF NOT EXISTS routine_minimum_days (
+	day TEXT NOT NULL PRIMARY KEY
 );
 `
 	if _, err := s.db.Exec(schema); err != nil {

@@ -24,11 +24,10 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/tray"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/vjudge"
 	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type App struct {
-	ctx              context.Context
+	window           appWindow
 	store            *db.Store
 	cf               *codeforces.Client
 	vj               *vjudge.Client
@@ -44,14 +43,14 @@ type App struct {
 	cloudDebounceTmr *time.Timer
 	miniMu           sync.Mutex
 	isMini           bool
-	savedW           int
-	savedH           int
 	winMu            sync.Mutex
 	windowHidden     bool
 	quitting         bool
 	showGraceUntil   time.Time
+	windowWake       chan struct{}
 	minimizeToTray   atomic.Bool
 	dataRevision     atomic.Uint64
+	routineRevision  atomic.Uint64
 	cfSyncInFlight   atomic.Bool
 	remoteEpoch      string
 	stopAuto         chan struct{}
@@ -71,9 +70,8 @@ func NewApp(store *db.Store, appIconPNG []byte) *App {
 		syncer:      syncsvc.NewService(store, cf, vj),
 		timerEngine: eng,
 		timerWake:   make(chan struct{}, 1),
+		windowWake:  make(chan struct{}, 1),
 		cloudSync:   cloudsync.NewService(store, store.DataDir()),
-		savedW:      1180,
-		savedH:      720,
 		stopAuto:    make(chan struct{}),
 		remoteEpoch: time.Now().UTC().Format(time.RFC3339Nano),
 	}
@@ -97,11 +95,39 @@ func NewApp(store *db.Store, appIconPNG []byte) *App {
 }
 
 func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
+	a.window = &wailsWindow{ctx: ctx, placement: WindowPlacement{Width: 1180, Height: 720}}
+	a.startCore()
+}
+
+func (a *App) applyWindow(command WindowCommand) (WindowResult, error) {
+	if a.window == nil {
+		return WindowResult{}, os.ErrClosed
+	}
+	return a.window.apply(command)
+}
+
+func (a *App) emitUI(name string, args ...any) {
+	if a.window != nil {
+		a.window.emit(name, args...)
+	}
+}
+
+func (a *App) listenActivation(activate <-chan struct{}) {
+	for {
+		select {
+		case <-a.stopAuto:
+			return
+		case <-activate:
+			a.ShowFromTray()
+		}
+	}
+}
+
+func (a *App) startCore() {
 	a.trayCtrl.Start()
 	a.refreshTray(false)
 	if cfg, err := a.store.GetSettings(); err == nil {
-		a.minimizeToTray.Store(cfg.MinimizeToTray)
+		a.setMinimizeToTray(cfg.MinimizeToTray)
 		if cfg.RemoteEnabled {
 			_ = a.applyRemoteSettings(cfg)
 		}
@@ -123,8 +149,8 @@ func (a *App) startup(ctx context.Context) {
 	go func() {
 		select {
 		case <-time.After(4 * time.Second):
-			if !a.trayCtrl.Available() && a.ctx != nil {
-				runtime.EventsEmit(a.ctx, "tray:unavailable", true)
+			if !a.trayCtrl.Available() {
+				a.emitUI("tray:unavailable", true)
 			}
 		case <-a.stopAuto:
 		}
@@ -179,7 +205,7 @@ func (a *App) isQuitting() bool {
 }
 
 func (a *App) hideToTray() bool {
-	if a.ctx == nil || !a.trayCtrl.Available() {
+	if a.window == nil || !a.trayCtrl.Available() {
 		return false
 	}
 	a.winMu.Lock()
@@ -188,9 +214,9 @@ func (a *App) hideToTray() bool {
 		return true
 	}
 	a.windowHidden = true
+	_, _ = a.applyWindow(WindowCommand{Kind: windowHide})
 	a.winMu.Unlock()
-
-	runtime.WindowHide(a.ctx)
+	a.wakeWindowWatcher()
 	a.refreshTray(false)
 	return true
 }
@@ -199,23 +225,30 @@ func (a *App) HideToTray() bool {
 	if a.hideToTray() {
 		return true
 	}
-	if a.ctx != nil {
-		runtime.WindowMinimise(a.ctx)
-	}
+	_, _ = a.applyWindow(WindowCommand{Kind: windowMinimize})
 	return false
 }
 
 func (a *App) ShowFromTray() {
-	if a.ctx == nil {
+	if a.window == nil {
 		return
 	}
 	a.winMu.Lock()
+	if a.quitting {
+		a.winMu.Unlock()
+		return
+	}
 	a.windowHidden = false
 	a.showGraceUntil = time.Now().Add(1500 * time.Millisecond)
+	_, err := a.applyWindow(WindowCommand{Kind: windowShow})
+	if err != nil {
+		a.windowHidden = true
+	}
 	a.winMu.Unlock()
-
-	runtime.WindowShow(a.ctx)
-	runtime.WindowUnminimise(a.ctx)
+	if err != nil {
+		notify.Send("Upsolve Tracker", "Could not open the planner window.")
+	}
+	a.wakeWindowWatcher()
 	a.refreshTray(false)
 }
 
@@ -229,7 +262,8 @@ func (a *App) onTrayLeftClick() {
 }
 
 func (a *App) ToggleWindowVisibility() {
-	if a.isWindowHidden() || (a.ctx != nil && runtime.WindowIsMinimised(a.ctx)) {
+	state, _ := a.applyWindow(WindowCommand{Kind: windowIsMinimized})
+	if a.isWindowHidden() || state.Minimized {
 		a.ShowFromTray()
 	} else {
 		a.hideToTray()
@@ -262,43 +296,60 @@ func (a *App) QuitApp() {
 			a.remoteSrv.Stop()
 		}
 		a.trayCtrl.Stop()
-		if a.ctx != nil {
-			runtime.Quit(a.ctx)
-		}
+		_, _ = a.applyWindow(WindowCommand{Kind: windowQuit})
 	})
 }
 
 func (a *App) minimizeWatcher() {
 	ticker := time.NewTicker(350 * time.Millisecond)
+	ticker.Stop()
 	defer ticker.Stop()
-
+	var tick <-chan time.Time
 	wasMinimized := false
+	updateTicker := func() {
+		watch := a.window != nil && a.minimizeToTray.Load() && !a.isWindowHidden()
+		if watch && tick == nil {
+			ticker.Reset(350 * time.Millisecond)
+			tick = ticker.C
+		} else if !watch && tick != nil {
+			ticker.Stop()
+			tick = nil
+			wasMinimized = false
+		}
+	}
+	updateTicker()
 	for {
 		select {
 		case <-a.stopAuto:
 			return
-		case <-ticker.C:
-			if a.ctx == nil || a.isQuitting() || a.isWindowHidden() {
-				wasMinimized = false
-				continue
-			}
+		case <-a.windowWake:
+			updateTicker()
+		case <-tick:
 			a.winMu.Lock()
-			inGrace := time.Now().Before(a.showGraceUntil)
+			skip := a.quitting || a.windowHidden || time.Now().Before(a.showGraceUntil)
 			a.winMu.Unlock()
-			if inGrace {
+			if skip || !a.minimizeToTray.Load() {
 				wasMinimized = false
 				continue
 			}
-			if !a.minimizeToTray.Load() {
-				wasMinimized = false
-				continue
-			}
-			min := runtime.WindowIsMinimised(a.ctx)
-			if min && !wasMinimized {
+			state, _ := a.applyWindow(WindowCommand{Kind: windowIsMinimized})
+			if state.Minimized && !wasMinimized {
 				a.hideToTray()
 			}
-			wasMinimized = min
+			wasMinimized = state.Minimized
 		}
+	}
+}
+
+func (a *App) setMinimizeToTray(enabled bool) {
+	a.minimizeToTray.Store(enabled)
+	a.wakeWindowWatcher()
+}
+
+func (a *App) wakeWindowWatcher() {
+	select {
+	case a.windowWake <- struct{}{}:
+	default:
 	}
 }
 
@@ -310,9 +361,7 @@ func (a *App) refreshTray(pulse bool) {
 func (a *App) emitTimerSnapshot() model.TimerSnapshot {
 	snap := a.timerEngine.Snapshot(a.syncedNow())
 	a.trayCtrl.Update(snap, !a.isWindowHidden(), false)
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "timer:state", snap)
-	}
+	a.emitUI("timer:state", snap)
 	select {
 	case a.timerWake <- struct{}{}:
 	default:
@@ -322,53 +371,33 @@ func (a *App) emitTimerSnapshot() model.TimerSnapshot {
 
 func (a *App) emitDataRefresh() {
 	revision := a.dataRevision.Add(1)
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "data:refresh", revision)
-	}
+	a.emitUI("data:refresh", revision)
 }
 
 func (a *App) EnterMiniMode() {
 	a.ShowFromTray()
 	a.miniMu.Lock()
 	defer a.miniMu.Unlock()
-	if a.isMini || a.ctx == nil {
+	if a.isMini || a.window == nil {
 		return
 	}
-	w, h := runtime.WindowGetSize(a.ctx)
-	if w > 400 && h > 300 {
-		a.savedW, a.savedH = w, h
-	}
 	a.isMini = true
-	runtime.WindowUnmaximise(a.ctx)
-	runtime.WindowSetMinSize(a.ctx, 300, 168)
-	runtime.WindowSetSize(a.ctx, 332, 186)
-	runtime.WindowSetAlwaysOnTop(a.ctx, true)
-	runtime.EventsEmit(a.ctx, "mini:mode", true)
+	_, _ = a.applyWindow(WindowCommand{Kind: windowSetMini, Mini: true})
 }
 
 func (a *App) ExitMiniMode() {
 	a.miniMu.Lock()
 	defer a.miniMu.Unlock()
-	if !a.isMini || a.ctx == nil {
+	if !a.isMini || a.window == nil {
 		return
 	}
 	a.isMini = false
-	runtime.WindowSetAlwaysOnTop(a.ctx, false)
-	runtime.WindowSetMinSize(a.ctx, 680, 480)
-	w, h := a.savedW, a.savedH
-	if w < 680 {
-		w = 1180
-	}
-	if h < 480 {
-		h = 720
-	}
-	runtime.WindowSetSize(a.ctx, w, h)
-	runtime.EventsEmit(a.ctx, "mini:mode", false)
+	_, _ = a.applyWindow(WindowCommand{Kind: windowSetMini})
 }
 
 func (a *App) OpenExternalURL(url string) {
-	if a.ctx != nil && strings.HasPrefix(url, "https://") {
-		runtime.BrowserOpenURL(a.ctx, url)
+	if strings.HasPrefix(url, "https://") {
+		_, _ = a.applyWindow(WindowCommand{Kind: windowOpenURL, URL: url})
 	}
 }
 

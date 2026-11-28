@@ -120,3 +120,49 @@ func TestRestoreStudyOnlyBackupWithLegacySessions(t *testing.T) {
 		t.Fatalf("unexpected restored topic: %+v, %v", topic, err)
 	}
 }
+
+func TestRoutineBackupRoundTrip(t *testing.T) {
+	source, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	const date = "2026-11-28"
+	goal, err := source.SaveRoutineGoal(model.RoutineGoal{
+		Kind: model.RoutineTask, Title: "Read a chapter", StartDate: date, Weekdays: 127,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.SetRoutineCheckIn(goal.ID, date, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.SetRoutineMinimumDay(date, true); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := ExportJSON(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topics, err := source.ListAllStudyTopics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer destination.Close()
+	first, err := ImportJSON(destination, backup)
+	if err != nil || first.Imported != len(topics)+3 || len(first.Warnings) > 0 {
+		t.Fatalf("restore failed: %+v, %v", first, err)
+	}
+	retry, err := ImportJSON(destination, backup)
+	if err != nil || retry.Imported != len(topics) {
+		t.Fatalf("reimport duplicated records: %+v, %v", retry, err)
+	}
+	view, err := destination.ReadRoutineDay(date)
+	if err != nil || len(view.Items) != 1 || view.Items[0].Progress != 1 || !view.MinimumDay {
+		t.Fatalf("plan did not survive the round trip: %+v, %v", view, err)
+	}
+}

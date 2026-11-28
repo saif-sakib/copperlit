@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { useWindowProtection } from '../hooks/useWindowProtection';
 import { api } from '../api';
 import type { CloudSyncStatus, PlanMode, PlanOrder, RemoteStatus, Settings, ThemeMode, TrayClickAction, VjudgeStatus } from '../types';
 
@@ -31,6 +32,7 @@ export function SettingsView({
 }) {
   const [form, setForm] = useState<Settings>(settings);
   const [saving, setSaving] = useState(false);
+  useWindowProtection(form !== settings || saving);
 
   useEffect(() => {
     setForm(settings);

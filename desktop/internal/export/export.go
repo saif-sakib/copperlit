@@ -22,6 +22,7 @@ type BackupPayload struct {
 	Problems      []model.Problem      `json:"problems"`
 	StudyTopics   []model.StudyTopic   `json:"studyTopics,omitempty"`
 	StudySessions []model.StudySession `json:"studySessions,omitempty"`
+	Routine       *model.RoutineBackup `json:"routine,omitempty"`
 }
 
 func ExportJSON(store *db.Store) ([]byte, error) {
@@ -41,6 +42,10 @@ func ExportJSON(store *db.Store) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	routine, err := store.ReadRoutineBackup()
+	if err != nil {
+		return nil, err
+	}
 	payload := BackupPayload{
 		Version:       model.AppVersion,
 		ExportedAt:    time.Now().Format(time.RFC3339),
@@ -48,6 +53,9 @@ func ExportJSON(store *db.Store) ([]byte, error) {
 		Problems:      problems,
 		StudyTopics:   topics,
 		StudySessions: sessions,
+	}
+	if len(routine.Goals)+len(routine.CheckIns)+len(routine.MinimumDays) > 0 {
+		payload.Routine = &routine
 	}
 	return json.MarshalIndent(payload, "", "  ")
 }
@@ -118,6 +126,14 @@ func ImportJSON(store *db.Store, data []byte) (model.ImportResult, error) {
 			if inserted {
 				res.Imported++
 			}
+		}
+	}
+	if payload.Routine != nil {
+		restored, err := store.RestoreRoutineBackup(*payload.Routine)
+		if err != nil {
+			res.Warnings = append(res.Warnings, "daily routine: "+err.Error())
+		} else {
+			res.Imported += restored
 		}
 	}
 	if payload.Settings.Handle != "" || payload.Settings.GoalDay > 0 {

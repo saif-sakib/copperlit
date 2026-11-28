@@ -101,6 +101,14 @@ FROM study_topics WHERE id = ?`, id)
 }
 
 func (s *Store) CreateStudyTopic(name, category, color string) (model.StudyTopic, error) {
+	topic, err := createStudyTopic(s.db, name, category, color)
+	if err == nil {
+		_ = s.ClearTombstone("topic", topic.ID)
+	}
+	return topic, err
+}
+
+func createStudyTopic(exec executor, name, category, color string) (model.StudyTopic, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return model.StudyTopic{}, errors.New("study topic name is required")
@@ -108,14 +116,13 @@ func (s *Store) CreateStudyTopic(name, category, color string) (model.StudyTopic
 	cat, col := normalizeTopicMeta(category, color)
 	now := time.Now().UTC().Format(time.RFC3339)
 	id := fmt.Sprintf("topic:%s-%s", slugifyTopic(name), strconv.FormatInt(time.Now().UnixNano(), 36))
-	_, err := s.db.Exec(`
+	_, err := exec.Exec(`
 INSERT INTO study_topics (id, name, category, color, total_minutes, archived, created_at, updated_at)
 VALUES (?, ?, ?, ?, 0, 0, ?, ?)`, id, name, cat, col, now, now)
 	if err != nil {
 		return model.StudyTopic{}, fmt.Errorf("create study topic: %w", err)
 	}
-	_ = s.ClearTombstone("topic", id)
-	return s.GetStudyTopic(id)
+	return model.StudyTopic{ID: id, Name: name, Category: cat, Color: col, CreatedAt: now, UpdatedAt: now}, nil
 }
 
 func (s *Store) UpdateStudyTopic(id, name, category, color string) (model.StudyTopic, error) {

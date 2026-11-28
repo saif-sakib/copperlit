@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'preact/hooks';
+import { useWindowProtection } from '../hooks/useWindowProtection';
 import { api } from '../api';
 import type { PlanOrder, Problem, ProblemStatus, Settings, SortBy } from '../types';
 import { dayOffsetFromToday, dueUrgency, formatDueShort, ratingColor } from '../utils/format';
@@ -41,7 +42,7 @@ export function TrackerView({
   filters,
   onFiltersChange,
   today,
-  searchInputRef,
+  onSearchInput,
   onSelectProblem,
   onStatusChange,
   onStartTimer,
@@ -59,7 +60,7 @@ export function TrackerView({
   filters: TrackerFilters;
   onFiltersChange: (filters: TrackerFilters) => void;
   today: string;
-  searchInputRef: { current: HTMLInputElement | null };
+  onSearchInput: (input: HTMLInputElement | null) => void;
   onSelectProblem: (p: Problem) => void;
   onStatusChange: (key: string, status: ProblemStatus) => void;
   onStartTimer: (key: string) => void;
@@ -78,6 +79,7 @@ export function TrackerView({
   };
   const [planMenuOpen, setPlanMenuOpen] = useState(false);
   const [quickHandle, setQuickHandle] = useState('');
+  useWindowProtection(!settings.handle && quickHandle.trim() !== '');
 
   const counts = useMemo(() => {
     let active = 0, doing = 0, overdue = 0, dueToday = 0, soon = 0, solved = 0;
@@ -191,7 +193,7 @@ export function TrackerView({
           <div class="search-wrap">
             <span class="search-icon">⌕</span>
             <input
-              ref={(el) => { searchInputRef.current = el; }}
+              ref={onSearchInput}
               class="input"
               placeholder="Search problem, contest, tag, note…"
               value={search}

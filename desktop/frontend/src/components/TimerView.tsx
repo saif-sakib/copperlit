@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { useWindowProtection } from '../hooks/useWindowProtection';
 import { api } from '../api';
 import { useTimerClock, type TimerReading } from '../hooks/useTimerClock';
 import type { Problem, StudyTopic, ThemeMode, WorkLists } from '../types';
@@ -62,6 +63,7 @@ export function TimerView({
   const [newCategory, setNewCategory] = useState('Engineering');
   const [newColor, setNewColor] = useState('#38bdf8');
   const [creating, setCreating] = useState(false);
+  useWindowProtection(newOpen || creating);
 
   useEffect(() => {
     setPickerTab(timerSnap.kind === 'topic' ? 'topic' : 'problem');

@@ -68,6 +68,14 @@ func (f *fakeBackend) LogRemoteStudySession(sess model.StudySession) (model.Stud
 func (f *fakeBackend) RemoteLiveState() LiveState {
 	return LiveState{TimerSnapshot: f.snap, DataVersion: "test-version"}
 }
+func (f *fakeBackend) GetRoutineDay(date string) (model.RoutineDay, error) {
+	return model.RoutineDay{Date: date, Items: []model.RoutineItem{}}, nil
+}
+func (f *fakeBackend) SetRoutineCheckIn(id, date, action string) error      { return nil }
+func (f *fakeBackend) SetRoutineMinimumDay(date string, enabled bool) error { return nil }
+func (f *fakeBackend) StartRoutineFocus(kind, key string, minutes int) (model.TimerSnapshot, error) {
+	return model.TimerSnapshot{Kind: kind, Key: key, LimitMin: minutes, Running: true}, nil
+}
 func (f *fakeBackend) PushOfflineBatch(batch OfflinePushBatch) (OfflinePushResult, error) {
 	f.pushedSess += len(batch.Sessions)
 	st, err := f.RemoteState()

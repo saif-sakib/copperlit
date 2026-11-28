@@ -1635,3 +1635,200 @@ option, optgroup {
   text-align: left;
   cursor: pointer;
 }
+
+.routine-view {
+  max-width: 56rem;
+  margin-inline: auto;
+}
+
+.routine-header {
+  align-items: center;
+  margin-bottom: 1rem;
+}
+
+.routine-header-actions,
+.routine-controls,
+.routine-card-header,
+.routine-row-actions,
+.routine-form-actions,
+.routine-types {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.routine-controls,
+.routine-card-header {
+  justify-content: space-between;
+  margin-bottom: 0.8rem;
+}
+
+.routine-minimum {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  color: var(--ink-secondary);
+}
+
+.routine-view input[type='checkbox'] {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.routine-next {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  padding: 1rem;
+  margin-bottom: 0.8rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 0.7rem;
+}
+
+.routine-next-label,
+.routine-row-meta,
+.routine-numeric {
+  font-size: 0.8rem;
+  color: var(--ink-secondary);
+}
+
+.routine-next-name {
+  display: block;
+  margin: 0.2rem 0;
+  font-size: 1.25rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.routine-card .card-title {
+  margin: 0;
+}
+
+.routine-tally {
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 0.28rem 0.65rem;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+  font-size: 0.8rem;
+}
+
+.routine-tally.complete,
+.routine-done {
+  color: var(--done-fg);
+}
+
+.routine-row {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding-block: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.routine-row-label {
+  min-width: 10rem;
+  flex: 1 1 10rem;
+  overflow-wrap: anywhere;
+}
+
+.routine-row.skipped .routine-row-label {
+  color: var(--ink-muted);
+}
+
+.routine-row-meta {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.routine-row-actions {
+  margin-left: auto;
+  justify-content: flex-end;
+}
+
+.routine-progress {
+  display: block;
+  height: 0.4rem;
+  width: min(100%, 16rem);
+  margin-block: 0.35rem 0.22rem;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-2);
+  accent-color: var(--accent);
+}
+
+.routine-progress::-webkit-progress-bar {
+  background: var(--surface-2);
+}
+
+.routine-progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.routine-row.complete .routine-progress::-webkit-progress-value {
+  background: var(--done-fg);
+}
+
+.routine-empty {
+  margin-bottom: 0;
+}
+
+.routine-form fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  display: grid;
+  gap: 0.85rem;
+}
+
+.routine-form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.75rem;
+}
+
+.routine-form-actions {
+  justify-content: flex-end;
+  margin-top: 0.9rem;
+}
+
+.routine-selected-problem,
+.routine-problem-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.routine-selected-problem small,
+.routine-problem-picker small {
+  color: var(--ink-muted);
+}
+
+.routine-error {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--overdue-fg);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 850px) {
+  .routine-row {
+    flex-wrap: wrap;
+  }
+}
