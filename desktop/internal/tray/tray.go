@@ -62,6 +62,12 @@ func NewController(cb Callbacks) *Controller {
 }
 
 func (c *Controller) Start() {
+	select {
+	case <-c.stopCh:
+		return
+	default:
+	}
+
 	// Register SetOnTapped before startPlatform() so Linux D-Bus exports
 	// ItemIsMenu=false and separates left-click (Activate) from right-click menu.
 	systray.SetOnTapped(func() {
@@ -80,12 +86,26 @@ func (c *Controller) Available() bool {
 
 func (c *Controller) Stop() {
 	c.stopOnce.Do(func() {
+		c.mu.Lock()
 		close(c.stopCh)
-		systray.Quit()
+		ready := c.ready
+		c.ready = false
+		c.mu.Unlock()
+
+		if ready {
+			systray.Quit()
+		}
 	})
 }
 
 func (c *Controller) onReady() {
+	select {
+	case <-c.stopCh:
+		systray.Quit()
+		return
+	default:
+	}
+
 	c.mu.Lock()
 	snap := c.lastSnap
 	visible := c.lastVisible
@@ -110,6 +130,14 @@ func (c *Controller) onReady() {
 	mQuit := systray.AddMenuItem("Quit Copperlit", "Exit application completely")
 
 	c.mu.Lock()
+	select {
+	case <-c.stopCh:
+		c.mu.Unlock()
+		// If shutdown arrived while starting, the native tray can be stopped now.
+		systray.Quit()
+		return
+	default:
+	}
 	c.mStatus = mStatus
 	c.mShow = mShow
 	c.mFloat = mFloat

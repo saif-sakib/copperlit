@@ -126,7 +126,8 @@ func TestOfflineSolveAndStudySessionSurviveRetry(t *testing.T) {
 }
 
 func TestUnavailableRemotePortDoesNotSaveBrokenConfiguration(t *testing.T) {
-	busy, err := net.Listen("tcp4", "127.0.0.1:0")
+	// Reserve the same wildcard TCP address that the LAN remote uses.
+	busy, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +143,8 @@ func TestUnavailableRemotePortDoesNotSaveBrokenConfiguration(t *testing.T) {
 		t.Fatal("occupied port was accepted")
 	}
 	settings, err := store.GetSettings()
-	if err != nil || settings.RemoteEnabled || app.GetRemoteStatus().Running {
+	if err != nil || settings.RemoteEnabled || settings.RemotePort != model.DefaultSettings().RemotePort ||
+		app.GetRemoteStatus().Running {
 		t.Fatalf("failed bind changed remote configuration: %+v, %v", settings, err)
 	}
 }
