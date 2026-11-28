@@ -4,7 +4,7 @@ import "testing"
 
 func TestNormalizeNotification(t *testing.T) {
 	title, body := normalizeNotification("  ", "  hello world  ")
-	if title != "Upsolve Tracker" || body != "hello world" {
+	if title != "Copperlit" || body != "hello world" {
 		t.Fatalf("unexpected normalization: title=%q body=%q", title, body)
 	}
 

@@ -6,10 +6,12 @@ BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"
 ICON_SVG_DIR="${HOME}/.local/share/icons/hicolor/scalable/apps"
 ICON_PNG_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
-BIN_PATH="${BIN_DIR}/upsolve-tracker"
-DESKTOP_PATH="${APP_DIR}/upsolve-tracker.desktop"
-ICON_SVG_PATH="${ICON_SVG_DIR}/upsolve-tracker.svg"
-ICON_PNG_PATH="${ICON_PNG_DIR}/upsolve-tracker.png"
+BIN_PATH="${BIN_DIR}/copperlit"
+DESKTOP_PATH="${APP_DIR}/copperlit.desktop"
+ICON_SVG_PATH="${ICON_SVG_DIR}/copperlit.svg"
+ICON_PNG_PATH="${ICON_PNG_DIR}/copperlit.png"
+LEGACY_BIN_PATH="${BIN_DIR}/upsolve-tracker"
+LEGACY_DESKTOP_PATH="${APP_DIR}/upsolve-tracker.desktop"
 
 MODE="auto"
 for arg in "$@"; do
@@ -45,16 +47,32 @@ install_desktop_entry() {
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Upsolve Tracker
-Comment=Codeforces & Vjudge upsolve planner, dashboard, and floating timer
+Name=Copperlit
+Comment=Daily planner and focus timer
 Exec=${BIN_PATH}
-Icon=upsolve-tracker
+Icon=copperlit
 Terminal=false
-Categories=Development;
-Keywords=codeforces;vjudge;competitive;programming;upsolve;timer;
-StartupWMClass=upsolve-tracker
+Categories=Office;
+Keywords=planner;study;focus;timer;codeforces;vjudge;upsolve;
+StartupWMClass=copperlit
 EOF
   chmod 0644 "$DESKTOP_PATH"
+  if [ -f "$LEGACY_DESKTOP_PATH" ] &&
+    { grep -Fxq "Exec=${LEGACY_BIN_PATH}" "$LEGACY_DESKTOP_PATH" ||
+      grep -Fxq "Exec=${BIN_PATH}" "$LEGACY_DESKTOP_PATH"; }; then
+    # Keep pinned launchers and existing commands pointing to the renamed app.
+    if [ -f "$LEGACY_BIN_PATH" ] || [ -L "$LEGACY_BIN_PATH" ]; then
+      ln -sfn copperlit "$LEGACY_BIN_PATH"
+    fi
+    cp "$DESKTOP_PATH" "$LEGACY_DESKTOP_PATH"
+    printf 'NoDisplay=true\n' >> "$LEGACY_DESKTOP_PATH"
+    if cmp -s "$ICON_SVG_PATH" "${ICON_SVG_DIR}/upsolve-tracker.svg"; then
+      rm -f "${ICON_SVG_DIR}/upsolve-tracker.svg"
+    fi
+    if cmp -s "$ICON_PNG_PATH" "${ICON_PNG_DIR}/upsolve-tracker.png"; then
+      rm -f "${ICON_PNG_DIR}/upsolve-tracker.png"
+    fi
+  fi
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
   fi
@@ -72,7 +90,7 @@ print_webkit_runtime_help() {
 
 if [ "$MODE" = "source" ]; then
   if [ -z "$SCRIPT_DIR" ] || [ ! -f "${SCRIPT_DIR}/desktop/main.go" ]; then
-    echo "Error: --from-source must be run from inside the upsolve_tracker repository." >&2
+    echo "Error: --from-source requires the Copperlit source checkout." >&2
     exit 1
   fi
   echo "==> Checking build dependencies..."
@@ -102,11 +120,11 @@ if [ "$MODE" = "source" ]; then
   echo "==> Building frontend..."
   (cd "${SCRIPT_DIR}/desktop/frontend" && ([ -d node_modules ] || npm install) && npm run build)
 
-  echo "==> Compiling native upsolve-tracker binary (${BUILD_TAGS})..."
+  echo "==> Compiling native copperlit binary (${BUILD_TAGS})..."
   mkdir -p "${SCRIPT_DIR}/desktop/build/bin"
-  (cd "${SCRIPT_DIR}/desktop" && go build -tags "${BUILD_TAGS}" -ldflags="-s -w" -o build/bin/upsolve-tracker .)
+  (cd "${SCRIPT_DIR}/desktop" && go build -tags "${BUILD_TAGS}" -ldflags="-s -w" -o build/bin/copperlit .)
 
-  install -m 0755 "${SCRIPT_DIR}/desktop/build/bin/upsolve-tracker" "$BIN_PATH"
+  install -m 0755 "${SCRIPT_DIR}/desktop/build/bin/copperlit" "$BIN_PATH"
   install -m 0644 "${SCRIPT_DIR}/desktop/build/appicon.svg" "$ICON_SVG_PATH"
   if [ -f "${SCRIPT_DIR}/desktop/build/appicon.png" ]; then
     install -m 0644 "${SCRIPT_DIR}/desktop/build/appicon.png" "$ICON_PNG_PATH"
@@ -115,8 +133,8 @@ if [ "$MODE" = "source" ]; then
 else
   ARCH="$(uname -m)"
   case "$ARCH" in
-    x86_64|amd64)  ASSET="upsolve-tracker-linux-amd64.tar.gz" ;;
-    aarch64|arm64) ASSET="upsolve-tracker-linux-arm64.tar.gz" ;;
+    x86_64|amd64)  ASSET="copperlit-linux-amd64.tar.gz" ;;
+    aarch64|arm64) ASSET="copperlit-linux-arm64.tar.gz" ;;
     *)
       echo "Unsupported architecture '$ARCH' for prebuilt download. Clone the repo and run './install.sh --from-source'." >&2
       exit 1
@@ -138,12 +156,12 @@ else
   curl -fsSL "$DL_URL" -o "${TMP_DIR}/${ASSET}"
   tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
 
-  install -m 0755 "${TMP_DIR}/upsolve-tracker" "$BIN_PATH"
-  if [ -f "${TMP_DIR}/upsolve-tracker.svg" ]; then
-    install -m 0644 "${TMP_DIR}/upsolve-tracker.svg" "$ICON_SVG_PATH"
+  install -m 0755 "${TMP_DIR}/copperlit" "$BIN_PATH"
+  if [ -f "${TMP_DIR}/copperlit.svg" ]; then
+    install -m 0644 "${TMP_DIR}/copperlit.svg" "$ICON_SVG_PATH"
   fi
-  if [ -f "${TMP_DIR}/upsolve-tracker.png" ]; then
-    install -m 0644 "${TMP_DIR}/upsolve-tracker.png" "$ICON_PNG_PATH"
+  if [ -f "${TMP_DIR}/copperlit.png" ]; then
+    install -m 0644 "${TMP_DIR}/copperlit.png" "$ICON_PNG_PATH"
   fi
   install_desktop_entry
 
@@ -151,7 +169,7 @@ else
     if ! ldconfig -p 2>/dev/null | grep -q "libwebkit2gtk-4.1.so.0"; then
       echo ""
       echo "Warning: libwebkit2gtk-4.1.so.0 was not found in the runtime linker cache."
-      echo "Install WebKit2GTK 4.1 before running upsolve-tracker:"
+      echo "Install WebKit2GTK 4.1 before running copperlit:"
       print_webkit_runtime_help
     fi
   fi
@@ -160,12 +178,12 @@ fi
 echo "==> Installed successfully!"
 echo "    Binary:  ${BIN_PATH}"
 echo "    Desktop: ${DESKTOP_PATH}"
-echo "    Verify:  upsolve-tracker --version"
+echo "    Verify:  copperlit --version"
 
-if command -v pgrep >/dev/null 2>&1 && pgrep -x upsolve-tracker >/dev/null 2>&1; then
+if command -v pgrep >/dev/null 2>&1 &&
+  { pgrep -x copperlit >/dev/null 2>&1 || pgrep -x upsolve-tracker >/dev/null 2>&1; }; then
   echo ""
-  echo "Note: An existing upsolve-tracker instance is still running."
-  echo "      Quit it (tray menu -> Quit, or 'pkill -x upsolve-tracker') and relaunch to use the updated binary."
+  echo "A planner instance is running. Quit it from the tray and reopen Copperlit to load this build."
 fi
 
 case ":${PATH}:" in

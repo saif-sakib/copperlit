@@ -10,7 +10,34 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
-const keyringService = "upsolve-tracker"
+const (
+	keyringService       = "copperlit"
+	legacyKeyringService = "upsolve-tracker"
+)
+
+func loadCredential(account string, fallback func() (string, error)) (string, error) {
+	value, err := keyring.Get(keyringService, account)
+	if err == nil && value != "" {
+		return value, nil
+	}
+	value, fallbackErr := fallback()
+	if fallbackErr == nil {
+		return value, nil
+	}
+	if err == nil || errors.Is(err, keyring.ErrNotFound) {
+		if value, err := keyring.Get(legacyKeyringService, account); err == nil && value != "" {
+			_ = keyring.Set(keyringService, account, value)
+			return value, nil
+		}
+	}
+	return "", fallbackErr
+}
+
+func deleteCredential(account string) {
+	if err := keyring.Delete(keyringService, account); err == nil || errors.Is(err, keyring.ErrNotFound) {
+		_ = keyring.Delete(legacyKeyringService, account)
+	}
+}
 
 type fallbackCred struct {
 	Username string `json:"username"`
@@ -46,26 +73,25 @@ func LoadVjudgePassword(dataDir, username string) (string, error) {
 	if username == "" {
 		return "", errors.New("no vjudge username")
 	}
-	if pass, err := keyring.Get(keyringService, "vjudge:"+username); err == nil && pass != "" {
-		return pass, nil
-	}
-	b, err := os.ReadFile(fallbackPath(dataDir))
-	if err != nil {
-		return "", err
-	}
-	var cred fallbackCred
-	if err := json.Unmarshal(b, &cred); err != nil {
-		return "", err
-	}
-	if cred.Username != username || cred.Password == "" {
-		return "", errors.New("credentials mismatch")
-	}
-	return cred.Password, nil
+	return loadCredential("vjudge:"+username, func() (string, error) {
+		b, err := os.ReadFile(fallbackPath(dataDir))
+		if err != nil {
+			return "", err
+		}
+		var cred fallbackCred
+		if err := json.Unmarshal(b, &cred); err != nil {
+			return "", err
+		}
+		if cred.Username != username || cred.Password == "" {
+			return "", errors.New("credentials mismatch")
+		}
+		return cred.Password, nil
+	})
 }
 
 func DeleteVjudgePassword(dataDir, username string) {
 	if strings.TrimSpace(username) != "" {
-		_ = keyring.Delete(keyringService, "vjudge:"+strings.TrimSpace(username))
+		deleteCredential("vjudge:" + strings.TrimSpace(username))
 	}
 	_ = os.Remove(fallbackPath(dataDir))
 }
@@ -102,25 +128,25 @@ func SaveGitHubToken(dataDir, token string) error {
 
 // LoadGitHubToken retrieves the GitHub PAT from the OS keyring or local fallback file.
 func LoadGitHubToken(dataDir string) (string, error) {
-	if tok, err := keyring.Get(keyringService, githubKeyringAccount); err == nil && strings.TrimSpace(tok) != "" {
-		return strings.TrimSpace(tok), nil
-	}
-	b, err := os.ReadFile(githubFallbackPath(dataDir))
-	if err != nil {
-		return "", err
-	}
-	var cred fallbackToken
-	if err := json.Unmarshal(b, &cred); err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(cred.Token) == "" {
-		return "", errors.New("empty github token")
-	}
-	return strings.TrimSpace(cred.Token), nil
+	token, err := loadCredential(githubKeyringAccount, func() (string, error) {
+		b, err := os.ReadFile(githubFallbackPath(dataDir))
+		if err != nil {
+			return "", err
+		}
+		var cred fallbackToken
+		if err := json.Unmarshal(b, &cred); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(cred.Token) == "" {
+			return "", errors.New("empty github token")
+		}
+		return cred.Token, nil
+	})
+	return strings.TrimSpace(token), err
 }
 
 // DeleteGitHubToken removes the GitHub PAT from both OS keyring and local fallback storage.
 func DeleteGitHubToken(dataDir string) {
-	_ = keyring.Delete(keyringService, githubKeyringAccount)
+	deleteCredential(githubKeyringAccount)
 	_ = os.Remove(githubFallbackPath(dataDir))
 }

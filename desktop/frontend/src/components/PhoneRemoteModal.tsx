@@ -284,7 +284,7 @@ export function PhoneRemoteModal({
                       type="button"
                       class="btn ghost sm"
                       style={{ fontSize: '0.78rem', color: 'var(--accent-fg)' }}
-                      onClick={() => void api.openExternalURL('https://github.com/settings/tokens/new?scopes=gist&description=Upsolve+Tracker+Sync')}
+                      onClick={() => void api.openExternalURL('https://github.com/settings/tokens/new?scopes=gist&description=Copperlit+Sync')}
                     >
                       Create GitHub Token (gist) ↗
                     </button>

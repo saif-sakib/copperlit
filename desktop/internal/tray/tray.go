@@ -94,11 +94,11 @@ func (c *Controller) onReady() {
 
 	systray.SetIcon(RenderIcon(snap, pulse))
 	systray.SetTitle("")
-	systray.SetTooltip("Upsolve Tracker")
+	systray.SetTooltip("Copperlit")
 
-	mStatus := systray.AddMenuItem("Upsolve Tracker · Ready", "Current watch status")
+	mStatus := systray.AddMenuItem("Copperlit · Ready", "Current watch status")
 	mStatus.Disable()
-	mShow := systray.AddMenuItem("Hide Window", "Show or hide Upsolve Tracker")
+	mShow := systray.AddMenuItem("Hide Window", "Show or hide Copperlit")
 	mFloat := systray.AddMenuItem("Float Always-On-Top HUD", "Pop out compact floating timer")
 	systray.AddSeparator()
 	mPlayPause := systray.AddMenuItem("▶ Start Timer", "Start, pause, or resume the timer")
@@ -107,7 +107,7 @@ func (c *Controller) onReady() {
 	mReset := systray.AddMenuItem("⏹ Stop & Reset Timer", "Reset active stopwatch/countdown")
 	systray.AddSeparator()
 	mSync := systray.AddMenuItem("Sync Now", "Sync contests and submissions from Codeforces")
-	mQuit := systray.AddMenuItem("Quit Upsolve Tracker", "Exit application completely")
+	mQuit := systray.AddMenuItem("Quit Copperlit", "Exit application completely")
 
 	c.mu.Lock()
 	c.mStatus = mStatus
@@ -326,7 +326,7 @@ func (c *Controller) Update(snap model.TimerSnapshot, windowVisible bool, pulse 
 
 func formatTrayText(snap model.TimerSnapshot) (title, tooltip, statusLine, playLabel string) {
 	if snap.Key == "" {
-		return "", "Upsolve Tracker · Nothing selected", "Nothing selected", "▶ Start Timer"
+		return "", "Copperlit · Nothing selected", "Nothing selected", "▶ Start Timer"
 	}
 
 	name := truncate(snap.ProblemName, 30)
@@ -340,20 +340,20 @@ func formatTrayText(snap model.TimerSnapshot) (title, tooltip, statusLine, playL
 			stateTag = "OVERTIME"
 		}
 		return snap.ClockText,
-			truncate(fmt.Sprintf("Upsolve Tracker · %s · %s (%s)", snap.ClockText, name, stateTag), 120),
+			truncate(fmt.Sprintf("Copperlit · %s · %s (%s)", snap.ClockText, name, stateTag), 120),
 			fmt.Sprintf("%s · %s", snap.ClockText, name),
 			"⏸ Pause Timer"
 	}
 
 	if snap.ElapsedMs > 0 {
 		return "⏸ " + snap.ClockText,
-			truncate(fmt.Sprintf("Upsolve Tracker · %s · %s (Paused)", snap.ClockText, name), 120),
+			truncate(fmt.Sprintf("Copperlit · %s · %s (Paused)", snap.ClockText, name), 120),
 			fmt.Sprintf("Paused %s · %s", snap.ClockText, name),
 			"▶ Resume Timer"
 	}
 
 	return "",
-		truncate(fmt.Sprintf("Upsolve Tracker · Ready · %s", name), 120),
+		truncate(fmt.Sprintf("Copperlit · Ready · %s", name), 120),
 		fmt.Sprintf("Ready · %s", name),
 		"▶ Start Timer"
 }

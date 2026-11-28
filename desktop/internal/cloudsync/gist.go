@@ -90,7 +90,7 @@ func (c *GistClient) doReqWithHeaders(
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "UpsolveTracker/1.0")
+	req.Header.Set("User-Agent", "Copperlit/1.0")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	}
@@ -183,7 +183,7 @@ func (c *GistClient) FindExistingSyncGist(ctx context.Context, token string) (st
 // CreateSyncGist creates a new private gist holding SyncFilename.
 func (c *GistClient) CreateSyncGist(ctx context.Context, token string, content []byte) (string, error) {
 	reqBody := gistPayload{
-		Description: "Upsolve Tracker Cloud Sync (Private)",
+		Description: "Copperlit Cloud Sync (Private)",
 		Public:      false,
 		Files: map[string]gistFile{
 			SyncFilename: {Content: string(content)},

@@ -87,7 +87,7 @@ func getJSON[T any](c *Client, path string, target *T) error {
 		if err != nil {
 			return err
 		}
-		req.Header.Set("User-Agent", "UpsolveTracker/1.0")
+		req.Header.Set("User-Agent", "Copperlit/1.0")
 		c.waitForRequest()
 		resp, err := c.HTTP.Do(req)
 		if err != nil {

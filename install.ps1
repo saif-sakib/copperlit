@@ -8,8 +8,9 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $Repo = "Saif-Sakib/upsolve_tracker"
-$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\UpsolveTracker"
-$ExePath = Join-Path $InstallDir "upsolve-tracker.exe"
+$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Copperlit"
+$ExePath = Join-Path $InstallDir "copperlit.exe"
+$LegacyExePath = Join-Path $env:LOCALAPPDATA "Programs\UpsolveTracker\upsolve-tracker.exe"
 
 $ScriptDir = $PSScriptRoot
 if (-not $ScriptDir -and $MyInvocation.MyCommand.Path) {
@@ -45,10 +46,10 @@ try {
 
 if ($ArchRaw -match "ARM64") {
   $GoArch = "arm64"
-  $Asset = "upsolve-tracker-windows-arm64.exe"
+  $Asset = "copperlit-windows-arm64.exe"
 } else {
   $GoArch = "amd64"
-  $Asset = "upsolve-tracker-windows-amd64.exe"
+  $Asset = "copperlit-windows-amd64.exe"
 }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -82,8 +83,8 @@ if ($Mode -eq "source") {
     go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --arch $GoArch
     if ($LASTEXITCODE -ne 0) { throw "go-winres failed" }
 
-    Write-Host "==> Compiling native upsolve-tracker.exe (${GoArch})..."
-    Get-Process -Name "upsolve-tracker" -ErrorAction SilentlyContinue | Stop-Process -Force
+    Write-Host "==> Compiling native copperlit.exe (${GoArch})..."
+    Get-Process -Name "copperlit" -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Milliseconds 300
     $env:CGO_ENABLED = "0"
     $env:GOOS = "windows"
@@ -96,7 +97,7 @@ if ($Mode -eq "source") {
   }
 } else {
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  $Headers = @{ "User-Agent" = "upsolve-tracker-installer" }
+  $Headers = @{ "User-Agent" = "copperlit-installer" }
   $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
 
   Write-Host "==> Fetching latest release metadata from GitHub ($Repo)..."
@@ -109,30 +110,44 @@ if ($Mode -eq "source") {
   $TmpExe = "$ExePath.tmp"
   Write-Host "==> Downloading $Asset..."
   Invoke-WebRequest -Uri $MatchedAsset.browser_download_url -OutFile $TmpExe -Headers $Headers
-  Get-Process -Name "upsolve-tracker" -ErrorAction SilentlyContinue | Stop-Process -Force
+  Get-Process -Name "copperlit" -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep -Milliseconds 300
   Move-Item -Force $TmpExe $ExePath
 }
 
 $Shell = New-Object -ComObject WScript.Shell
 
+function Set-CopperlitShortcut([string]$Path) {
+  $Shortcut = $Shell.CreateShortcut($Path)
+  $Shortcut.TargetPath = $ExePath
+  $Shortcut.WorkingDirectory = $InstallDir
+  $Shortcut.IconLocation = "$ExePath,0"
+  $Shortcut.Description = "Copperlit daily planner and focus timer"
+  $Shortcut.Save()
+}
+
+function Test-LegacyShortcut([string]$Path) {
+  return (Test-Path -LiteralPath $Path) -and ($Shell.CreateShortcut($Path).TargetPath -eq $LegacyExePath)
+}
+
 $StartMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
 New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
-$StartShortcut = $Shell.CreateShortcut((Join-Path $StartMenuDir "Upsolve Tracker.lnk"))
-$StartShortcut.TargetPath = $ExePath
-$StartShortcut.WorkingDirectory = $InstallDir
-$StartShortcut.IconLocation = "$ExePath,0"
-$StartShortcut.Description = "Codeforces & Vjudge Upsolve Tracker"
-$StartShortcut.Save()
+Set-CopperlitShortcut (Join-Path $StartMenuDir "Copperlit.lnk")
+$LegacyStart = Join-Path $StartMenuDir "Upsolve Tracker.lnk"
+if (Test-LegacyShortcut $LegacyStart) {
+  Remove-Item -LiteralPath $LegacyStart
+}
 
-if ($DesktopShortcut) {
-  $DesktopDir = [Environment]::GetFolderPath("Desktop")
-  $DeskShortcut = $Shell.CreateShortcut((Join-Path $DesktopDir "Upsolve Tracker.lnk"))
-  $DeskShortcut.TargetPath = $ExePath
-  $DeskShortcut.WorkingDirectory = $InstallDir
-  $DeskShortcut.IconLocation = "$ExePath,0"
-  $DeskShortcut.Description = "Codeforces & Vjudge Upsolve Tracker"
-  $DeskShortcut.Save()
+$DesktopDir = [Environment]::GetFolderPath("Desktop")
+if ($DesktopDir) {
+  $LegacyDesktop = Join-Path $DesktopDir "Upsolve Tracker.lnk"
+  $UpgradeDesktopShortcut = Test-LegacyShortcut $LegacyDesktop
+  if ($DesktopShortcut -or $UpgradeDesktopShortcut) {
+    Set-CopperlitShortcut (Join-Path $DesktopDir "Copperlit.lnk")
+  }
+  if ($UpgradeDesktopShortcut) {
+    Remove-Item -LiteralPath $LegacyDesktop
+  }
 }
 
 $WebView2Keys = @(
@@ -153,7 +168,10 @@ foreach ($Key in $WebView2Keys) {
 
 Write-Host "==> Installed successfully!"
 Write-Host "    Binary:     $ExePath"
-Write-Host "    Start Menu: $(Join-Path $StartMenuDir 'Upsolve Tracker.lnk')"
+Write-Host "    Start Menu: $(Join-Path $StartMenuDir 'Copperlit.lnk')"
+if (Get-Process -Name "upsolve-tracker" -ErrorAction SilentlyContinue) {
+  Write-Host "Quit the running planner from its tray before opening Copperlit."
+}
 if (-not $HasWebView2) {
   Write-Warning "Microsoft Edge WebView2 Runtime was not detected in the registry."
   Write-Warning "Download the Evergreen Runtime if needed: https://developer.microsoft.com/en-us/microsoft-edge/webview2/"

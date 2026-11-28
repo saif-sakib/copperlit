@@ -136,7 +136,7 @@ export function TrackerView({
       <div class="view-scroll">
         <div class="empty-card">
           <div style={{ fontSize: '2rem' }}>🚀</div>
-          <h2 style={{ margin: 0, fontSize: '1.4rem' }}>Welcome to Upsolve Tracker</h2>
+          <h2 style={{ margin: 0, fontSize: '1.4rem' }}>Welcome to Copperlit</h2>
           <p style={{ margin: 0, color: 'var(--ink-secondary)', maxWidth: '28rem' }}>
             Enter your Codeforces handle below to pull unsolved Div. 2 / Div. 1+2 / Educational C &amp; D problems and build your daily upsolve plan.
           </p>

@@ -129,7 +129,7 @@ func TestRemoteServerAuthAndLifecycle(t *testing.T) {
 
 	// Wrong token -> 401
 	req, _ := http.NewRequest(http.MethodGet, localBase+"/api/state", nil)
-	req.Header.Set("X-Upsolve-Token", "WRONGGGGGGGG")
+	req.Header.Set("X-Copperlit-Token", "WRONGGGGGGGG")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET wrong token: %v", err)
@@ -139,7 +139,7 @@ func TestRemoteServerAuthAndLifecycle(t *testing.T) {
 		t.Fatalf("expected 401 with wrong token, got %d", resp.StatusCode)
 	}
 
-	// Valid token -> 200 & JSON state
+	// Previously paired phones can still send the legacy header.
 	req, _ = http.NewRequest(http.MethodGet, localBase+"/api/state", nil)
 	req.Header.Set("X-Upsolve-Token", tok)
 	resp, err = http.DefaultClient.Do(req)
@@ -155,7 +155,7 @@ func TestRemoteServerAuthAndLifecycle(t *testing.T) {
 
 	// Toggle timer via POST
 	req, _ = http.NewRequest(http.MethodPost, localBase+"/api/timer/toggle", nil)
-	req.Header.Set("X-Upsolve-Token", tok)
+	req.Header.Set("X-Copperlit-Token", tok)
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("POST toggle: %v", err)
@@ -167,7 +167,7 @@ func TestRemoteServerAuthAndLifecycle(t *testing.T) {
 
 	// Select problem & log session
 	req, _ = http.NewRequest(http.MethodPost, localBase+"/api/timer/select", bytes.NewBufferString(`{"kind":"problem","key":"2042#C"}`))
-	req.Header.Set("X-Upsolve-Token", tok)
+	req.Header.Set("X-Copperlit-Token", tok)
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK || fb.snap.Key != "2042#C" {
 		t.Fatalf("POST select failed: err=%v code=%d key=%q", err, resp.StatusCode, fb.snap.Key)
@@ -177,7 +177,7 @@ func TestRemoteServerAuthAndLifecycle(t *testing.T) {
 	// Offline batch push
 	pushBody := `{"sessions":[{"clientId":"offline-1","kind":"topic","refKey":"topic:backend","title":"Backend Study","studyDate":"2026-11-27","minutes":25}]}`
 	req, _ = http.NewRequest(http.MethodPost, localBase+"/api/sync/push", bytes.NewBufferString(pushBody))
-	req.Header.Set("X-Upsolve-Token", tok)
+	req.Header.Set("X-Copperlit-Token", tok)
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK || fb.pushedSess != 1 {
 		t.Fatalf("POST /api/sync/push failed: err=%v code=%d pushed=%d", err, resp.StatusCode, fb.pushedSess)
@@ -191,6 +191,24 @@ func TestRemoteServerAuthAndLifecycle(t *testing.T) {
 			t.Fatalf("GET %s failed: err=%v code=%v", path, err, resp)
 		}
 		_ = resp.Body.Close()
+	}
+
+	resp, err = http.Get(localBase + "/manifest.webmanifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Name      string `json:"name"`
+		ShortName string `json:"short_name"`
+		StartURL  string `json:"start_url"`
+		Scope     string `json:"scope"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&manifest)
+	_ = resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK ||
+		manifest.Name != "Copperlit" || manifest.ShortName != "Copperlit" ||
+		manifest.StartURL != "./" || manifest.Scope != "./" {
+		t.Fatalf("unexpected phone manifest: status=%d manifest=%+v error=%v", resp.StatusCode, manifest, err)
 	}
 
 	srv.Stop()

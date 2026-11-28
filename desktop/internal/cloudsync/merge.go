@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	SyncFilename   = "upsolve-tracker-sync.json"
-	SchemaVersion  = 1
-	tombstoneTTLD  = 180
+	SyncFilename  = "upsolve-tracker-sync.json" // Shared with already paired phone apps.
+	SchemaVersion = 1
+	tombstoneTTLD = 180
 )
 
 type SyncSettings struct {

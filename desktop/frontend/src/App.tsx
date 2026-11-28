@@ -719,7 +719,7 @@ export function App() {
     };
   }, [applyZoom, handleHideToTray, handleSyncNow, addOpen, logStudyOpen, miniMode, paletteOpen, remoteOpen, selectedKey, vjudgeOpen, zoom]);
 
-  if (loading) return <ViewMessage>Loading Upsolve Tracker…</ViewMessage>;
+  if (loading) return <ViewMessage>Loading Copperlit…</ViewMessage>;
   if (!settings) {
     return (
       <ViewMessage>
@@ -762,7 +762,7 @@ export function App() {
           </svg>
           {!sidebarCollapsed && (
             <div class="brand-text">
-              <div class="brand-title">Upsolve Tracker</div>
+              <div class="brand-title">Copperlit</div>
               <div class="brand-sub">{settings.handle || 'Universal Study'}</div>
             </div>
           )}

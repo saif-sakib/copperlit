@@ -41,7 +41,7 @@ func (c *Client) Login(username, password string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", "UpsolveTracker/1.0")
+	req.Header.Set("User-Agent", "Copperlit/1.0")
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -110,7 +110,7 @@ func (c *Client) FetchAttempts(username, password string) (solved map[string]boo
 		}
 		req.Header.Set("Cookie", cookie)
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "UpsolveTracker/1.0")
+		req.Header.Set("User-Agent", "Copperlit/1.0")
 
 		resp, err := c.HTTP.Do(req)
 		if err != nil {

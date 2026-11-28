@@ -1,4 +1,4 @@
-const CACHE_NAME = 'upsolve-pwa-v5';
+const CACHE_NAME = 'copperlit-pwa-v6';
 const APP_SHELL = [
   './',
   './index.html',
@@ -21,7 +21,8 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key.startsWith('upsolve-pwa-') && key !== CACHE_NAME)
+    await Promise.all(keys.filter((key) => key !== CACHE_NAME &&
+      (key.startsWith('copperlit-pwa-') || key.startsWith('upsolve-pwa-')))
       .map((key) => caches.delete(key)));
     await self.clients.claim();
   })());

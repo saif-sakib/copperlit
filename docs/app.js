@@ -1,5 +1,6 @@
-// Upsolve Tracker Mobile PWA Controller (offline-first storage, LAN PC remote, GitHub Gist sync, UI)
+// Copperlit PWA Controller (offline-first storage, LAN PC remote, GitHub Gist sync, UI)
 
+// Stable identifiers let installed phone apps and paired desktops share data across updates.
 const DB_KEY = 'upsolve_pwa_v1';
 const LEGACY_LAN_KEY = 'upsolve_remote_token';
 const GIST_FILE = 'upsolve-tracker-sync.json';
@@ -307,7 +308,7 @@ async function connectCloud(token, gistIdInput) {
     const cRes = await ghFetchRaw('/gists', token, {
       method: 'POST',
       body: JSON.stringify({
-        description: 'Upsolve Tracker Cloud Sync (Private)',
+        description: 'Copperlit Cloud Sync (Private)',
         public: false,
         files: { [GIST_FILE]: { content: JSON.stringify(normalizeSnapshot(db.snapshot), null, 2) } },
       }),
@@ -440,7 +441,7 @@ async function lanFetch(path, opts = {}) {
       signal: controller.signal,
       headers: {
         'Content-Type': 'application/json',
-        'X-Upsolve-Token': db.lanToken,
+        'X-Copperlit-Token': db.lanToken,
         ...(opts.headers || {}),
       },
     });
@@ -1620,7 +1621,7 @@ $('btn-export-json').onclick = () => {
   const blob = new Blob([JSON.stringify(normalizeSnapshot(db.snapshot), null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `upsolve-mobile-backup-${todayISO()}.json`;
+  a.download = `copperlit-mobile-backup-${todayISO()}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };

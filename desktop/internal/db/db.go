@@ -33,33 +33,48 @@ type executor interface {
 }
 
 func ResolveDataDir() (string, error) {
+	if override := strings.TrimSpace(os.Getenv("COPPERLIT_DATA_DIR")); override != "" {
+		return override, nil
+	}
 	if override := strings.TrimSpace(os.Getenv("UPSOLVE_DATA_DIR")); override != "" {
 		return override, nil
 	}
 	switch runtime.GOOS {
 	case "windows":
 		if appData := os.Getenv("APPDATA"); appData != "" {
-			return filepath.Join(appData, "upsolve-tracker"), nil
+			return profileDataDir(appData), nil
 		}
 	case "darwin":
 		home, err := os.UserHomeDir()
 		if err == nil && home != "" {
-			return filepath.Join(home, "Library", "Application Support", "upsolve-tracker"), nil
+			return profileDataDir(filepath.Join(home, "Library", "Application Support")), nil
 		}
 	default:
 		if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-			return filepath.Join(xdg, "upsolve-tracker"), nil
+			return profileDataDir(xdg), nil
 		}
 		home, err := os.UserHomeDir()
 		if err == nil && home != "" {
-			return filepath.Join(home, ".local", "share", "upsolve-tracker"), nil
+			return profileDataDir(filepath.Join(home, ".local", "share")), nil
 		}
 	}
 	cfgDir, err := os.UserConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve data dir: %w", err)
 	}
-	return filepath.Join(cfgDir, "upsolve-tracker"), nil
+	return profileDataDir(cfgDir), nil
+}
+
+func profileDataDir(base string) string {
+	copperlit := filepath.Join(base, "copperlit")
+	legacy := filepath.Join(base, "upsolve-tracker")
+	// Open the existing database in place, including its WAL and credentials.
+	if _, err := os.Stat(filepath.Join(copperlit, "tracker.db")); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(filepath.Join(legacy, "tracker.db")); !errors.Is(err, os.ErrNotExist) {
+			return legacy
+		}
+	}
+	return copperlit
 }
 
 func Open(dataDir string) (*Store, error) {

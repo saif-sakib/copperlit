@@ -3,11 +3,66 @@ package db
 import (
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 )
+
+func TestProfileDataDirKeepsExistingDatabase(t *testing.T) {
+	base := t.TempDir()
+	current := filepath.Join(base, "copperlit")
+	legacy := filepath.Join(base, "upsolve-tracker")
+	if got := profileDataDir(base); got != current {
+		t.Fatalf("fresh profile resolved to %q", got)
+	}
+	store, err := Open(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetMeta("profile-test", "existing"); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(current, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(profileDataDir(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if got, err := store.GetMeta("profile-test"); err != nil || got != "existing" {
+		t.Fatalf("expected existing profile data, got %q, %v", got, err)
+	}
+	newStore, err := Open(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer newStore.Close()
+	if got := profileDataDir(base); got != current {
+		t.Fatalf("Copperlit profile resolved to %q", got)
+	}
+}
+
+func TestResolveDataDirOverrides(t *testing.T) {
+	legacy := t.TempDir()
+	current := t.TempDir()
+	t.Setenv("UPSOLVE_DATA_DIR", legacy)
+	t.Setenv("COPPERLIT_DATA_DIR", current)
+	if got, err := ResolveDataDir(); err != nil || got != current {
+		t.Fatalf("expected Copperlit override, got %q, %v", got, err)
+	}
+	t.Setenv("COPPERLIT_DATA_DIR", "")
+	if got, err := ResolveDataDir(); err != nil || got != legacy {
+		t.Fatalf("expected legacy override, got %q, %v", got, err)
+	}
+}
 
 func TestStoreCRUDAndTimerState(t *testing.T) {
 	dir := t.TempDir()

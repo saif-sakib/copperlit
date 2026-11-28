@@ -1,7 +1,7 @@
 {
-  "name": "Upsolve Tracker",
-  "short_name": "Upsolve",
-  "description": "Offline-first Codeforces Upsolve & Universal Study Tracker with multi-device GitHub Gist and LAN PC sync.",
+  "name": "Copperlit",
+  "short_name": "Copperlit",
+  "description": "Offline daily planner, study tracker, and focus timer with phone sync.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

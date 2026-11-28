@@ -75,7 +75,7 @@ func TestFormatTrayTextStates(t *testing.T) {
 	title, tip, _, play = formatTrayText(model.TimerSnapshot{
 		Key: "2042#C", ProblemName: "Competitive Fishing", Running: true, Overtime: true, ClockText: "+01:05",
 	})
-	if title != "+01:05" || play != "⏸ Pause Timer" || tip != "Upsolve Tracker · +01:05 · Competitive Fishing (OVERTIME)" {
+	if title != "+01:05" || play != "⏸ Pause Timer" || tip != "Copperlit · +01:05 · Competitive Fishing (OVERTIME)" {
 		t.Fatalf("unexpected overtime formatting: title=%q tip=%q play=%q", title, tip, play)
 	}
 

@@ -6,7 +6,7 @@ func normalizeNotification(title, body string) (string, string) {
 	title = strings.TrimSpace(title)
 	body = strings.TrimSpace(body)
 	if title == "" {
-		title = "Upsolve Tracker"
+		title = "Copperlit"
 	}
 	return title, body
 }

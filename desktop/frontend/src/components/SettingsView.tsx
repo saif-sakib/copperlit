@@ -60,7 +60,7 @@ export function SettingsView({
         <div class="page-header" style={{ marginBottom: '4px' }}>
           <div>
             <h1 class="page-title">Settings</h1>
-            <div class="page-sub">Upsolve Tracker v{appVersion} · Stored locally in SQLite</div>
+            <div class="page-sub">Copperlit v{appVersion} · Stored locally in SQLite</div>
           </div>
           <button class="btn primary" type="submit" disabled={saving}>
             {saving ? 'Saving…' : 'Save Settings'}

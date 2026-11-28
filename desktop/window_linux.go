@@ -237,6 +237,7 @@ func (w *linuxWindow) launch() error {
 	// An installer can replace the path while the core is still running.
 	// Start the window from the same executable as its RPC peer.
 	cmd := exec.Command("/proc/self/exe", "--desktop-window")
+	cmd.Args[0] = "copperlit"
 	cmd.ExtraFiles = []*os.File{backendFile, controlFile}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {

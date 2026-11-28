@@ -13,7 +13,7 @@ func sendPlatform(title, body string) {
 	switch runtime.GOOS {
 	case "linux":
 		if path, err := exec.LookPath("notify-send"); err == nil {
-			_ = exec.Command(path, "-a", "Upsolve Tracker", title, body).Start()
+			_ = exec.Command(path, "-a", "Copperlit", title, body).Start()
 		}
 	case "darwin":
 		if path, err := exec.LookPath("osascript"); err == nil {

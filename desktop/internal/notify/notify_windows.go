@@ -31,7 +31,7 @@ const (
 func ensureAppData() {
 	appDataOnce.Do(func() {
 		_ = toast.SetAppData(toast.AppData{
-			AppID: "Upsolve Tracker",
+			AppID: "Copperlit",
 			GUID:  "{A6E1C745-8B8D-4497-9B2B-7EDEFDAF08BB}",
 		})
 	})
@@ -44,7 +44,7 @@ func sendPlatform(title, body string) {
 
 		ensureAppData()
 		n := toast.Notification{
-			AppID:    "Upsolve Tracker",
+			AppID:    "Copperlit",
 			Title:    title,
 			Body:     body,
 			Audio:    toast.Silent,

@@ -307,7 +307,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /sync.js", s.servePWAFile("pwa/sync.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", s.servePWAFile("pwa/app.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /sw.js", s.servePWAFile("pwa/sw.js", "application/javascript; charset=utf-8"))
-	mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
+	mux.HandleFunc("GET /manifest.webmanifest", s.servePWAFile("pwa/manifest.webmanifest", "application/manifest+json; charset=utf-8"))
 	mux.HandleFunc("GET /icon.png", s.handleIcon)
 
 	mux.HandleFunc("GET /api/state", s.requireAuth(s.handleGetState))
@@ -341,7 +341,10 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		expected := s.currentToken()
-		provided := strings.TrimSpace(r.Header.Get("X-Upsolve-Token"))
+		provided := strings.TrimSpace(r.Header.Get("X-Copperlit-Token"))
+		if provided == "" {
+			provided = strings.TrimSpace(r.Header.Get("X-Upsolve-Token"))
+		}
 		if provided == "" {
 			provided = strings.TrimSpace(r.URL.Query().Get("token"))
 		}
@@ -365,28 +368,6 @@ func (s *Server) servePWAFile(file, contentType string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(data)
 	}
-}
-
-func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
-	manifest := map[string]any{
-		"name":             "Upsolve Tracker",
-		"short_name":       "Upsolve",
-		"start_url":        "./",
-		"scope":            "./",
-		"display":          "standalone",
-		"background_color": "#0d1117",
-		"theme_color":      "#0d1117",
-		"icons": []map[string]string{
-			{
-				"src":     "./icon.png",
-				"sizes":   "256x256",
-				"type":    "image/png",
-				"purpose": "any maskable",
-			},
-		},
-	}
-	_ = json.NewEncoder(w).Encode(manifest)
 }
 
 func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request) {

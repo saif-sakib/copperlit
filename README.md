@@ -1,8 +1,8 @@
-# Codeforces Upsolve Tracker
+# Copperlit
 
-A lightweight, fast native desktop application (plus the original Google Sheets edition) for the Codeforces problems you *almost* solved — Div. 2, Div. 1 + Div. 2, and Educational rounds, positions C and D.
+A lightweight daily planner and focus timer for goals, study, and coding practice.
 
-It pulls unsolved problems from Codeforces (and optionally Vjudge), schedules them across future days at your own pace, tracks streaks and rating progress, gives you an **Always-On-Top floating timer** plus a **Pomodorolm-style system tray watch**, and reconciles solved/unsolved state in both directions on sync.
+Plan recurring study goals, set a smaller target for busy days, and log progress with the floating timer. The Tracker pulls problems from Codeforces and Vjudge and schedules practice at your pace.
 
 ---
 
@@ -12,8 +12,8 @@ Built with **Go + Wails + SQLite + Preact**. The executable uses the operating s
 
 ### Install on Windows (Windows 10 & 11 — x64 & ARM64)
 
-1. **Direct / Portable**: Download `upsolve-tracker-windows-amd64.exe` (or `upsolve-tracker-windows-arm64.exe` / `upsolve-tracker-windows-amd64.zip`) from **GitHub Releases** and double-click to run.
-2. **One-line PowerShell Installer** (installs to `%LOCALAPPDATA%\Programs\UpsolveTracker` and creates a Start Menu shortcut without admin privileges):
+1. **Direct / Portable**: Download `copperlit-windows-amd64.exe` (or `copperlit-windows-arm64.exe` / `copperlit-windows-amd64.zip`) from **GitHub Releases** and double-click to run.
+2. **One-line PowerShell Installer** (installs to `%LOCALAPPDATA%\Programs\Copperlit` and creates a Start Menu shortcut without admin privileges):
 
 ```powershell
 irm https://raw.githubusercontent.com/Saif-Sakib/upsolve_tracker/main/install.ps1 | iex
@@ -30,8 +30,8 @@ Or build locally on Windows from source (with Go 1.26+ & Node.js 20+ installed):
 ### Install on Linux (Ubuntu, Debian, Mint, Pop!_OS, Arch, Manjaro, Fedora, openSUSE)
 
 Choose any option from **GitHub Releases**:
-- **Universal AppImage (all major distros)**: Download `Upsolve-Tracker-x86_64.AppImage`, `chmod +x`, and run `./Upsolve-Tracker-x86_64.AppImage`.
-- **Ubuntu 22.04+ / Debian 12+ / Mint 21+ / Pop!_OS (`.deb`)**: `sudo apt install ./upsolve-tracker-linux-amd64.deb`
+- **Universal AppImage (all major distros)**: Download `Copperlit-x86_64.AppImage`, `chmod +x`, and run `./Copperlit-x86_64.AppImage`.
+- **Ubuntu 22.04+ / Debian 12+ / Mint 21+ / Pop!_OS (`.deb`)**: `sudo apt install ./copperlit-linux-amd64.deb`
 - **Quick User Install (`~/.local/bin` + desktop icon)**:
 
 ```bash
@@ -47,23 +47,23 @@ Prerequisites: **Go 1.26+**, **Node.js 20+**, `pkg-config`, GTK 3, and WebKit2GT
 - **openSUSE**: `sudo zypper install go nodejs pkg-config gtk3-devel webkit2gtk3-devel`
 
 ```bash
-git clone https://github.com/Saif-Sakib/upsolve_tracker.git
-cd upsolve_tracker
+git clone https://github.com/Saif-Sakib/upsolve_tracker.git copperlit
+cd copperlit
 ./install.sh --from-source
 ```
 
-This compiles the native binary, installs `upsolve-tracker` into `~/.local/bin/`, and registers the SVG/PNG icons and launcher entry (`~/.local/share/applications/upsolve-tracker.desktop`).
+This compiles the native binary, installs `copperlit` into `~/.local/bin/`, and registers the SVG/PNG icons and launcher entry (`~/.local/share/applications/copperlit.desktop`).
 
 ### macOS (`Apple Silicon`)
 
-Download `upsolve-tracker-darwin-arm64.tar.gz` from **GitHub Releases**, extract, and run `./upsolve-tracker` (first launch on unsigned macOS binaries may require Right-Click → Open).
+Download `copperlit-darwin-arm64.tar.gz` from **GitHub Releases**, extract, and run `./copperlit` (first launch on unsigned macOS binaries may require Right-Click → Open).
 
 ### Linux Desktop Environment Tips
 
 - **GNOME**: Stock GNOME removes system tray icons by default. Install the *AppIndicator and KStatusNotifierItem Support* extension to keep the Pomodorolm tray watch visible; if no tray host is detected, the app automatically falls back to normal taskbar minimize/close so the window is never hidden without a way back.
 - **Tray memory**: With a tray host, minimizing or hiding the planner releases the desktop window and WebKit once the window is idle. The tray timer, notifications, sync, and LAN remote continue in the background. Use the tray or application launcher to reopen the planner. Open editors and file dialogs keep their window loaded so you can resume them.
-- **WebKit acceleration**: The Linux planner uses software rendering by default. Launch with `UPSOLVE_WEBVIEW_ACCELERATION=1 upsolve-tracker` if your system renders more smoothly with WebKit acceleration.
-- **NVIDIA + Wayland blank window**: Launch with `WEBKIT_DISABLE_DMABUF_RENDERER=1 upsolve-tracker`.
+- **WebKit acceleration**: The Linux planner uses software rendering by default. Launch with `COPPERLIT_WEBVIEW_ACCELERATION=1 copperlit` if your system renders more smoothly with WebKit acceleration.
+- **NVIDIA + Wayland blank window**: Launch with `WEBKIT_DISABLE_DMABUF_RENDERER=1 copperlit`.
 
 ---
 
@@ -85,7 +85,7 @@ Download `upsolve-tracker-darwin-arm64.tar.gz` from **GitHub Releases**, extract
   - **LAN / Tailscale Live PC Remote**: Toggle the local server for live PC timer control over Wi-Fi or Tailscale (with automatic offline queue fallback if connection drops). If your desktop firewall blocks the port, open it once:
     - Ubuntu / Debian / Arch / Manjaro (`ufw`): `sudo ufw allow 18421/tcp`
     - Fedora / RHEL (`firewalld`): `sudo firewall-cmd --add-port=18421/tcp --permanent && sudo firewall-cmd --reload`
-    - Windows (Admin PowerShell): `New-NetFirewallRule -DisplayName "Upsolve Tracker Remote" -Direction Inbound -LocalPort 18421 -Protocol TCP -Action Allow -Profile Private`
+    - Windows (Admin PowerShell): `New-NetFirewallRule -DisplayName "Copperlit Remote" -Direction Inbound -LocalPort 18421 -Protocol TCP -Action Allow -Profile Private`
 - **UI Zoom (`75%–175%`) & Shortcuts**: `Ctrl++ / Ctrl+- / Ctrl+0` (or `Ctrl + Mouse Wheel`) zoom slider · `Ctrl+K` Command Palette · `Ctrl+R` Sync Now · `Ctrl+H` Hide to Tray · `/` Focus Search · `1–4` Tracker, Dashboard, Timer, and Settings · `5` Today.
 
 ---
@@ -108,5 +108,6 @@ The original spreadsheet edition is archived in [legacy/google-sheets/](legacy/g
 
 ## Your Data & Privacy
 
-- All desktop data is stored locally in SQLite (`~/.local/share/upsolve-tracker/tracker.db` on Linux, `%APPDATA%\upsolve-tracker\tracker.db` on Windows, `~/Library/Application Support/upsolve-tracker/tracker.db` on macOS).
+- Fresh installs store desktop data in SQLite under the Copperlit folder (`~/.local/share/copperlit/tracker.db` on Linux, `%APPDATA%\copperlit\tracker.db` on Windows, `~/Library/Application Support/copperlit/tracker.db` on macOS).
+- Upgrades reopen the existing database and retain phone pairing and saved credentials. **Open Data Folder** in Settings shows the active profile.
 - Your notes, manual deadlines, and logged minutes are preserved locally across syncs.

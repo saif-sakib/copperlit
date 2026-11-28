@@ -246,7 +246,7 @@ func (a *App) ShowFromTray() {
 	}
 	a.winMu.Unlock()
 	if err != nil {
-		notify.Send("Upsolve Tracker", "Could not open the planner window.")
+		notify.Send("Copperlit", "Could not open the planner window.")
 	}
 	a.wakeWindowWatcher()
 	a.refreshTray(false)

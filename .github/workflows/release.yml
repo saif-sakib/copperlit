@@ -77,13 +77,13 @@ jobs:
           esac
 
           mkdir -p dist out
-          go build -tags "desktop,production,webkit2_41" -ldflags="-s -w" -o dist/upsolve-tracker .
-          ./dist/upsolve-tracker --version
-          ./dist/upsolve-tracker --self-test
+          go build -tags "desktop,production,webkit2_41" -ldflags="-s -w" -o dist/copperlit .
+          ./dist/copperlit --version
+          ./dist/copperlit --self-test
 
-          cp build/appicon.svg dist/upsolve-tracker.svg
-          cp build/appicon.png dist/upsolve-tracker.png
-          tar -C dist -czf out/upsolve-tracker-linux-amd64.tar.gz upsolve-tracker upsolve-tracker.svg upsolve-tracker.png
+          cp build/appicon.svg dist/copperlit.svg
+          cp build/appicon.png dist/copperlit.png
+          tar -C dist -czf out/copperlit-linux-amd64.tar.gz copperlit copperlit.svg copperlit.png
 
           # .deb package
           mkdir -p deb-pkg/DEBIAN \
@@ -92,56 +92,58 @@ jobs:
                    deb-pkg/usr/share/icons/hicolor/scalable/apps \
                    deb-pkg/usr/share/icons/hicolor/256x256/apps
           cat > deb-pkg/DEBIAN/control <<EOF
-          Package: upsolve-tracker
+          Package: copperlit
+          Conflicts: upsolve-tracker
+          Replaces: upsolve-tracker
           Version: ${VERSION}
           Section: devel
           Priority: optional
           Architecture: amd64
           Depends: libgtk-3-0, libwebkit2gtk-4.1-0
           Maintainer: Saif-Sakib <https://github.com/Saif-Sakib/upsolve_tracker>
-          Description: Codeforces & Vjudge upsolve planner, dashboard, and tray timer
+          Description: Daily planner, study tracker, and focus timer
           EOF
-          install -m 0755 dist/upsolve-tracker deb-pkg/usr/bin/upsolve-tracker
-          cat > deb-pkg/usr/share/applications/upsolve-tracker.desktop <<EOF
+          install -m 0755 dist/copperlit deb-pkg/usr/bin/copperlit
+          cat > deb-pkg/usr/share/applications/copperlit.desktop <<EOF
           [Desktop Entry]
           Version=1.0
           Type=Application
-          Name=Upsolve Tracker
-          Comment=Codeforces & Vjudge upsolve planner, dashboard, and floating timer
-          Exec=upsolve-tracker
-          Icon=upsolve-tracker
+          Name=Copperlit
+          Comment=Daily planner and focus timer
+          Exec=copperlit
+          Icon=copperlit
           Terminal=false
-          Categories=Development;
-          Keywords=codeforces;vjudge;competitive;programming;upsolve;timer;
-          StartupWMClass=upsolve-tracker
+          Categories=Office;
+          Keywords=planner;study;focus;timer;codeforces;vjudge;upsolve;
+          StartupWMClass=copperlit
           EOF
-          desktop-file-validate deb-pkg/usr/share/applications/upsolve-tracker.desktop
-          install -m 0644 build/appicon.svg deb-pkg/usr/share/icons/hicolor/scalable/apps/upsolve-tracker.svg
-          install -m 0644 build/appicon.png deb-pkg/usr/share/icons/hicolor/256x256/apps/upsolve-tracker.png
-          dpkg-deb --root-owner-group --build deb-pkg out/upsolve-tracker-linux-amd64.deb
+          desktop-file-validate deb-pkg/usr/share/applications/copperlit.desktop
+          install -m 0644 build/appicon.svg deb-pkg/usr/share/icons/hicolor/scalable/apps/copperlit.svg
+          install -m 0644 build/appicon.png deb-pkg/usr/share/icons/hicolor/256x256/apps/copperlit.png
+          dpkg-deb --root-owner-group --build deb-pkg out/copperlit-linux-amd64.deb
 
           # .AppImage package
           mkdir -p AppDir/usr/bin \
                    AppDir/usr/share/applications \
                    AppDir/usr/share/icons/hicolor/scalable/apps \
                    AppDir/usr/share/icons/hicolor/256x256/apps
-          install -m 0755 dist/upsolve-tracker AppDir/usr/bin/upsolve-tracker
+          install -m 0755 dist/copperlit AppDir/usr/bin/copperlit
           cat > AppDir/AppRun <<'EOF'
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
-          exec "$HERE/usr/bin/upsolve-tracker" "$@"
+          exec "$HERE/usr/bin/copperlit" "$@"
           EOF
           chmod 0755 AppDir/AppRun
-          cp deb-pkg/usr/share/applications/upsolve-tracker.desktop AppDir/upsolve-tracker.desktop
-          cp deb-pkg/usr/share/applications/upsolve-tracker.desktop AppDir/usr/share/applications/upsolve-tracker.desktop
-          desktop-file-validate AppDir/upsolve-tracker.desktop
-          install -m 0644 build/appicon.png AppDir/upsolve-tracker.png
-          ln -sf upsolve-tracker.png AppDir/.DirIcon
-          install -m 0644 build/appicon.png AppDir/usr/share/icons/hicolor/256x256/apps/upsolve-tracker.png
-          install -m 0644 build/appicon.svg AppDir/usr/share/icons/hicolor/scalable/apps/upsolve-tracker.svg
+          cp deb-pkg/usr/share/applications/copperlit.desktop AppDir/copperlit.desktop
+          cp deb-pkg/usr/share/applications/copperlit.desktop AppDir/usr/share/applications/copperlit.desktop
+          desktop-file-validate AppDir/copperlit.desktop
+          install -m 0644 build/appicon.png AppDir/copperlit.png
+          ln -sf copperlit.png AppDir/.DirIcon
+          install -m 0644 build/appicon.png AppDir/usr/share/icons/hicolor/256x256/apps/copperlit.png
+          install -m 0644 build/appicon.svg AppDir/usr/share/icons/hicolor/scalable/apps/copperlit.svg
           curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool
           chmod +x appimagetool
-          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir out/Upsolve-Tracker-x86_64.AppImage
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir out/Copperlit-x86_64.AppImage
 
       - name: Build & package Windows (x64 & ARM64)
         if: matrix.target == 'windows'
@@ -156,39 +158,39 @@ jobs:
           $env:GOOS = "windows"
 
           $env:GOARCH = "amd64"
-          go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o out/upsolve-tracker-windows-amd64.exe .
+          go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o out/copperlit-windows-amd64.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $env:GOARCH = "arm64"
-          go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o out/upsolve-tracker-windows-arm64.exe .
+          go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o out/copperlit-windows-arm64.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $p = Start-Process -FilePath (Resolve-Path out/upsolve-tracker-windows-amd64.exe) -ArgumentList '--self-test' -Wait -PassThru
+          $p = Start-Process -FilePath (Resolve-Path out/copperlit-windows-amd64.exe) -ArgumentList '--self-test' -Wait -PassThru
           if ($p.ExitCode -ne 0) {
             throw "Windows self-test failed with exit code $($p.ExitCode)"
           }
 
-          Copy-Item out/upsolve-tracker-windows-amd64.exe zip-stage/upsolve-tracker.exe
+          Copy-Item out/copperlit-windows-amd64.exe zip-stage/copperlit.exe
           @"
-          Upsolve Tracker for Windows (x64)
+          Copperlit for Windows (x64)
 
-          1. Run upsolve-tracker.exe directly (portable, no installer required).
-          2. Data is stored in %APPDATA%\upsolve-tracker\tracker.db.
+          1. Run copperlit.exe directly (portable, no installer required).
+          2. Fresh installs store data in %APPDATA%\copperlit\tracker.db. Upgrades open the existing database.
           3. Requires Microsoft Edge WebView2 Runtime (built into Windows 11 and modern Windows 10).
           "@ | Set-Content -Path zip-stage/README.txt -Encoding UTF8
-          Compress-Archive -Path zip-stage/* -DestinationPath out/upsolve-tracker-windows-amd64.zip -Force
+          Compress-Archive -Path zip-stage/* -DestinationPath out/copperlit-windows-amd64.zip -Force
 
       - name: Build & package macOS ARM64
         if: matrix.target == 'darwin-arm64'
         working-directory: desktop
         run: |
           mkdir -p dist out
-          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags "desktop,production" -ldflags="-s -w" -o dist/upsolve-tracker .
-          ./dist/upsolve-tracker --version
-          ./dist/upsolve-tracker --self-test
-          cp build/appicon.svg dist/upsolve-tracker.svg
-          cp build/appicon.png dist/upsolve-tracker.png
-          tar -C dist -czf out/upsolve-tracker-darwin-arm64.tar.gz upsolve-tracker upsolve-tracker.svg upsolve-tracker.png
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags "desktop,production" -ldflags="-s -w" -o dist/copperlit .
+          ./dist/copperlit --version
+          ./dist/copperlit --self-test
+          cp build/appicon.svg dist/copperlit.svg
+          cp build/appicon.png dist/copperlit.png
+          tar -C dist -czf out/copperlit-darwin-arm64.tar.gz copperlit copperlit.svg copperlit.png
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

@@ -1,4 +1,4 @@
-# AGENTS.md — Upsolve Tracker
+# AGENTS.md — Copperlit
 
 Token-efficient guide for coding agents. Primary target is **`desktop/`** (Go 1.26+, Wails v2, `modernc.org/sqlite`, Preact + TS + Vite, `fyne.io/systray`) paired with the **`docs/`** offline-first mobile PWA.
 
@@ -44,9 +44,9 @@ make test-cross
 make build-windows
 
 # 4. Local Linux install & smoke test
-(pkill -x upsolve-tracker || true) && ./install.sh --from-source
-upsolve-tracker --version && upsolve-tracker --self-test
-desktop-file-validate "$HOME/.local/share/applications/upsolve-tracker.desktop"
+(pkill -x copperlit || true) && ./install.sh --from-source
+copperlit --version && copperlit --self-test
+desktop-file-validate "$HOME/.local/share/applications/copperlit.desktop"
 
 # 5. Installer & workflow syntax
 bash -n install.sh
@@ -64,7 +64,7 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/release.yml'))"
 5. **Sync Safety (`sync/sync.go`)**: Preserve `Notes`, manual `Deadline`, and `TimeMinutes`. Before reverting `Solved` -> `Todo`, verify exact keys, sibling Div. 1/2 contests within `±2` contest IDs by name, and Vjudge CF status.
 6. **PWA Mirror (`docs/` -> `desktop/internal/remote/pwa/`)**: Always edit `docs/`, bump `CACHE_NAME` in `docs/sw.js` if cached shell filenames/assets change, and run `make sync-pwa` so `make check-pwa` passes (GitHub Actions runs `go test` without `make`).
 7. **Linux Release Compatibility (`release.yml`, `install.sh`, `Makefile`)**: Keep Linux CI on `ubuntu-22.04` (`glibc 2.35`) and auto-detect `webkit2gtk-4.1` / `4.0`.
-8. **Git Hygiene & Process Stop**: Never commit `.clasp.json`, `.env`, `*.db`, `*.cred`, `desktop/rsrc_windows_*.syso`, `desktop/dist/`, or `desktop/build/bin/`. Stop local instances with `pkill -x upsolve-tracker` (never `pkill -f`).
+8. **Git Hygiene & Process Stop**: Never commit `.clasp.json`, `.env`, `*.db`, `*.cred`, `desktop/rsrc_windows_*.syso`, `desktop/dist/`, or `desktop/build/bin/`. Stop local instances with `pkill -x copperlit` (never `pkill -f`).
 
 ---
 

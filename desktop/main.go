@@ -21,7 +21,7 @@ var assets embed.FS
 var appIconPNG []byte
 
 func runSelfTest() error {
-	tmpDir, err := os.MkdirTemp("", "upsolve-selftest-*")
+	tmpDir, err := os.MkdirTemp("", "copperlit-selftest-*")
 	if err != nil {
 		return err
 	}
@@ -101,7 +101,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("upsolve-tracker %s\n", model.AppVersion)
+		fmt.Printf("copperlit %s\n", model.AppVersion)
 		return
 	}
 	if *selfTest {

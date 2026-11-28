@@ -153,11 +153,15 @@ func desktopOptions(dataDir, theme string, placement WindowPlacement) (*options.
 		winTheme = windows.Light
 	}
 	gpuPolicy := linux.WebviewGpuPolicyNever
-	if os.Getenv("UPSOLVE_WEBVIEW_ACCELERATION") == "1" {
+	acceleration, configured := os.LookupEnv("COPPERLIT_WEBVIEW_ACCELERATION")
+	if !configured {
+		acceleration = os.Getenv("UPSOLVE_WEBVIEW_ACCELERATION")
+	}
+	if acceleration == "1" {
 		gpuPolicy = linux.WebviewGpuPolicyOnDemand
 	}
 	return &options.App{
-		Title:            "Upsolve Tracker",
+		Title:            "Copperlit",
 		Width:            placement.Width,
 		Height:           placement.Height,
 		MinWidth:         680,
@@ -167,7 +171,7 @@ func desktopOptions(dataDir, theme string, placement WindowPlacement) (*options.
 		BackgroundColour: &options.RGBA{R: 13, G: 17, B: 23, A: 255},
 		Linux: &linux.Options{
 			Icon:             appIconPNG,
-			ProgramName:      "upsolve-tracker",
+			ProgramName:      "copperlit",
 			WebviewGpuPolicy: gpuPolicy,
 		},
 		Windows: &windows.Options{
@@ -175,11 +179,12 @@ func desktopOptions(dataDir, theme string, placement WindowPlacement) (*options.
 			Theme:                winTheme,
 			DisablePinchZoom:     true,
 			IsZoomControlEnabled: false,
-			WindowClassName:      "UpsolveTrackerWindow",
+			WindowClassName:      "CopperlitWindow",
 		},
 	}, nil
 }
 
+// Keep activation interoperable with previously installed binaries.
 const singleInstanceID = "upsolve_tracker_saif_sakib"
 
 func runDesktopInProcess(activate <-chan struct{}) error {

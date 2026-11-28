@@ -297,8 +297,8 @@ func (a *App) DisconnectVjudge() error {
 
 func (a *App) ExportBackupJSON() (string, error) {
 	dialog, err := a.applyWindow(WindowCommand{Kind: windowSaveFile, Save: runtime.SaveDialogOptions{
-		Title:           "Export Upsolve Tracker Backup (JSON)",
-		DefaultFilename: "upsolve-tracker-backup-" + time.Now().Format("2006-01-02") + ".json",
+		Title:           "Export Copperlit Backup (JSON)",
+		DefaultFilename: "copperlit-backup-" + time.Now().Format("2006-01-02") + ".json",
 		Filters:         []runtime.FileFilter{{DisplayName: "JSON Files", Pattern: "*.json"}},
 	}})
 	path := dialog.Path
@@ -317,7 +317,7 @@ func (a *App) ExportBackupJSON() (string, error) {
 
 func (a *App) ImportBackupJSON() (model.ImportResult, error) {
 	dialog, err := a.applyWindow(WindowCommand{Kind: windowOpenFile, Open: runtime.OpenDialogOptions{
-		Title:   "Import Upsolve Tracker Backup (JSON)",
+		Title:   "Import Copperlit Backup (JSON)",
 		Filters: []runtime.FileFilter{{DisplayName: "JSON Files", Pattern: "*.json"}},
 	}})
 	path := dialog.Path
@@ -347,7 +347,7 @@ func (a *App) ImportBackupJSON() (model.ImportResult, error) {
 func (a *App) ExportProblemsCSV() (string, error) {
 	dialog, err := a.applyWindow(WindowCommand{Kind: windowSaveFile, Save: runtime.SaveDialogOptions{
 		Title:           "Export Problems (CSV)",
-		DefaultFilename: "upsolve-tracker-" + time.Now().Format("2006-01-02") + ".csv",
+		DefaultFilename: "copperlit-" + time.Now().Format("2006-01-02") + ".csv",
 		Filters:         []runtime.FileFilter{{DisplayName: "CSV Files", Pattern: "*.csv"}},
 	}})
 	path := dialog.Path
@@ -373,7 +373,7 @@ func (a *App) ExportProblemsCSV() (string, error) {
 
 func (a *App) ImportSheetsCSV() (model.ImportResult, error) {
 	dialog, err := a.applyWindow(WindowCommand{Kind: windowOpenFile, Open: runtime.OpenDialogOptions{
-		Title:   "Import Google Sheets Upsolve Tracker CSV",
+		Title:   "Import Google Sheets CSV",
 		Filters: []runtime.FileFilter{{DisplayName: "CSV Files", Pattern: "*.csv"}},
 	}})
 	path := dialog.Path
