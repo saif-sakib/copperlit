@@ -97,15 +97,25 @@ export function formatHoursShort(minutes: number): string {
 
 let sharedAudioCtx: AudioContext | null = null;
 
-export function unlockAudioContext() {
+export function getSharedAudioContext(): AudioContext | null {
   try {
     const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!Ctx) return;
+    if (!Ctx) return null;
     if (!sharedAudioCtx) {
       sharedAudioCtx = new Ctx();
     }
-    if (sharedAudioCtx.state === 'suspended') {
-      void sharedAudioCtx.resume();
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+export function unlockAudioContext() {
+  const ac = getSharedAudioContext();
+  if (!ac) return;
+  try {
+    if (ac.state === 'suspended') {
+      void ac.resume().catch(() => {});
     }
   } catch {
     // ignore if unavailable
@@ -114,28 +124,34 @@ export function unlockAudioContext() {
 
 export function playChime(enabled: boolean) {
   if (!enabled) return;
-  try {
-    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!Ctx) return;
-    const ac = sharedAudioCtx || new Ctx();
-    sharedAudioCtx = ac;
-    if (ac.state === 'suspended') {
-      void ac.resume();
+  const ac = getSharedAudioContext();
+  if (!ac) return;
+  const schedule = () => {
+    try {
+      [0, 0.26, 0.52].forEach((offset) => {
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = 880;
+        osc.connect(gain);
+        gain.connect(ac.destination);
+        const t = ac.currentTime + offset;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(0.32, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+        osc.start(t);
+        osc.stop(t + 0.24);
+      });
+    } catch {
+      // ignore
     }
-    [0, 0.26, 0.52].forEach((offset) => {
-      const osc = ac.createOscillator();
-      const gain = ac.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = 880;
-      osc.connect(gain);
-      gain.connect(ac.destination);
-      const t = ac.currentTime + offset;
-      gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.exponentialRampToValueAtTime(0.32, t + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
-      osc.start(t);
-      osc.stop(t + 0.24);
-    });
+  };
+  try {
+    if (ac.state === 'suspended') {
+      void ac.resume().then(schedule).catch(() => {});
+    } else {
+      schedule();
+    }
   } catch {
     // ignore
   }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api } from '../api';
 import type { Problem, ProblemStatus, ThemeMode } from '../types';
-import { ratingColor } from '../utils/format';
+import { ratingColor, unlockAudioContext } from '../utils/format';
 
 const STATUSES: ProblemStatus[] = ['In Progress', 'Todo', 'Solved', 'Skipped'];
 
@@ -42,6 +42,7 @@ export function ProblemDrawer({
   const rColor = ratingColor(problem.rating, theme);
 
   const handleSave = async () => {
+    unlockAudioContext();
     setSaving(true);
     setError('');
     try {

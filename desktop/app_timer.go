@@ -207,9 +207,17 @@ func (a *App) TimerSetLimit(limitMin int) model.TimerSnapshot {
 
 func (a *App) TimerSaveCurrent(markSolved bool) (model.TimerSaveResult, error) {
 	a.timerMu.Lock()
-	defer a.timerMu.Unlock()
 	now := a.syncedNow()
 	today := now.In(time.Local).Format("2006-01-02")
+	wasSolved := false
+	if markSolved {
+		st := a.timerEngine.State()
+		if st.Kind != model.TimerKindTopic && st.Key != "" {
+			if prev, prevErr := a.store.GetProblem(st.Key); prevErr == nil && prev.Status == model.StatusSolved {
+				wasSolved = true
+			}
+		}
+	}
 	var result model.TimerSaveResult
 	err := a.timerEngine.Save(now, markSolved, a.cloudSync.EnsureDeviceID(), func(next model.TimerState, minutes int, solved bool) error {
 		var err error
@@ -217,6 +225,7 @@ func (a *App) TimerSaveCurrent(markSolved bool) (model.TimerSaveResult, error) {
 		return err
 	})
 	if err != nil {
+		a.timerMu.Unlock()
 		return model.TimerSaveResult{}, err
 	}
 	if result.MarkedSolved {
@@ -232,6 +241,11 @@ func (a *App) TimerSaveCurrent(markSolved bool) (model.TimerSaveResult, error) {
 	}
 	a.emitTimerSnapshot()
 	a.emitDataRefresh()
+	a.timerMu.Unlock()
+
+	if result.MarkedSolved && result.Problem != nil && !wasSolved {
+		a.celebrateSolved([]model.SolvedProblemSummary{problemSummary(*result.Problem)}, result.MinutesSaved, "timer")
+	}
 	return result, nil
 }
 

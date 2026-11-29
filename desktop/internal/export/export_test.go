@@ -166,3 +166,54 @@ func TestRoutineBackupRoundTrip(t *testing.T) {
 		t.Fatalf("plan did not survive the round trip: %+v, %v", view, err)
 	}
 }
+
+func TestImportJSONLegacySettingsPreservesCelebrations(t *testing.T) {
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Legacy backup JSON omits celebrationsEnabled completely.
+	legacyJSON := []byte(`{
+  "version": "1.0.0",
+  "settings": {
+    "handle": "tourist",
+    "goalDay": 3,
+    "goalWeek": 15,
+    "goalStudyMin": 120,
+    "soundEnabled": true
+  },
+  "problems": []
+}`)
+	res, err := ImportJSON(store, legacyJSON)
+	if err != nil || !res.SettingsRestored {
+		t.Fatalf("legacy import: res=%+v err=%v", res, err)
+	}
+	cfg, err := store.GetSettings()
+	if err != nil || !cfg.CelebrationsEnabled || cfg.Handle != "tourist" {
+		t.Fatalf("expected CelebrationsEnabled preserved as true for legacy backup, got %+v err=%v", cfg, err)
+	}
+
+	// Explicit celebrationsEnabled: false should be honored.
+	explicitFalseJSON := []byte(`{
+  "version": "1.0.0",
+  "settings": {
+    "handle": "tourist",
+    "goalDay": 3,
+    "goalWeek": 15,
+    "goalStudyMin": 120,
+    "soundEnabled": true,
+    "celebrationsEnabled": false
+  },
+  "problems": []
+}`)
+	res, err = ImportJSON(store, explicitFalseJSON)
+	if err != nil || !res.SettingsRestored {
+		t.Fatalf("explicit false import: res=%+v err=%v", res, err)
+	}
+	cfg, err = store.GetSettings()
+	if err != nil || cfg.CelebrationsEnabled {
+		t.Fatalf("expected explicit CelebrationsEnabled=false to apply, got %+v err=%v", cfg, err)
+	}
+}

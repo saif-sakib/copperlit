@@ -110,6 +110,9 @@ func TestSyncTwoWayReconciliation(t *testing.T) {
 	if res.Reverted != 1 || res.AutoSolved != 1 {
 		t.Fatalf("unexpected reconciliation counts: %+v", res)
 	}
+	if len(res.AutoSolvedProblems) != 1 || res.AutoSolvedProblems[0].Key != "2000#D" {
+		t.Fatalf("expected AutoSolvedProblems=[2000#D], got %+v", res.AutoSolvedProblems)
+	}
 
 	pC, _ := store.GetProblem("2000#C")
 	if pC.Status != model.StatusTodo || pC.SolvedAt != "" || pC.Deadline == "" || pC.Name != "Mad MAD Sum" || pC.Rating != 1500 {
@@ -137,7 +140,7 @@ func TestSyncTwoWayReconciliation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncNow #2: %v", err)
 	}
-	if res2.Added != 0 || res2.AutoSolved != 0 || res2.Reverted != 0 || res2.Summary != "Everything already up to date" {
+	if res2.Added != 0 || res2.AutoSolved != 0 || res2.Reverted != 0 || res2.Summary != "Everything already up to date" || len(res2.AutoSolvedProblems) != 0 {
 		t.Fatalf("expected idempotent second sync, got %+v", res2)
 	}
 	if _, err := store.GetProblem("2000#D2"); !errors.Is(err, sql.ErrNoRows) {
@@ -229,5 +232,70 @@ func TestSiblingMatchingRequiresOppositeDivisionsOfSameRound(t *testing.T) {
 	acceptedByName := map[string][]acEntry{"same title": {{contestID: 2001, ts: 100}}}
 	if _, found := lookupCFAC(row, nil, acceptedByName, siblingContests(contests)); found {
 		t.Fatal("a nearby unrelated round matched the same title")
+	}
+}
+
+func TestSyncAutoSolvedExcludesTimestampBackfill(t *testing.T) {
+	acSec := time.Date(2025, 3, 5, 18, 0, 0, 0, time.Local).Unix()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/contest.list":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "OK", "result": []codeforces.Contest{}})
+		case "/api/problemset.problems":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "OK",
+				"result": map[string]any{
+					"problems": []codeforces.Problem{
+						{ContestID: 2000, Index: "C", Name: "Already Solved Backfill", Rating: 1500},
+						{ContestID: 2000, Index: "D", Name: "Fresh Solve", Rating: 1800},
+					},
+				},
+			})
+		case "/api/user.status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "OK",
+				"result": []codeforces.Submission{
+					{ID: 1, ContestID: 2000, CreationTimeSeconds: acSec, Problem: codeforces.Problem{ContestID: 2000, Index: "C", Name: "Already Solved Backfill"}, Verdict: "OK"},
+					{ID: 2, ContestID: 2000, CreationTimeSeconds: acSec, Problem: codeforces.Problem{ContestID: 2000, Index: "D", Name: "Fresh Solve"}, Verdict: "OK"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg, _ := store.GetSettings()
+	cfg.Handle = "tester"
+	cfg.AutoSolve = true
+	if _, err := store.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	seed := []model.Problem{
+		{Key: "2000#C", ContestID: 2000, Index: "C", Name: "Already Solved Backfill", Status: model.StatusSolved, SolvedAt: ""},
+		{Key: "2000#D", ContestID: 2000, Index: "D", Name: "Fresh Solve", Status: model.StatusTodo},
+	}
+	if _, err := store.InsertProblemsIgnore(seed); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(store, &codeforces.Client{BaseURL: srv.URL, HTTP: srv.Client()}, nil)
+	res, err := svc.SyncNow(nil)
+	if err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if res.AutoSolved != 2 {
+		t.Fatalf("expected AutoSolved=2 (1 backfill + 1 fresh), got %d", res.AutoSolved)
+	}
+	if len(res.AutoSolvedProblems) != 1 || res.AutoSolvedProblems[0].Key != "2000#D" {
+		t.Fatalf("expected only fresh solve 2000#D in AutoSolvedProblems, got %+v", res.AutoSolvedProblems)
 	}
 }

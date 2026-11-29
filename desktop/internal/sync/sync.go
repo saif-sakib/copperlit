@@ -303,6 +303,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		}
 		if touched {
 			allProblems[i].Name = name
+			allProblems[i].Rating = rating
 			patches = append(patches, db.MetadataPatch{
 				Key:         row.Key,
 				Name:        name,
@@ -322,6 +323,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 	//    or revert falsely-Solved rows back to Todo if not solved on CF/Vjudge.
 	var solvedMap map[string]string
 	var revertKeys []string
+	newlySolved := make([]model.SolvedProblemSummary, 0)
 	if cfg.AutoSolve {
 		solvedMap = make(map[string]string)
 		for _, row := range allProblems {
@@ -330,11 +332,29 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 
 			if solvedCF {
 				if row.Status != model.StatusSolved || row.SolvedAt == "" {
-					solvedMap[row.Key] = time.Unix(cfTS, 0).In(time.Local).Format(time.RFC3339)
+					solvedAt := time.Unix(cfTS, 0).In(time.Local).Format(time.RFC3339)
+					solvedMap[row.Key] = solvedAt
+					if row.Status != model.StatusSolved {
+						newlySolved = append(newlySolved, model.SolvedProblemSummary{
+							Key:         row.Key,
+							Name:        row.Name,
+							Rating:      row.Rating,
+							TimeMinutes: row.TimeMinutes,
+							SolvedAt:    solvedAt,
+						})
+					}
 				}
 			} else if solvedVJ {
 				if row.Status != model.StatusSolved {
-					solvedMap[row.Key] = time.Now().Format(time.RFC3339)
+					solvedAt := time.Now().Format(time.RFC3339)
+					solvedMap[row.Key] = solvedAt
+					newlySolved = append(newlySolved, model.SolvedProblemSummary{
+						Key:         row.Key,
+						Name:        row.Name,
+						Rating:      row.Rating,
+						TimeMinutes: row.TimeMinutes,
+						SolvedAt:    solvedAt,
+					})
 				}
 			} else if row.Status == model.StatusSolved && complete && !pendingVerdict[row.Key] {
 				if (cfg.ImportVjudge || row.Source == "Vjudge") && !vjComplete {
@@ -344,6 +364,12 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 			}
 		}
 	}
+	sort.Slice(newlySolved, func(i, j int) bool {
+		if newlySolved[i].Rating != newlySolved[j].Rating {
+			return newlySolved[i].Rating > newlySolved[j].Rating
+		}
+		return newlySolved[i].Key < newlySolved[j].Key
+	})
 
 	// 6. Commit the status corrections and plan together.
 	seed, _ := s.store.GetMeta("shuffle_seed")
@@ -386,16 +412,17 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 	_ = s.store.SetMeta("last_sync_summary", summary)
 
 	return model.SyncResult{
-		Added:      addedCount,
-		Tried:      triedCount,
-		Vjudge:     vjCount,
-		Refreshed:  refreshedCount,
-		AutoSolved: autoSolvedCount,
-		Reverted:   revertedCount,
-		Scheduled:  scheduledCount,
-		Warnings:   warnings,
-		Summary:    summary,
-		LastSyncAt: nowStr,
+		Added:              addedCount,
+		Tried:              triedCount,
+		Vjudge:             vjCount,
+		Refreshed:          refreshedCount,
+		AutoSolved:         autoSolvedCount,
+		AutoSolvedProblems: newlySolved,
+		Reverted:           revertedCount,
+		Scheduled:          scheduledCount,
+		Warnings:           warnings,
+		Summary:            summary,
+		LastSyncAt:         nowStr,
 	}, nil
 }
 

@@ -56,19 +56,19 @@ func normalizeTrayClickAction(a string) string {
 
 func (s *Store) GetSettings() (model.Settings, error) {
 	var cfg model.Settings
-	var autoSolve, importTried, importVj, hideSolved, autoLaunch, notif, sound, minTray, remoteEn, cloudEn int
+	var autoSolve, importTried, importVj, hideSolved, autoLaunch, notif, sound, celebrations, minTray, remoteEn, cloudEn int
 	err := s.db.QueryRow(`
 SELECT handle, track_from, indices, include_contests, exclude_contests,
        goal_day, goal_week, goal_study_min, plan_mode, plan_order, auto_solve, import_tried,
        tried_min_rating, import_vjudge, hide_solved, theme,
-       auto_sync_on_launch, auto_sync_minutes, notifications_enabled, sound_enabled,
+       auto_sync_on_launch, auto_sync_minutes, notifications_enabled, sound_enabled, celebrations_enabled,
        minimize_to_tray, tray_click_action, remote_enabled, remote_port,
        cloud_sync_enabled, cloud_gist_id, cloud_pwa_url, ui_zoom
 FROM settings WHERE id = 1`).Scan(
 		&cfg.Handle, &cfg.TrackFrom, &cfg.Indices, &cfg.IncludeContests, &cfg.ExcludeContests,
 		&cfg.GoalDay, &cfg.GoalWeek, &cfg.GoalStudyMin, &cfg.PlanMode, &cfg.PlanOrder, &autoSolve, &importTried,
 		&cfg.TriedMinRating, &importVj, &hideSolved, &cfg.Theme,
-		&autoLaunch, &cfg.AutoSyncMinutes, &notif, &sound,
+		&autoLaunch, &cfg.AutoSyncMinutes, &notif, &sound, &celebrations,
 		&minTray, &cfg.TrayClickAction, &remoteEn, &cfg.RemotePort,
 		&cloudEn, &cfg.CloudGistID, &cfg.CloudPWAURL, &cfg.UIZoom,
 	)
@@ -82,6 +82,7 @@ FROM settings WHERE id = 1`).Scan(
 	cfg.AutoSyncOnLaunch = autoLaunch != 0
 	cfg.NotificationsEnabled = notif != 0
 	cfg.SoundEnabled = sound != 0
+	cfg.CelebrationsEnabled = celebrations != 0
 	cfg.MinimizeToTray = minTray != 0
 	cfg.RemoteEnabled = remoteEn != 0
 	cfg.CloudSyncEnabled = cloudEn != 0
@@ -197,7 +198,7 @@ UPDATE settings SET
 	handle = ?, track_from = ?, indices = ?, include_contests = ?, exclude_contests = ?,
 	goal_day = ?, goal_week = ?, goal_study_min = ?, plan_mode = ?, plan_order = ?, auto_solve = ?,
 	import_tried = ?, tried_min_rating = ?, import_vjudge = ?, hide_solved = ?, theme = ?,
-	auto_sync_on_launch = ?, auto_sync_minutes = ?, notifications_enabled = ?, sound_enabled = ?,
+	auto_sync_on_launch = ?, auto_sync_minutes = ?, notifications_enabled = ?, sound_enabled = ?, celebrations_enabled = ?,
 	minimize_to_tray = ?, tray_click_action = ?, remote_enabled = ?, remote_port = ?,
 	cloud_sync_enabled = ?, cloud_gist_id = ?, cloud_pwa_url = ?, ui_zoom = ?
 WHERE id = 1`,
@@ -205,7 +206,7 @@ WHERE id = 1`,
 		cfg.GoalDay, cfg.GoalWeek, cfg.GoalStudyMin, cfg.PlanMode, cfg.PlanOrder, boolToInt(cfg.AutoSolve),
 		boolToInt(cfg.ImportTried), cfg.TriedMinRating, boolToInt(cfg.ImportVjudge),
 		boolToInt(cfg.HideSolved), cfg.Theme, boolToInt(cfg.AutoSyncOnLaunch),
-		cfg.AutoSyncMinutes, boolToInt(cfg.NotificationsEnabled), boolToInt(cfg.SoundEnabled),
+		cfg.AutoSyncMinutes, boolToInt(cfg.NotificationsEnabled), boolToInt(cfg.SoundEnabled), boolToInt(cfg.CelebrationsEnabled),
 		boolToInt(cfg.MinimizeToTray), cfg.TrayClickAction, boolToInt(cfg.RemoteEnabled), cfg.RemotePort,
 		boolToInt(cfg.CloudSyncEnabled), cfg.CloudGistID, cfg.CloudPWAURL, cfg.UIZoom,
 	)

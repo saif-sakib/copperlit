@@ -5,6 +5,7 @@ import { AddProblemModal } from './components/AddProblemModal';
 import { CommandAction, CommandPalette } from './components/CommandPalette';
 import { MiniTimer } from './components/MiniTimer';
 import { ProblemDrawer } from './components/ProblemDrawer';
+import { SolveCelebration } from './components/SolveCelebration';
 import { ToastStack } from './components/Toast';
 import type { TrackerFilters } from './components/TrackerView';
 import { useTimerClock, type TimerReading } from './hooks/useTimerClock';
@@ -18,6 +19,7 @@ import type {
   ProblemStatus,
   RemoteStatus,
   Settings,
+  SolveCelebration as SolveCelebrationData,
   SyncProgress,
   SyncResult,
   TimerKind,
@@ -26,6 +28,7 @@ import type {
   VjudgeStatus,
   Workspace,
 } from './types';
+import { isGrandCelebration, playSolveFanfare } from './utils/celebrate';
 import { formatClock, formatDuration, formatHoursShort, formatRelativeTime, playChime, todayISO, unlockAudioContext } from './utils/format';
 
 const DashboardView = lazy(() => import('./components/DashboardView').then((module) => ({ default: module.DashboardView })));
@@ -104,6 +107,7 @@ export function App() {
   const [vjudgeOpen, setVjudgeOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [celebration, setCelebration] = useState<{ id: number; data: SolveCelebrationData } | null>(null);
 
   const [timer, setTimer] = useState<TimerReading>(() => ({ snapshot: EMPTY_TIMER, receivedAt: performance.now() }));
   const timerSnap = timer.snapshot;
@@ -114,6 +118,7 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const focusTrackerSearch = useRef(false);
   const toastIdRef = useRef(1);
+  const celebrationIdRef = useRef(1);
 
   useWindowProtection(loading || !!selectedProblem || addOpen || logStudyOpen || remoteOpen || vjudgeOpen);
 
@@ -143,6 +148,24 @@ export function App() {
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4800);
+  }, []);
+
+  const triggerCelebration = useCallback((data: SolveCelebrationData, soundOverride?: boolean) => {
+    const id = celebrationIdRef.current++;
+    setCelebration({ id, data });
+    playSolveFanfare(soundOverride ?? (settingsRef.current?.soundEnabled ?? true), isGrandCelebration(data));
+  }, []);
+
+  const dismissCelebration = useCallback(() => setCelebration(null), []);
+
+  useEffect(() => {
+    const unlock = () => unlockAudioContext();
+    window.addEventListener('pointerdown', unlock, { capture: true, passive: true, once: true });
+    window.addEventListener('keydown', unlock, { capture: true, passive: true, once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+    };
   }, []);
 
   const handleRemoteStatusChange = useCallback((next: RemoteStatus) => {
@@ -334,6 +357,9 @@ export function App() {
       );
     });
     const offCloudSynced = onEvent<CloudSyncStatus>('cloud:synced', handleCloudStatusChange);
+    const offSolved = onEvent<SolveCelebrationData>('problem:solved', (data) => {
+      triggerCelebration(data);
+    });
     const offSettings = onEvent<Settings>('settings:changed', (cfg) => {
       setSettings(cfg);
       const nextZoom = clampZoom(cfg.uiZoom || 1.0);
@@ -351,9 +377,10 @@ export function App() {
       offMini();
       offTrayUnavail();
       offCloudSynced();
+      offSolved();
       offSettings();
     };
-  }, [handleCloudStatusChange, notifyToast, refreshData, updateTimerSnap]);
+  }, [handleCloudStatusChange, notifyToast, refreshData, triggerCelebration, updateTimerSnap]);
 
   // Resync timer snapshot when window wakes from tray or regains focus
   useEffect(() => {
@@ -382,6 +409,7 @@ export function App() {
 
   const handleSyncNow = useCallback(async () => {
     if (syncing) return;
+    unlockAudioContext();
     setSyncing(true);
     setSyncStageMsg('Talking to Codeforces…');
     try {
@@ -415,6 +443,7 @@ export function App() {
 
   const handleStatusChange = useCallback(
     async (key: string, status: ProblemStatus) => {
+      unlockAudioContext();
       try {
         await api.updateStatus(key, status);
       } catch (err: any) {
@@ -548,20 +577,24 @@ export function App() {
   const handleSaveTimer = useCallback(
     async (markSolved: boolean) => {
       if (!timerSnap.key) return;
+      unlockAudioContext();
+      const wasSolved = timerProblem?.status === 'Solved';
       try {
         const res = await api.timerSaveCurrent(markSolved);
-        notifyToast(
-          res.markedSolved
-            ? `Solved · ${formatDuration(res.totalMinutes)} total logged`
-            : `+${res.minutesSaved}m saved (${formatDuration(res.totalMinutes)} total)`,
-          'ok',
-          res.title,
-        );
+        if (!(res.markedSolved && !wasSolved && (settingsRef.current?.celebrationsEnabled ?? true))) {
+          notifyToast(
+            res.markedSolved
+              ? `Solved · ${formatDuration(res.totalMinutes)} total logged`
+              : `+${res.minutesSaved}m saved (${formatDuration(res.totalMinutes)} total)`,
+            'ok',
+            res.title,
+          );
+        }
       } catch (err: any) {
         notifyToast(err?.message || String(err), 'err', 'Save Time');
       }
     },
-    [notifyToast, timerSnap.key],
+    [notifyToast, timerProblem?.status, timerSnap.key],
   );
 
   const handleToggleTheme = useCallback(async () => {
@@ -679,7 +712,8 @@ export function App() {
         }
       }
       if (e.key === 'Escape') {
-        if (paletteOpen) setPaletteOpen(false);
+        if (celebration) setCelebration(null);
+        else if (paletteOpen) setPaletteOpen(false);
         else if (remoteOpen) setRemoteOpen(false);
         else if (logStudyOpen) setLogStudy(null);
         else if (addOpen) setAddOpen(false);
@@ -717,7 +751,7 @@ export function App() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [applyZoom, handleHideToTray, handleSyncNow, addOpen, logStudyOpen, miniMode, paletteOpen, remoteOpen, selectedKey, vjudgeOpen, zoom]);
+  }, [applyZoom, celebration, handleHideToTray, handleSyncNow, addOpen, logStudyOpen, miniMode, paletteOpen, remoteOpen, selectedKey, vjudgeOpen, zoom]);
 
   if (loading) return <ViewMessage>Loading Copperlit…</ViewMessage>;
   if (!settings) {
@@ -744,6 +778,12 @@ export function App() {
           onHideToTray={handleHideToTray}
         />
         <ToastStack toasts={toasts} onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))} />
+        <SolveCelebration
+          celebration={celebration}
+          theme={settings.theme}
+          compact
+          onDismiss={dismissCelebration}
+        />
       </>
     );
   }
@@ -1021,6 +1061,24 @@ export function App() {
               }}
               onOpenRemote={() => setRemoteOpen(true)}
               onSyncCloud={handleSyncCloudNow}
+              onPreviewCelebration={(soundOn) => {
+                unlockAudioContext();
+                triggerCelebration({
+                  problems: [{
+                    key: 'preview#C',
+                    name: 'Sample Accepted Problem',
+                    rating: 1700,
+                    timeMinutes: 25,
+                  }],
+                  minutesSaved: 25,
+                  solvedToday: Math.max(1, settings.goalDay),
+                  goalDay: Math.max(1, settings.goalDay),
+                  goalJustMet: true,
+                  currentStreak: 5,
+                  solvedAllTime: 25,
+                  source: 'manual',
+                }, soundOn);
+              }}
               notifyToast={notifyToast}
             />
           )}
@@ -1031,7 +1089,12 @@ export function App() {
         problem={selectedProblem}
         theme={settings.theme}
         onClose={() => setSelectedKey(null)}
-        onUpdated={() => notifyToast('Problem updated.', 'ok')}
+        onUpdated={(updated) => {
+          const justSolved = selectedProblem?.status !== 'Solved' && updated.status === 'Solved';
+          if (!(justSolved && (settingsRef.current?.celebrationsEnabled ?? true))) {
+            notifyToast('Problem updated.', 'ok');
+          }
+        }}
         onDeleted={() => notifyToast('Problem removed from tracker.', 'info')}
         onStartTimer={(k) => {
           setSelectedKey(null);
@@ -1087,6 +1150,11 @@ export function App() {
       <ToastStack
         toasts={toasts}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+      />
+      <SolveCelebration
+        celebration={celebration}
+        theme={settings.theme}
+        onDismiss={dismissCelebration}
       />
     </div>
   );

@@ -174,6 +174,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	auto_sync_minutes INTEGER NOT NULL DEFAULT 60,
 	notifications_enabled INTEGER NOT NULL DEFAULT 1,
 	sound_enabled INTEGER NOT NULL DEFAULT 1,
+	celebrations_enabled INTEGER NOT NULL DEFAULT 1,
 	minimize_to_tray INTEGER NOT NULL DEFAULT 1,
 	tray_click_action TEXT NOT NULL DEFAULT 'toggle_window',
 	remote_enabled INTEGER NOT NULL DEFAULT 0,
@@ -261,6 +262,11 @@ CREATE TABLE IF NOT EXISTS routine_minimum_days (
 			return fmt.Errorf("migrate minimize_to_tray: %w", err)
 		}
 	}
+	if !s.hasColumn("settings", "celebrations_enabled") {
+		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN celebrations_enabled INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return fmt.Errorf("migrate celebrations_enabled: %w", err)
+		}
+	}
 	if !s.hasColumn("settings", "ui_zoom") {
 		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN ui_zoom REAL NOT NULL DEFAULT 1.0`); err != nil {
 			return fmt.Errorf("migrate ui_zoom: %w", err)
@@ -323,15 +329,15 @@ INSERT OR IGNORE INTO settings (
 	id, handle, track_from, indices, include_contests, exclude_contests,
 	goal_day, goal_week, goal_study_min, plan_mode, plan_order, auto_solve, import_tried,
 	tried_min_rating, import_vjudge, hide_solved, theme,
-	auto_sync_on_launch, auto_sync_minutes, notifications_enabled, sound_enabled,
+	auto_sync_on_launch, auto_sync_minutes, notifications_enabled, sound_enabled, celebrations_enabled,
 	minimize_to_tray, tray_click_action, remote_enabled, remote_port,
 	cloud_sync_enabled, cloud_gist_id, cloud_pwa_url, ui_zoom
-) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		def.Handle, def.TrackFrom, def.Indices, def.IncludeContests, def.ExcludeContests,
 		def.GoalDay, def.GoalWeek, def.GoalStudyMin, def.PlanMode, def.PlanOrder, boolToInt(def.AutoSolve),
 		boolToInt(def.ImportTried), def.TriedMinRating, boolToInt(def.ImportVjudge),
 		boolToInt(def.HideSolved), def.Theme, boolToInt(def.AutoSyncOnLaunch),
-		def.AutoSyncMinutes, boolToInt(def.NotificationsEnabled), boolToInt(def.SoundEnabled),
+		def.AutoSyncMinutes, boolToInt(def.NotificationsEnabled), boolToInt(def.SoundEnabled), boolToInt(def.CelebrationsEnabled),
 		boolToInt(def.MinimizeToTray), def.TrayClickAction, boolToInt(def.RemoteEnabled), def.RemotePort,
 		boolToInt(def.CloudSyncEnabled), def.CloudGistID, def.CloudPWAURL, def.UIZoom,
 	)

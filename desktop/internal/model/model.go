@@ -127,6 +127,7 @@ type Settings struct {
 	AutoSyncMinutes      int     `json:"autoSyncMinutes"`
 	NotificationsEnabled bool    `json:"notificationsEnabled"`
 	SoundEnabled         bool    `json:"soundEnabled"`
+	CelebrationsEnabled  bool    `json:"celebrationsEnabled"`
 	MinimizeToTray       bool    `json:"minimizeToTray"`
 	TrayClickAction      string  `json:"trayClickAction"`
 	RemoteEnabled        bool    `json:"remoteEnabled"`
@@ -206,6 +207,7 @@ func DefaultSettings() Settings {
 		AutoSyncMinutes:      60,
 		NotificationsEnabled: true,
 		SoundEnabled:         true,
+		CelebrationsEnabled:  true,
 		MinimizeToTray:       true,
 		TrayClickAction:      TrayClickToggleWindow,
 		RemoteEnabled:        false,
@@ -299,17 +301,37 @@ type SyncProgress struct {
 	Message string `json:"message"`
 }
 
+type SolvedProblemSummary struct {
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Rating      int    `json:"rating"`
+	TimeMinutes int    `json:"timeMinutes"`
+	SolvedAt    string `json:"solvedAt,omitempty"`
+}
+
+type SolveCelebration struct {
+	Problems      []SolvedProblemSummary `json:"problems"`
+	MinutesSaved  int                    `json:"minutesSaved,omitempty"`
+	SolvedToday   int                    `json:"solvedToday"`
+	GoalDay       int                    `json:"goalDay"`
+	GoalJustMet   bool                   `json:"goalJustMet"`
+	CurrentStreak int                    `json:"currentStreak"`
+	SolvedAllTime int                    `json:"solvedAllTime"`
+	Source        string                 `json:"source"` // "manual", "timer", "sync"
+}
+
 type SyncResult struct {
-	Added      int      `json:"added"`
-	Tried      int      `json:"tried"`
-	Vjudge     int      `json:"vjudge"`
-	Refreshed  int      `json:"refreshed"`
-	AutoSolved int      `json:"autoSolved"`
-	Reverted   int      `json:"reverted"`
-	Scheduled  int      `json:"scheduled"`
-	Warnings   []string `json:"warnings"`
-	Summary    string   `json:"summary"`
-	LastSyncAt string   `json:"lastSyncAt"`
+	Added              int                    `json:"added"`
+	Tried              int                    `json:"tried"`
+	Vjudge             int                    `json:"vjudge"`
+	Refreshed          int                    `json:"refreshed"`
+	AutoSolved         int                    `json:"autoSolved"`
+	AutoSolvedProblems []SolvedProblemSummary `json:"autoSolvedProblems,omitempty"`
+	Reverted           int                    `json:"reverted"`
+	Scheduled          int                    `json:"scheduled"`
+	Warnings           []string               `json:"warnings"`
+	Summary            string                 `json:"summary"`
+	LastSyncAt         string                 `json:"lastSyncAt"`
 }
 
 type RatingBandStat struct {

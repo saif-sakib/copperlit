@@ -75,6 +75,214 @@ function showToast(msg) {
   el._t = setTimeout(() => el.classList.add('hidden'), 3200);
 }
 
+let mobileAudioCtx = null;
+function getMobileAudioContext() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!mobileAudioCtx) mobileAudioCtx = new Ctx();
+    return mobileAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function unlockMobileAudio() {
+  const ac = getMobileAudioContext();
+  if (!ac) return;
+  try {
+    if (ac.state === 'suspended') void ac.resume().catch(() => {});
+  } catch {}
+}
+
+function scheduleMobileTone(ac, freq, offsetSec, durationSec, peakGain, type) {
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = type;
+  const start = ac.currentTime + offsetSec;
+  osc.frequency.setValueAtTime(freq, start);
+  osc.connect(gain);
+  gain.connect(ac.destination);
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, peakGain), start + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + durationSec);
+  osc.start(start);
+  osc.stop(start + durationSec + 0.02);
+}
+
+function playMobileFanfare(grand) {
+  const ac = getMobileAudioContext();
+  if (!ac) return;
+  const run = () => {
+    try {
+      if (grand) {
+        scheduleMobileTone(ac, 523.25, 0.0, 0.18, 0.15, 'triangle');
+        scheduleMobileTone(ac, 659.25, 0.08, 0.18, 0.15, 'triangle');
+        scheduleMobileTone(ac, 783.99, 0.16, 0.18, 0.16, 'triangle');
+        scheduleMobileTone(ac, 987.77, 0.24, 0.2, 0.16, 'triangle');
+        scheduleMobileTone(ac, 261.63, 0.34, 0.82, 0.1, 'sine');
+        scheduleMobileTone(ac, 392.0, 0.34, 0.82, 0.09, 'sine');
+        scheduleMobileTone(ac, 1046.5, 0.34, 0.9, 0.21, 'triangle');
+        scheduleMobileTone(ac, 1318.51, 0.36, 0.86, 0.1, 'sine');
+        scheduleMobileTone(ac, 1567.98, 0.38, 0.88, 0.08, 'sine');
+        scheduleMobileTone(ac, 2093.0, 0.48, 0.72, 0.045, 'sine');
+      } else {
+        scheduleMobileTone(ac, 523.25, 0.0, 0.24, 0.16, 'triangle');
+        scheduleMobileTone(ac, 659.25, 0.09, 0.24, 0.16, 'triangle');
+        scheduleMobileTone(ac, 783.99, 0.18, 0.26, 0.17, 'triangle');
+        scheduleMobileTone(ac, 1046.5, 0.28, 0.58, 0.21, 'triangle');
+        scheduleMobileTone(ac, 1318.51, 0.31, 0.5, 0.08, 'sine');
+        scheduleMobileTone(ac, 1567.98, 0.35, 0.52, 0.06, 'sine');
+      }
+    } catch {}
+  };
+  try {
+    if (ac.state === 'suspended') void ac.resume().then(run).catch(() => {});
+    else run();
+  } catch {}
+}
+
+let confettiAnimId = 0;
+function launchMobileConfetti(grand) {
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const canvas = $('celebrate-canvas');
+  const ctx = canvas?.getContext?.('2d');
+  if (!canvas || !ctx) return;
+
+  if (confettiAnimId) cancelAnimationFrame(confettiAnimId);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = window.innerWidth || 390;
+  const h = window.innerHeight || 844;
+  canvas.width = Math.floor(w * dpr);
+  canvas.height = Math.floor(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  canvas.classList.remove('hidden');
+
+  const colors = ['#22c55e', '#4ade80', '#facc15', '#f59e0b', '#38bdf8', '#a855f7', '#ec4899'];
+  const particles = [];
+  const count = grand ? 64 : 44;
+  for (let i = 0; i < count; i++) {
+    const left = i % 2 === 0;
+    const angle = left ? -Math.PI * (0.26 + Math.random() * 0.2) : -Math.PI * (0.54 + Math.random() * 0.2);
+    const speed = h * (0.7 + Math.random() * 0.45);
+    particles.push({
+      x: left ? w * (0.08 + Math.random() * 0.14) : w * (0.78 + Math.random() * 0.14),
+      y: h + 8,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      size: 6 + Math.random() * 4,
+      color: colors[i % colors.length],
+      rot: Math.random() * Math.PI * 2,
+      vRot: (Math.random() - 0.5) * 14,
+      age: 0,
+      maxLife: 1.8 + Math.random() * 0.9,
+    });
+  }
+
+  let last = performance.now();
+  const step = (ts) => {
+    const dt = Math.min(0.05, Math.max(0.001, (ts - last) / 1000));
+    last = ts;
+    ctx.clearRect(0, 0, w, h);
+    let any = false;
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.age += dt;
+      if (p.age >= p.maxLife || p.y > h + 30) {
+        particles.splice(i, 1);
+        continue;
+      }
+      any = true;
+      p.vx *= 0.985;
+      p.vy = p.vy * 0.985 + 560 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vRot * dt;
+      const ratio = p.age / p.maxLife;
+      ctx.save();
+      ctx.globalAlpha = ratio > 0.72 ? Math.max(0, 1 - (ratio - 0.72) / 0.28) : 1;
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.size * 0.5, -p.size * 0.3, p.size, p.size * 0.6);
+      ctx.restore();
+    }
+    if (any) {
+      confettiAnimId = requestAnimationFrame(step);
+    } else {
+      confettiAnimId = 0;
+      ctx.clearRect(0, 0, w, h);
+      canvas.classList.add('hidden');
+    }
+  };
+  confettiAnimId = requestAnimationFrame(step);
+}
+
+function computeMobileSolveProgress() {
+  const live = isUsingLiveLAN() ? lanState : null;
+  const probs = live?.problems || db.snapshot.problems || [];
+  const solvedAllTime = live?.stats?.solvedAllTime ?? probs.filter((p) => p.status === 'Solved').length;
+  const localStats = live?.stats ? null : computeLocalStats();
+  const solvedToday = live?.stats?.solvedToday ?? localStats.solvedToday;
+  const goalDay = Math.max(1, live?.stats?.goalDay ?? db.snapshot.settings?.goalDay ?? 2);
+  return { solvedToday, goalDay, solvedAllTime };
+}
+
+function celebrateSolvedMobile(problems, minutesSaved = 0, forcePreview = false) {
+  if (!problems?.length || (!forcePreview && db.celebrationsEnabled === false)) return;
+  const prog = computeMobileSolveProgress();
+  const maxRating = Math.max(0, ...problems.map((p) => Number(p.rating) || 0));
+  const goalMet = prog.solvedToday >= prog.goalDay && (prog.solvedToday - problems.length) < prog.goalDay;
+  const milestone = [1, 5, 10, 25, 50, 100, 150, 200, 250, 300, 500, 1000].includes(prog.solvedAllTime);
+  const grand = goalMet || problems.length > 1 || maxRating >= 1900 || milestone;
+
+  playMobileFanfare(grand);
+  if (typeof navigator !== 'undefined' && navigator.vibrate) {
+    try { navigator.vibrate([30, 40, 60]); } catch {}
+  }
+  launchMobileConfetti(grand);
+
+  const banner = $('celebrate-banner');
+  if (!banner) return;
+  const icon = goalMet ? '🏆' : milestone ? '🌟' : maxRating >= 1900 ? '⚡' : '🎉';
+  const headline = goalMet
+    ? 'Daily Goal Crushed!'
+    : milestone
+      ? (prog.solvedAllTime === 1 ? 'First Problem Solved!' : `${prog.solvedAllTime} Problems Solved!`)
+      : problems.length > 1
+        ? `${problems.length} Problems Solved!`
+        : 'Accepted! Nicely done!';
+  const subtitle = minutesSaved > 0
+    ? `+${fmtDur(minutesSaved)} focused work logged.`
+    : goalMet
+      ? `${prog.solvedToday}/${prog.goalDay} solved today — pace locked in!`
+      : 'Momentum builds one AC at a time.';
+  const lead = problems[0];
+  const extra = problems.length > 1 ? ` +${problems.length - 1} more` : '';
+
+  banner.className = 'celebrate-banner' + (grand ? ' grand' : '');
+  banner.innerHTML = `
+    <div class="celebrate-top">
+      <div class="celebrate-ico" aria-hidden="true">${icon}</div>
+      <div style="flex:1; min-width:0;">
+        <div class="celebrate-title">${esc(headline)}</div>
+        <div class="celebrate-sub">${esc(subtitle)}</div>
+      </div>
+    </div>
+    <div class="celebrate-prob">
+      <span class="celebrate-prob-name" style="color:${ratingCol(lead.rating)}">${esc(lead.name || lead.key)}${esc(extra)}</span>
+      <span style="font-family:var(--mono); font-size:12px; color:${ratingCol(lead.rating)}">${Number(lead.rating) || ''}</span>
+    </div>
+    <div class="celebrate-pills">
+      <span class="celebrate-pill ${prog.solvedToday >= prog.goalDay ? 'ok' : ''}">✓ Today ${prog.solvedToday}/${prog.goalDay}</span>
+      <span class="celebrate-pill">★ ${prog.solvedAllTime} solved</span>
+    </div>
+  `;
+  banner.onclick = () => banner.classList.add('hidden');
+  clearTimeout(banner._t);
+  banner._t = setTimeout(() => banner.classList.add('hidden'), grand ? 5200 : 4200);
+}
+
 function readStorage(key) {
   try { return localStorage.getItem(key); } catch { return null; }
 }
@@ -102,6 +310,7 @@ function loadDB() {
       queueSort: 'priority',
       lastSyncAt: '',
       lastSyncSummary: '',
+      celebrationsEnabled: true,
       snapshot: {
         schemaVersion: 1,
         updatedAt: nowISO,
@@ -134,6 +343,7 @@ function loadDB() {
   if (typeof d.clockOffsetMs !== 'number' || Number.isNaN(d.clockOffsetMs)) d.clockOffsetMs = 0;
   if (typeof d.maxTimerRev !== 'number' || Number.isNaN(d.maxTimerRev)) d.maxTimerRev = 0;
   if (typeof d.lastSyncError !== 'string') d.lastSyncError = '';
+  if (typeof d.celebrationsEnabled !== 'boolean') d.celebrationsEnabled = true;
   if (!d.deviceId) d.deviceId = genId('mobile');
   return d;
 }
@@ -1264,6 +1474,9 @@ function renderSync() {
   if (document.activeElement !== $('cfg-goal-min')) {
     $('cfg-goal-min').value = String(db.snapshot.settings?.goalStudyMin || 120);
   }
+  if ($('cfg-celebrations')) {
+    $('cfg-celebrations').checked = db.celebrationsEnabled !== false;
+  }
   $('lan-cfg-card').classList.toggle('hidden', window.location.protocol === 'https:');
   if (document.activeElement !== $('cfg-lan-token')) {
     $('cfg-lan-token').value = db.lanToken || '';
@@ -1313,14 +1526,20 @@ function setProblemStatus(p, status) {
 }
 
 function cycleProblemStatus(p) {
+  unlockMobileAudio();
   const order = { 'Todo': 'In Progress', 'In Progress': 'Solved', 'Solved': 'Todo', 'Skipped': 'Todo' };
+  const wasSolved = p.status === 'Solved';
   const next = order[p.status] || 'Todo';
   setProblemStatus(p, next);
   saveDB();
   scheduleCloudSync();
   renderAll();
   if (lanOnline) void pollLAN();
-  showToast(`${p.name} → ${next}`);
+  if (!wasSolved && next === 'Solved' && db.celebrationsEnabled !== false) {
+    celebrateSolvedMobile([{ key: p.key, name: p.name, rating: p.rating, timeMinutes: p.timeMinutes }], 0);
+  } else {
+    showToast(`${p.name} → ${next}`);
+  }
 }
 
 async function loadProblemInTimer(p) {
@@ -1461,11 +1680,25 @@ $('btn-reset').onclick = async () => {
 };
 
 async function saveCurrentTimer(markSolved) {
+  unlockMobileAudio();
   if (isUsingLiveLAN()) {
+    const activeKey = lanState?.timerSnapshot?.key || '';
+    const activeRating = lanState?.timerSnapshot?.problemRating || 0;
+    const prevProb = (lanState?.problems || []).find((x) => x.key === activeKey);
+    const wasSolved = prevProb?.status === 'Solved';
     try {
       const res = await lanFetch('/api/timer/save', { method: 'POST', body: JSON.stringify({ markSolved }) });
-      showToast(res.markedSolved ? `Solved! ${res.title}` : `Saved +${res.minutesSaved}m (${res.title})`);
       await pollLAN();
+      if (res.markedSolved && !wasSolved && db.celebrationsEnabled !== false) {
+        celebrateSolvedMobile([{
+          key: res.problem?.key || activeKey,
+          name: res.title || res.problem?.name || 'Solved!',
+          rating: res.problem?.rating || activeRating,
+          timeMinutes: res.totalMinutes || 0,
+        }], res.minutesSaved || 0);
+      } else {
+        showToast(res.markedSolved ? `Solved! ${res.title}` : `Saved +${res.minutesSaved}m (${res.title})`);
+      }
     } catch (e) { showToast(e.message); }
     return;
   }
@@ -1474,6 +1707,8 @@ async function saveCurrentTimer(markSolved) {
   if (snap.totalMs < 30000 && !(markSolved && snap.kind !== 'topic')) {
     return showToast('Timer needs at least 30s before saving');
   }
+  const prevProb = db.snapshot.problems.find((x) => x.key === snap.key);
+  const wasSolved = prevProb?.status === 'Solved';
   const mins = Math.max(snap.totalMs >= 30000 ? 1 : 0, Math.round(snap.totalMs / 60000));
   db.localTimer.elapsedMs = 0;
   db.localTimer.startedAt = null;
@@ -1483,13 +1718,21 @@ async function saveCurrentTimer(markSolved) {
       category: snap.category, color: snap.color, studyDate: todayISO(), minutes: mins, markSolved,
     });
   } else if (markSolved && snap.kind !== 'topic') {
-    const p = db.snapshot.problems.find((x) => x.key === snap.key);
-    if (p) setProblemStatus(p, 'Solved');
+    if (prevProb) setProblemStatus(prevProb, 'Solved');
   }
   touchLocalTimer();
   renderAll();
   if (lanOnline) void pollLAN();
-  showToast(markSolved ? `Solved! ${snap.problemName}` : `Saved +${mins}m (${snap.problemName})`);
+  if (markSolved && snap.kind !== 'topic' && !wasSolved && db.celebrationsEnabled !== false) {
+    celebrateSolvedMobile([{
+      key: snap.key,
+      name: snap.problemName,
+      rating: snap.problemRating || 0,
+      timeMinutes: (prevProb?.timeMinutes || 0) + mins,
+    }], mins);
+  } else {
+    showToast(markSolved ? `Solved! ${snap.problemName}` : `Saved +${mins}m (${snap.problemName})`);
+  }
 }
 $('btn-save').onclick = () => void saveCurrentTimer(false);
 $('btn-save-solved').onclick = () => void saveCurrentTimer(true);
@@ -1582,6 +1825,7 @@ document.querySelectorAll('.q-filter').forEach((b) => {
 });
 
 async function runManualSync() {
+  unlockMobileAudio();
   $('hdr-sync-btn').disabled = true;
   $('btn-sync-now').disabled = true;
   try {
@@ -1589,8 +1833,12 @@ async function runManualSync() {
       await pollLAN();
       if (lanOnline) {
         const res = await lanFetch('/api/sync', { method: 'POST' });
-        showToast(res.summary || 'PC Synced');
         await pollLAN();
+        if (res.autoSolvedProblems?.length && db.celebrationsEnabled !== false) {
+          celebrateSolvedMobile(res.autoSolvedProblems, 0);
+        } else {
+          showToast(res.summary || 'PC Synced');
+        }
       }
     }
     if (db.cloudToken && db.cloudGistId) {
@@ -1635,6 +1883,17 @@ $('btn-save-goal').onclick = () => {
   scheduleCloudSync();
   renderAll();
   showToast(`Daily study goal set to ${fmtDur(m)}`);
+};
+
+$('cfg-celebrations').onchange = (e) => {
+  db.celebrationsEnabled = Boolean(e.target.checked);
+  saveDB();
+  showToast(db.celebrationsEnabled ? 'Solve celebrations enabled' : 'Solve celebrations muted');
+};
+
+$('btn-test-celebration').onclick = () => {
+  unlockMobileAudio();
+  celebrateSolvedMobile([{ key: 'preview#C', name: 'Sample Accepted Problem', rating: 1700, timeMinutes: 25 }], 25, true);
 };
 
 $('btn-save-lan').onclick = () => {
@@ -1724,6 +1983,9 @@ document.addEventListener('visibilitychange', () => {
     clearTimeout(clockTimeout);
   }
 });
+
+window.addEventListener('pointerdown', unlockMobileAudio, { capture: true, passive: true, once: true });
+window.addEventListener('keydown', unlockMobileAudio, { capture: true, passive: true, once: true });
 
 parseIncomingParams();
 window.addEventListener('hashchange', parseIncomingParams);

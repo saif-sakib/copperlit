@@ -80,3 +80,40 @@ func TestComputeDashboardStatsAndStudySessions(t *testing.T) {
 		t.Fatalf("unexpected Last14Days[13]: %+v", ds.Last14Days[13])
 	}
 }
+
+func TestComputeSolveProgress(t *testing.T) {
+	now := time.Date(2026, 11, 27, 14, 0, 0, 0, time.Local)
+	yesterdayISO := "2026-11-26T18:00:00+06:00"
+	todayISO := "2026-11-27T10:00:00+06:00"
+	todayISO2 := "2026-11-27T13:30:00+06:00"
+
+	// 1. Solving yesterday's problem does not falsely mark today's goal as just met.
+	probs := []model.Problem{
+		{Key: "1#C", Status: model.StatusSolved, SolvedAt: todayISO},
+		{Key: "1#D", Status: model.StatusSolved, SolvedAt: todayISO},
+		{Key: "2#C", Status: model.StatusSolved, SolvedAt: yesterdayISO},
+	}
+	pYesterday := ComputeSolveProgress(probs, 2, []model.SolvedProblemSummary{
+		{Key: "2#C", SolvedAt: yesterdayISO},
+	}, now)
+	if pYesterday.SolvedToday != 2 || pYesterday.GoalJustMet || pYesterday.CurrentStreak != 2 || pYesterday.SolvedAllTime != 3 {
+		t.Fatalf("unexpected yesterday solve progress: %+v", pYesterday)
+	}
+
+	// 2. Crossing goalDay today sets GoalJustMet=true.
+	pCross := ComputeSolveProgress(probs, 2, []model.SolvedProblemSummary{
+		{Key: "1#D", SolvedAt: todayISO},
+	}, now)
+	if pCross.SolvedToday != 2 || pCross.GoalDay != 2 || !pCross.GoalJustMet || pCross.CurrentStreak != 2 || pCross.SolvedAllTime != 3 {
+		t.Fatalf("expected GoalJustMet=true when reaching 2/2 today, got %+v", pCross)
+	}
+
+	// 3. Solving a 3rd problem today when goalDay=2 does NOT re-trigger GoalJustMet.
+	probsExtra := append(probs, model.Problem{Key: "3#C", Status: model.StatusSolved, SolvedAt: todayISO2})
+	pExtra := ComputeSolveProgress(probsExtra, 2, []model.SolvedProblemSummary{
+		{Key: "3#C", SolvedAt: todayISO2},
+	}, now)
+	if pExtra.SolvedToday != 3 || pExtra.GoalJustMet || pExtra.SolvedAllTime != 4 {
+		t.Fatalf("expected GoalJustMet=false once already past goal, got %+v", pExtra)
+	}
+}

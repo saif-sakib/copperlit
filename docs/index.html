@@ -258,10 +258,17 @@
 
         <div class="card">
           <div class="card-title"><span>Study Preferences</span></div>
-          <div style="display:flex; gap:8px; align-items:center;">
+          <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px;">
             <label for="cfg-goal-min" style="font-size:13px; flex:1;">Daily Study Goal (min)</label>
             <input id="cfg-goal-min" class="input" type="number" min="15" max="960" step="15" style="width:90px; font-family:var(--mono);" />
             <button id="btn-save-goal" class="btn sm">Save</button>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <label for="cfg-celebrations" style="font-size:13px; flex:1; display:flex; align-items:center; gap:8px; cursor:pointer;">
+              <input id="cfg-celebrations" type="checkbox" style="accent-color:var(--accent); width:16px; height:16px;" />
+              <span>Solve celebrations &amp; sound</span>
+            </label>
+            <button id="btn-test-celebration" class="btn sm" type="button">🎉 Test</button>
           </div>
         </div>
 
@@ -296,6 +303,8 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>
+  <canvas id="celebrate-canvas" class="celebrate-canvas hidden" aria-hidden="true"></canvas>
+  <div id="celebrate-banner" class="celebrate-banner hidden" role="status" aria-live="polite"></div>
 
   <script src="./sync.js"></script>
   <script src="./app.js"></script>

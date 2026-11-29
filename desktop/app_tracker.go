@@ -140,23 +140,31 @@ func (a *App) Replan(order string, reshuffle bool) (int, error) {
 }
 
 func (a *App) UpdateProblemStatus(key, status string) (model.Problem, error) {
+	prev, prevErr := a.store.GetProblem(key)
 	p, err := a.store.SetProblemStatus(key, status)
 	if err == nil {
 		a.timerEngine.UpdateProblemMeta(p.Key, p.Name, p.Rating)
 		a.refreshTray(false)
 		a.emitDataRefresh()
 		a.scheduleCloudSync()
+		if prevErr == nil && prev.Status != model.StatusSolved && p.Status == model.StatusSolved {
+			a.celebrateSolved([]model.SolvedProblemSummary{problemSummary(p)}, 0, "manual")
+		}
 	}
 	return p, err
 }
 
 func (a *App) UpdateProblemDetails(key, notes, deadline string, timeMinutes int, status string) (model.Problem, error) {
+	prev, prevErr := a.store.GetProblem(key)
 	p, err := a.store.UpdateProblemDetails(key, notes, deadline, timeMinutes, status)
 	if err == nil {
 		a.timerEngine.UpdateProblemMeta(p.Key, p.Name, p.Rating)
 		a.refreshTray(false)
 		a.emitDataRefresh()
 		a.scheduleCloudSync()
+		if prevErr == nil && prev.Status != model.StatusSolved && p.Status == model.StatusSolved {
+			a.celebrateSolved([]model.SolvedProblemSummary{problemSummary(p)}, 0, "manual")
+		}
 	}
 	return p, err
 }

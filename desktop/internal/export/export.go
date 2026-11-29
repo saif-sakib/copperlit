@@ -65,6 +65,10 @@ func ImportJSON(store *db.Store, data []byte) (model.ImportResult, error) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return model.ImportResult{}, fmt.Errorf("invalid backup JSON: %w", err)
 	}
+	var rawSettings struct {
+		Settings map[string]json.RawMessage `json:"settings"`
+	}
+	_ = json.Unmarshal(data, &rawSettings)
 	res := model.ImportResult{Warnings: []string{}}
 	for _, p := range payload.Problems {
 		if p.Key == "" || p.Name == "" {
@@ -142,6 +146,9 @@ func ImportJSON(store *db.Store, data []byte) (model.ImportResult, error) {
 			return res, err
 		}
 		next := payload.Settings
+		if _, hasCelebrations := rawSettings.Settings["celebrationsEnabled"]; !hasCelebrations {
+			next.CelebrationsEnabled = existing.CelebrationsEnabled
+		}
 		next.CloudSyncEnabled, next.CloudGistID, next.CloudPWAURL = existing.CloudSyncEnabled, existing.CloudGistID, existing.CloudPWAURL
 		next.RemoteEnabled, next.RemotePort = existing.RemoteEnabled, existing.RemotePort
 		if _, err := store.SaveSettings(next); err != nil {

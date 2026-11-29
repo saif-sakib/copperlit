@@ -123,6 +123,7 @@ export interface Settings {
   autoSyncMinutes: number;
   notificationsEnabled: boolean;
   soundEnabled: boolean;
+  celebrationsEnabled: boolean;
   minimizeToTray: boolean;
   trayClickAction: TrayClickAction;
   remoteEnabled: boolean;
@@ -207,12 +208,32 @@ export interface SyncProgress {
   message: string;
 }
 
+export interface SolvedProblemSummary {
+  key: string;
+  name: string;
+  rating: number;
+  timeMinutes: number;
+  solvedAt?: string;
+}
+
+export interface SolveCelebration {
+  problems: SolvedProblemSummary[];
+  minutesSaved?: number;
+  solvedToday: number;
+  goalDay: number;
+  goalJustMet: boolean;
+  currentStreak: number;
+  solvedAllTime: number;
+  source: 'manual' | 'timer' | 'sync' | string;
+}
+
 export interface SyncResult {
   added: number;
   tried: number;
   vjudge: number;
   refreshed: number;
   autoSolved: number;
+  autoSolvedProblems?: SolvedProblemSummary[];
   reverted?: number;
   scheduled: number;
   warnings: string[];

@@ -15,6 +15,7 @@ export function SettingsView({
   onDisconnectVjudge,
   onOpenRemote,
   onSyncCloud,
+  onPreviewCelebration,
   notifyToast,
 }: {
   settings: Settings;
@@ -28,6 +29,7 @@ export function SettingsView({
   onDisconnectVjudge: () => Promise<void>;
   onOpenRemote: () => void;
   onSyncCloud: () => Promise<void>;
+  onPreviewCelebration: (soundEnabled: boolean) => void;
   notifyToast: (msg: string, kind?: 'info' | 'ok' | 'err', title?: string) => void;
 }) {
   const [form, setForm] = useState<Settings>(settings);
@@ -398,16 +400,36 @@ export function SettingsView({
             <div class="toggle-row">
               <div>
                 <div class="field-label">Desktop notifications</div>
-                <div class="field-help">Show native OS notification when countdown finishes.</div>
+                <div class="field-help">Show native OS notification when countdown finishes or a problem is solved while hidden in tray.</div>
               </div>
               <input type="checkbox" checked={form.notificationsEnabled} onChange={(e) => set('notificationsEnabled', (e.target as HTMLInputElement).checked)} />
             </div>
             <div class="toggle-row">
               <div>
-                <div class="field-label">Timer completion chime</div>
-                <div class="field-help">Play a 3-tone chime when countdown reaches 00:00.</div>
+                <div class="field-label">Sound effects</div>
+                <div class="field-help">Play a chime when countdown finishes and a victory fanfare when a problem is solved.</div>
               </div>
               <input type="checkbox" checked={form.soundEnabled} onChange={(e) => set('soundEnabled', (e.target as HTMLInputElement).checked)} />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <div class="field-label">Solve celebrations</div>
+                <div class="field-help">Blast confetti and a congratulations banner whenever you solve a problem.</div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                <button
+                  type="button"
+                  class="btn sm"
+                  onClick={() => onPreviewCelebration(form.soundEnabled)}
+                >
+                  🎉 Preview
+                </button>
+                <input
+                  type="checkbox"
+                  checked={form.celebrationsEnabled}
+                  onChange={(e) => set('celebrationsEnabled', (e.target as HTMLInputElement).checked)}
+                />
+              </div>
             </div>
           </div>
         </div>

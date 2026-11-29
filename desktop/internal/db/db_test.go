@@ -108,7 +108,7 @@ func TestStoreCRUDAndTimerState(t *testing.T) {
 		t.Fatalf("GetSettings: %v", err)
 	}
 	if cfg.GoalDay != 2 || cfg.PlanOrder != model.PlanOrderNewest || cfg.UIZoom != 1.0 ||
-		cfg.CloudPWAURL != model.DefaultCloudPWAURL {
+		cfg.CloudPWAURL != model.DefaultCloudPWAURL || !cfg.CelebrationsEnabled {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 
@@ -397,5 +397,34 @@ func TestCloudMergeRejectsStaleLocalVersion(t *testing.T) {
 	}
 	if _, applied, err := store.ApplyCloudMerge(current, merge); err != nil || !applied {
 		t.Fatalf("current merge: applied=%t, err=%v", applied, err)
+	}
+}
+
+func TestSettingsCelebrationsEnabledRoundTrip(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg, err := store.GetSettings()
+	if err != nil || !cfg.CelebrationsEnabled {
+		t.Fatalf("expected CelebrationsEnabled=true by default, got %+v, err=%v", cfg, err)
+	}
+
+	cfg.CelebrationsEnabled = false
+	saved, err := store.SaveSettings(cfg)
+	if err != nil || saved.CelebrationsEnabled {
+		t.Fatalf("expected CelebrationsEnabled=false saved, got %+v, err=%v", saved, err)
+	}
+	loaded, err := store.GetSettings()
+	if err != nil || loaded.CelebrationsEnabled {
+		t.Fatalf("expected CelebrationsEnabled=false loaded, got %+v, err=%v", loaded, err)
+	}
+
+	loaded.CelebrationsEnabled = true
+	saved, err = store.SaveSettings(loaded)
+	if err != nil || !saved.CelebrationsEnabled {
+		t.Fatalf("expected CelebrationsEnabled=true restored, got %+v, err=%v", saved, err)
 	}
 }

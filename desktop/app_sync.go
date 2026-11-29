@@ -242,6 +242,9 @@ func (a *App) finishCodeforcesSync(result model.SyncResult) {
 		// The LAN status still needs the new sync time and summary.
 		a.dataRevision.Add(1)
 	}
+	if len(result.AutoSolvedProblems) > 0 {
+		a.celebrateSolved(result.AutoSolvedProblems, 0, "sync")
+	}
 }
 
 func (a *App) ensureRemoteToken() string {

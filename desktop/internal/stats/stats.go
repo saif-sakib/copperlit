@@ -395,6 +395,65 @@ func finalizeBreakdown(agg map[string]*model.CategoryTimeStat, totalMin int) []m
 	return out
 }
 
+type SolveProgress struct {
+	SolvedToday   int
+	GoalDay       int
+	GoalJustMet   bool
+	CurrentStreak int
+	SolvedAllTime int
+}
+
+// ComputeSolveProgress summarizes solve milestones and detects whether newlySolved pushed today's count to GoalDay.
+func ComputeSolveProgress(problems []model.Problem, goalDay int, newlySolved []model.SolvedProblemSummary, now time.Time) SolveProgress {
+	loc := now.Location()
+	today := planner.StartOfDay(now)
+	todayStr := today.Format("2006-01-02")
+
+	solvedDays := make(map[string]int)
+	solvedAll := 0
+	solvedToday := 0
+	for _, p := range problems {
+		if p.Status != model.StatusSolved {
+			continue
+		}
+		solvedAll++
+		if p.SolvedAt == "" {
+			continue
+		}
+		if t, ok := model.ParseSolvedTime(p.SolvedAt, loc); ok {
+			dayStr := planner.StartOfDay(t).Format("2006-01-02")
+			solvedDays[dayStr]++
+			if dayStr == todayStr {
+				solvedToday++
+			}
+		}
+	}
+
+	currentStreak, _ := ComputeStreaks(solvedDays, today)
+	newlySolvedToday := 0
+	for _, s := range newlySolved {
+		if s.SolvedAt == "" {
+			newlySolvedToday++
+			continue
+		}
+		if t, ok := model.ParseSolvedTime(s.SolvedAt, loc); ok {
+			if planner.StartOfDay(t).Format("2006-01-02") == todayStr {
+				newlySolvedToday++
+			}
+		}
+	}
+
+	goal := max(1, goalDay)
+	goalJustMet := newlySolvedToday > 0 && solvedToday >= goal && (solvedToday-newlySolvedToday) < goal
+	return SolveProgress{
+		SolvedToday:   solvedToday,
+		GoalDay:       goal,
+		GoalJustMet:   goalJustMet,
+		CurrentStreak: currentStreak,
+		SolvedAllTime: solvedAll,
+	}
+}
+
 func ComputeStreaks(solvedDays map[string]int, today time.Time) (current int, best int) {
 	if len(solvedDays) == 0 {
 		return 0, 0
