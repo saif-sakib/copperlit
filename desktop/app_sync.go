@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -305,6 +306,13 @@ func (a *App) RemoteState() (remote.StatePayload, error) {
 	if err != nil {
 		return remote.StatePayload{}, err
 	}
+	tombstones, err := a.store.ListTombstones()
+	if err != nil {
+		return remote.StatePayload{}, err
+	}
+	sessionTombstones := slices.DeleteFunc(tombstones, func(t model.Tombstone) bool {
+		return t.EntityType != "session"
+	})
 	seed, _ := a.store.GetMeta("shuffle_seed")
 	planner.SortProblems(problems, model.SortPriority, cfg.PlanOrder, seed)
 	st := stats.Compute(problems, sessions, topics, cfg, seed, now)
@@ -314,15 +322,16 @@ func (a *App) RemoteState() (remote.StatePayload, error) {
 	live := a.RemoteLiveState()
 	live.DataVersion = version
 	return remote.StatePayload{
-		LiveState:       live,
-		Stats:           st,
-		StudyTopics:     topics,
-		Problems:        problems,
-		PlanOrder:       cfg.PlanOrder,
-		ShuffleSeed:     seed,
-		LastSyncAt:      lastAt,
-		LastSyncSummary: lastSum,
-		ServerNowMs:     now.UnixMilli(),
+		LiveState:         live,
+		Stats:             st,
+		StudyTopics:       topics,
+		Problems:          problems,
+		SessionTombstones: sessionTombstones,
+		PlanOrder:         cfg.PlanOrder,
+		ShuffleSeed:       seed,
+		LastSyncAt:        lastAt,
+		LastSyncSummary:   lastSum,
+		ServerNowMs:       now.UnixMilli(),
 	}, nil
 }
 

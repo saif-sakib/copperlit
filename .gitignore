@@ -19,10 +19,10 @@ client_secret*.json
 
 # Frontend & desktop build outputs
 node_modules/
-desktop/frontend/node_modules/
 desktop/frontend/dist/
 desktop/build/bin/
 desktop/dist/
+desktop/out/
 desktop/*.syso
 desktop/AppDir/
 desktop/*.deb

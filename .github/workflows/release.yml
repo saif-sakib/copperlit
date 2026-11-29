@@ -70,7 +70,7 @@ jobs:
         working-directory: desktop/frontend
         run: |
           npm ci
-          npx tsc --noEmit
+          npm run typecheck
           npm run build
 
       - name: Run Go vet & unit tests
@@ -79,96 +79,20 @@ jobs:
           go vet ./...
           go test ./...
 
-      - name: Verify embedded phone app
+      - name: Test the phone app and verify its embedded copy
         if: matrix.target == 'linux-amd64'
-        run: |
-          make check-pwa
-          for f in docs/*.js; do node --check "$f" || exit; done
+        run: make test-pwa
 
       - name: Build & package Linux x86_64 (tar.gz, .deb, .AppImage)
         if: matrix.target == 'linux-amd64'
-        working-directory: desktop
-        run: |
-          mkdir -p dist out
-          go build -tags "desktop,production,webkit2_41" -ldflags="-s -w ${COPPERLIT_VERSION:+-X $APP_VERSION_SYMBOL=$COPPERLIT_VERSION}" -o dist/copperlit .
-          VERSION="$(./dist/copperlit --version)"
-          echo "$VERSION"
-          VERSION="${VERSION#copperlit }"
-          ./dist/copperlit --self-test
-
-          cp build/appicon.svg dist/copperlit.svg
-          cp build/appicon.png dist/copperlit.png
-          tar -C dist -czf out/copperlit-linux-amd64.tar.gz copperlit copperlit.svg copperlit.png
-
-          # .deb package
-          mkdir -p deb-pkg/DEBIAN \
-                   deb-pkg/usr/bin \
-                   deb-pkg/usr/share/applications \
-                   deb-pkg/usr/share/icons/hicolor/scalable/apps \
-                   deb-pkg/usr/share/icons/hicolor/256x256/apps
-          cat > deb-pkg/DEBIAN/control <<EOF
-          Package: copperlit
-          Conflicts: upsolve-tracker
-          Replaces: upsolve-tracker
-          Version: ${VERSION/-/\~}
-          Section: devel
-          Priority: optional
-          Architecture: amd64
-          Depends: libgtk-3-0, libwebkit2gtk-4.1-0
-          Maintainer: Saif-Sakib <https://github.com/Saif-Sakib>
-          Description: Daily planner, study tracker, and focus timer
-          EOF
-          install -m 0755 dist/copperlit deb-pkg/usr/bin/copperlit
-          cat > deb-pkg/usr/share/applications/copperlit.desktop <<EOF
-          [Desktop Entry]
-          Version=1.0
-          Type=Application
-          Name=Copperlit
-          Comment=Daily planner and focus timer
-          Exec=copperlit
-          Icon=copperlit
-          Terminal=false
-          Categories=Office;
-          Keywords=planner;study;focus;timer;codeforces;vjudge;upsolve;
-          StartupWMClass=copperlit
-          EOF
-          desktop-file-validate deb-pkg/usr/share/applications/copperlit.desktop
-          install -m 0644 build/appicon.svg deb-pkg/usr/share/icons/hicolor/scalable/apps/copperlit.svg
-          install -m 0644 build/appicon.png deb-pkg/usr/share/icons/hicolor/256x256/apps/copperlit.png
-          dpkg-deb --root-owner-group --build deb-pkg out/copperlit-linux-amd64.deb
-          dpkg-deb --extract out/copperlit-linux-amd64.deb deb-check
-          ./deb-check/usr/bin/copperlit --self-test
-
-          # .AppImage package
-          mkdir -p AppDir/usr/bin \
-                   AppDir/usr/share/applications \
-                   AppDir/usr/share/icons/hicolor/scalable/apps \
-                   AppDir/usr/share/icons/hicolor/256x256/apps
-          install -m 0755 dist/copperlit AppDir/usr/bin/copperlit
-          cat > AppDir/AppRun <<'EOF'
-          #!/bin/sh
-          HERE="$(dirname "$(readlink -f "$0")")"
-          exec "$HERE/usr/bin/copperlit" "$@"
-          EOF
-          chmod 0755 AppDir/AppRun
-          cp deb-pkg/usr/share/applications/copperlit.desktop AppDir/copperlit.desktop
-          cp deb-pkg/usr/share/applications/copperlit.desktop AppDir/usr/share/applications/copperlit.desktop
-          desktop-file-validate AppDir/copperlit.desktop
-          install -m 0644 build/appicon.png AppDir/copperlit.png
-          ln -sf copperlit.png AppDir/.DirIcon
-          install -m 0644 build/appicon.png AppDir/usr/share/icons/hicolor/256x256/apps/copperlit.png
-          install -m 0644 build/appicon.svg AppDir/usr/share/icons/hicolor/scalable/apps/copperlit.svg
-          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool
-          chmod +x appimagetool
-          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir out/Copperlit-x86_64.AppImage
-          ./out/Copperlit-x86_64.AppImage --appimage-extract-and-run --self-test
+        run: bash desktop/build/package-linux.sh
 
       - name: Build & package Windows (x64 & ARM64)
         if: matrix.target == 'windows'
         shell: pwsh
         working-directory: desktop
         run: |
-          New-Item -ItemType Directory -Force -Path dist, out, zip-stage | Out-Null
+          New-Item -ItemType Directory -Force -Path out, dist/zip-stage | Out-Null
           $VersionArgs = @()
           if ($env:COPPERLIT_VERSION) {
             $VersionArgs = @("--file-version", $env:COPPERLIT_VERSION, "--product-version", $env:COPPERLIT_VERSION)
@@ -196,15 +120,15 @@ jobs:
             throw "Windows self-test failed with exit code $($p.ExitCode)"
           }
 
-          Copy-Item out/copperlit-windows-amd64.exe zip-stage/copperlit.exe
+          Copy-Item out/copperlit-windows-amd64.exe dist/zip-stage/copperlit.exe
           @"
           Copperlit for Windows (x64)
 
           1. Run copperlit.exe directly (portable, no installer required).
           2. Fresh installs store data in %APPDATA%\copperlit\tracker.db. Upgrades open the existing database.
           3. Requires Microsoft Edge WebView2 Runtime (built into Windows 11 and modern Windows 10).
-          "@ | Set-Content -Path zip-stage/README.txt -Encoding UTF8
-          Compress-Archive -Path zip-stage/* -DestinationPath out/copperlit-windows-amd64.zip -Force
+          "@ | Set-Content -Path dist/zip-stage/README.txt -Encoding UTF8
+          Compress-Archive -Path dist/zip-stage/* -DestinationPath out/copperlit-windows-amd64.zip -Force
 
       - name: Smoke test Windows source installer
         if: matrix.target == 'windows'

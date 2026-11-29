@@ -54,14 +54,15 @@ type LiveState struct {
 
 type StatePayload struct {
 	LiveState
-	Stats           model.DashboardStats `json:"stats"`
-	StudyTopics     []model.StudyTopic   `json:"studyTopics"`
-	Problems        []model.Problem      `json:"problems"`
-	PlanOrder       string               `json:"planOrder"`
-	ShuffleSeed     string               `json:"shuffleSeed"`
-	LastSyncAt      string               `json:"lastSyncAt"`
-	LastSyncSummary string               `json:"lastSyncSummary"`
-	ServerNowMs     int64                `json:"serverNowMs"`
+	Stats             model.DashboardStats `json:"stats"`
+	StudyTopics       []model.StudyTopic   `json:"studyTopics"`
+	Problems          []model.Problem      `json:"problems"`
+	SessionTombstones []model.Tombstone    `json:"sessionTombstones,omitempty"`
+	PlanOrder         string               `json:"planOrder"`
+	ShuffleSeed       string               `json:"shuffleSeed"`
+	LastSyncAt        string               `json:"lastSyncAt"`
+	LastSyncSummary   string               `json:"lastSyncSummary"`
+	ServerNowMs       int64                `json:"serverNowMs"`
 }
 
 type Backend interface {
@@ -94,7 +95,6 @@ type Server struct {
 	token       string
 	lastErr     string
 	srv         *http.Server
-	listener    net.Listener
 	lastPairURL string
 	cachedQR    string
 }
@@ -151,7 +151,6 @@ func (s *Server) Start(port int, token string) error {
 	}
 	oldSrv := s.srv
 	s.srv = nil
-	s.listener = nil
 	s.running = false
 	s.token = token
 	s.lastPairURL = ""
@@ -187,7 +186,6 @@ func (s *Server) Start(port int, token string) error {
 	}
 
 	s.mu.Lock()
-	s.listener = ln
 	s.srv = httpSrv
 	s.port = actualPort
 	s.running = true
@@ -213,7 +211,6 @@ func (s *Server) Stop() {
 	s.mu.Lock()
 	srv := s.srv
 	s.srv = nil
-	s.listener = nil
 	s.running = false
 	s.lastErr = ""
 	s.mu.Unlock()

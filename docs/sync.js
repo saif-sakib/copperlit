@@ -193,11 +193,8 @@ function snapshotBodySig(snap) {
   return JSON.stringify(n);
 }
 
-function mergeSnapshots(localSnap, remoteSnap, deviceId) {
-  const nowISO = new Date().toISOString();
-  const cutoffMs = Date.now() - 180 * 86400 * 1000;
+function mergeTombstones(local, incoming, cutoffMs = -Infinity) {
   const tombMap = new Map();
-
   const addTomb = (tb) => {
     if (!tb || !tb.entityType || !tb.entityKey) return;
     const ms = tsMs(tb.deletedAt);
@@ -208,8 +205,38 @@ function mergeSnapshots(localSnap, remoteSnap, deviceId) {
       tombMap.set(k, { entityType: tb.entityType, entityKey: tb.entityKey, deletedAt: tb.deletedAt });
     }
   };
-  (localSnap.tombstones || []).forEach(addTomb);
-  (remoteSnap.tombstones || []).forEach(addTomb);
+  (local || []).forEach(addTomb);
+  (incoming || []).forEach(addTomb);
+  return tombMap;
+}
+
+function mergeStudySessions(primary, secondary, tombstones) {
+  const sessions = new Map();
+  for (const source of [primary, secondary]) {
+    for (const session of source || []) {
+      if (!session || (session.minutes || 0) <= 0) continue;
+      const key = sessKey(session);
+      if (tombstones.has('session\x00' + key) || sessions.has(key)) continue;
+      const copy = { ...session };
+      delete copy.id;
+      sessions.set(key, copy);
+    }
+  }
+  return Array.from(sessions.values());
+}
+
+function mergeLANSessionHistory(snapshot, state) {
+  const tombstones = mergeTombstones(snapshot.tombstones, state.sessionTombstones);
+  return {
+    studySessions: mergeStudySessions(state.stats?.recentSessions, snapshot.studySessions, tombstones),
+    tombstones: Array.from(tombstones.values()),
+  };
+}
+
+function mergeSnapshots(localSnap, remoteSnap, deviceId) {
+  const nowISO = new Date().toISOString();
+  const cutoffMs = Date.now() - 180 * 86400 * 1000;
+  const tombMap = mergeTombstones(localSnap.tombstones, remoteSnap.tombstones, cutoffMs);
 
   const localProbSess = new Map(), localTopicSess = new Map();
   const remoteProbSess = new Map(), remoteTopicSess = new Map();
@@ -222,21 +249,7 @@ function mergeSnapshots(localSnap, remoteSnap, deviceId) {
   (localSnap.studySessions || []).forEach((s) => addSum(localProbSess, localTopicSess, s));
   (remoteSnap.studySessions || []).forEach((s) => addSum(remoteProbSess, remoteTopicSess, s));
 
-  const sessMap = new Map();
-  const ingestSess = (s) => {
-    if (!s || (s.minutes || 0) <= 0) return;
-    const mk = sessKey(s);
-    if (tombMap.has('session\x00' + mk)) return;
-    if (!sessMap.has(mk)) {
-      const copy = { ...s };
-      delete copy.id;
-      sessMap.set(mk, copy);
-    }
-  };
-  (localSnap.studySessions || []).forEach(ingestSess);
-  (remoteSnap.studySessions || []).forEach(ingestSess);
-
-  const mergedSessions = Array.from(sessMap.values());
+  const mergedSessions = mergeStudySessions(localSnap.studySessions, remoteSnap.studySessions, tombMap);
   const mergedProbSess = new Map(), mergedTopicSess = new Map();
   mergedSessions.forEach((s) => addSum(mergedProbSess, mergedTopicSess, s));
 
@@ -386,5 +399,6 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizeSnapshot,
     snapshotBodySig,
     mergeSnapshots,
+    mergeLANSessionHistory,
   };
 }

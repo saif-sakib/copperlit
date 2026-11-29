@@ -123,6 +123,14 @@ func TestOfflineSolveAndStudySessionSurviveRetry(t *testing.T) {
 	if err != nil || saved.Status != model.StatusSolved || saved.TimeMinutes != 30 {
 		t.Fatalf("saved problem: %+v, %v", saved, err)
 	}
+	deleted, err := app.PushOfflineBatch(remote.OfflinePushBatch{
+		DeletedSessionClientIDs: []string{batch.Sessions[0].ClientID},
+	})
+	if err != nil || deleted.DeletedSessions != 1 ||
+		len(deleted.State.SessionTombstones) != 1 ||
+		deleted.State.SessionTombstones[0].EntityKey != batch.Sessions[0].ClientID {
+		t.Fatalf("deletion was not included in LAN state: %+v, %v", deleted, err)
+	}
 }
 
 func TestUnavailableRemotePortDoesNotSaveBrokenConfiguration(t *testing.T) {

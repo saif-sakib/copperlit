@@ -79,6 +79,10 @@ function readStorage(key) {
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
+function emptyTimer() {
+  return { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' };
+}
+
 function loadDB() {
   let d = null;
   try { d = JSON.parse(readStorage(DB_KEY) || 'null'); } catch {}
@@ -110,7 +114,7 @@ function loadDB() {
         tombstones: [],
       },
       pendingLanQueue: { topics: [], sessions: [], problemStatuses: [], deletedSessionClientIds: [] },
-      localTimer: { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' },
+      localTimer: emptyTimer(),
     };
   }
   d.snapshot = d.snapshot || {};
@@ -120,7 +124,7 @@ function loadDB() {
   d.snapshot.tombstones = Array.isArray(d.snapshot.tombstones) ? d.snapshot.tombstones : [];
   d.snapshot.settings = d.snapshot.settings || { goalStudyMin: 120, goalDay: 2, planOrder: 'newest', shuffleSeed: '', updatedAt: '' };
   d.pendingLanQueue = d.pendingLanQueue || { topics: [], sessions: [], problemStatuses: [], deletedSessionClientIds: [] };
-  d.localTimer = d.localTimer || { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' };
+  d.localTimer = d.localTimer || emptyTimer();
   if (typeof d.localTimer.rev !== 'number' || Number.isNaN(d.localTimer.rev)) d.localTimer.rev = 0;
   if (typeof d.localTimer.updatedAt !== 'string') d.localTimer.updatedAt = '';
   if (typeof d.localTimer.updatedBy !== 'string') d.localTimer.updatedBy = '';
@@ -403,8 +407,7 @@ async function syncCloudNow(opts = {}) {
     if (localChanged) {
       db.snapshot = merged;
       if (!timersEqual(merged.timerState, db.localTimer)) {
-        db.localTimer = merged.timerState ? { ...merged.timerState } :
-          { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' };
+        db.localTimer = merged.timerState ? { ...merged.timerState } : emptyTimer();
       }
       db.maxTimerRev = Math.max(db.maxTimerRev || 0, merged.timerState?.rev || 0);
       ensureDefaultTimerTarget();
@@ -499,8 +502,7 @@ function cacheLANTimer(st) {
   const norm = normalizeTimerObj(st.timerState);
   if (timersEqual(db.snapshot.timerState, norm)) return;
   db.snapshot.timerState = norm;
-  db.localTimer = norm ? { ...norm } :
-    { kind: 'topic', key: '', mode: 'up', limitMin: 30, elapsedMs: 0, startedAt: null, rev: 0, updatedAt: '', updatedBy: '' };
+  db.localTimer = norm ? { ...norm } : emptyTimer();
   db.maxTimerRev = Math.max(db.maxTimerRev || 0, norm?.rev || 0);
   saveDB();
 }
@@ -517,15 +519,11 @@ function cacheLANState(st) {
     const problems = new Map(local.problems.map((problem) => [problem.key, problem]));
     st.problems.forEach((problem) => problems.set(problem.key, problem));
     local.problems = Array.from(problems.values());
-
-    const sessions = new Map(local.studySessions.map((session) => [sessKey(session), session]));
-    (st.stats?.recentSessions || []).forEach((session) => sessions.set(sessKey(session), session));
-    local.studySessions = Array.from(sessions.values());
   } else {
     local.studyTopics = st.studyTopics;
     local.problems = st.problems;
-    if (st.stats?.recentSessions) local.studySessions = st.stats.recentSessions;
   }
+  Object.assign(local, mergeLANSessionHistory(local, st));
   if (st.stats?.goalStudyMin) local.settings.goalStudyMin = st.stats.goalStudyMin;
   if (st.planOrder) local.settings.planOrder = st.planOrder;
   if (typeof st.shuffleSeed === 'string') local.settings.shuffleSeed = st.shuffleSeed;

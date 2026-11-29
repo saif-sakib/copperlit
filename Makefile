@@ -1,4 +1,4 @@
-.PHONY: build build-windows frontend test test-cross sync-pwa check-pwa install uninstall clean
+.PHONY: all build build-windows frontend test test-cross test-pwa sync-pwa check-pwa install uninstall clean
 
 BINARY := desktop/build/bin/copperlit
 WEBKIT_TAG := $(shell pkg-config --exists webkit2gtk-4.1 2>/dev/null && echo ",webkit2_41")
@@ -18,28 +18,33 @@ check-pwa:
 	for f in $(PWA_FILES); do diff -u "docs/$$f" "desktop/internal/remote/pwa/$$f" || exit; done
 
 frontend:
-	cd desktop/frontend && ([ -d node_modules ] || npm ci) && npx tsc --noEmit && npm run build
+	cd desktop/frontend && npm ci && npm run typecheck && npm run build
 
-build: sync-pwa frontend
+build: check-pwa frontend
 	mkdir -p desktop/build/bin
 	cd desktop && go build -tags "$(BUILD_TAGS)" -ldflags="$(LDFLAGS)" -o build/bin/copperlit .
 
-build-windows: sync-pwa frontend
+build-windows: check-pwa frontend
 	mkdir -p desktop/dist
-	cd desktop && go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --arch amd64,arm64
-	cd desktop && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o dist/copperlit-windows-amd64.exe .
-	cd desktop && CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o dist/copperlit-windows-arm64.exe .
-	rm -f desktop/rsrc_windows_*.syso
+	set -e; cd desktop; \
+		trap 'rm -f rsrc_windows_amd64.syso rsrc_windows_arm64.syso' EXIT; \
+		go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --arch amd64,arm64; \
+		for arch in amd64 arm64; do \
+			CGO_ENABLED=0 GOOS=windows GOARCH=$$arch go build -tags "desktop,production" \
+				-ldflags="-s -w -H=windowsgui" -o "dist/copperlit-windows-$$arch.exe" .; \
+		done
 
-test: check-pwa frontend
-	cd desktop && go test ./...
+test-pwa: check-pwa
 	for f in docs/*.js; do node --check "$$f" || exit; done
+	node --test tests/mobile-sync.test.cjs
 
-test-cross: test
+test: frontend test-pwa
+	cd desktop && go test ./...
+
+test-cross: test build-windows
 	cd desktop && go vet ./...
 	cd desktop && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
 	cd desktop && CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet ./...
-	$(MAKE) build-windows
 
 install:
 	./install.sh --from-source
@@ -54,4 +59,4 @@ uninstall:
 	@echo "Uninstalled copperlit from ~/.local."
 
 clean:
-	rm -rf desktop/build/bin desktop/dist desktop/frontend/dist desktop/rsrc_windows_*.syso
+	rm -rf desktop/build/bin desktop/dist desktop/out desktop/frontend/dist desktop/rsrc_windows_*.syso
