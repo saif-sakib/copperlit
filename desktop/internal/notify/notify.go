@@ -16,6 +16,10 @@ func Send(title, body string) {
 	sendPlatform(title, body)
 }
 
+func PlaySound(kind SoundKind) bool {
+	return playSoundPlatform(kind)
+}
+
 func PlayAlertSound() {
-	playAlertSoundPlatform()
+	_ = PlaySound(SoundOvertime)
 }

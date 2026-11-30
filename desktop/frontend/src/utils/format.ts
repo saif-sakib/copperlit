@@ -121,38 +121,3 @@ export function unlockAudioContext() {
     // ignore if unavailable
   }
 }
-
-export function playChime(enabled: boolean) {
-  if (!enabled) return;
-  const ac = getSharedAudioContext();
-  if (!ac) return;
-  const schedule = () => {
-    try {
-      [0, 0.26, 0.52].forEach((offset) => {
-        const osc = ac.createOscillator();
-        const gain = ac.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = 880;
-        osc.connect(gain);
-        gain.connect(ac.destination);
-        const t = ac.currentTime + offset;
-        gain.gain.setValueAtTime(0.0001, t);
-        gain.gain.exponentialRampToValueAtTime(0.32, t + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
-        osc.start(t);
-        osc.stop(t + 0.24);
-      });
-    } catch {
-      // ignore
-    }
-  };
-  try {
-    if (ac.state === 'suspended') {
-      void ac.resume().then(schedule).catch(() => {});
-    } else {
-      schedule();
-    }
-  } catch {
-    // ignore
-  }
-}

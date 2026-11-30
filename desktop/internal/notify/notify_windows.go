@@ -24,6 +24,7 @@ var (
 const (
 	sndAsync       = 0x0001
 	sndNoDefault   = 0x0002
+	sndMemory      = 0x0004
 	sndAlias       = 0x00010000
 	mbIconAsterisk = 0x00000040
 )
@@ -54,7 +55,20 @@ func sendPlatform(title, body string) {
 	}()
 }
 
-func playAlertSoundPlatform() {
+func playSoundPlatform(kind SoundKind) bool {
+	if wav := wavBytes(kind); len(wav) > 0 {
+		if err := procPlaySound.Find(); err == nil {
+			r, _, _ := procPlaySound.Call(
+				uintptr(unsafe.Pointer(&wav[0])),
+				0,
+				uintptr(sndMemory|sndAsync|sndNoDefault),
+			)
+			runtime.KeepAlive(wav)
+			if r != 0 {
+				return true
+			}
+		}
+	}
 	if alias, err := windows.UTF16PtrFromString("SystemNotification"); err == nil {
 		if err := procPlaySound.Find(); err == nil {
 			r, _, _ := procPlaySound.Call(
@@ -63,11 +77,13 @@ func playAlertSoundPlatform() {
 				uintptr(sndAlias|sndAsync|sndNoDefault),
 			)
 			if r != 0 {
-				return
+				return true
 			}
 		}
 	}
 	if err := procMessageBeep.Find(); err == nil {
-		_, _, _ = procMessageBeep.Call(uintptr(mbIconAsterisk))
+		r, _, _ := procMessageBeep.Call(uintptr(mbIconAsterisk))
+		return r != 0
 	}
+	return false
 }

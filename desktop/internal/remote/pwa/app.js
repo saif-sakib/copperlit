@@ -110,36 +110,74 @@ function scheduleMobileTone(ac, freq, offsetSec, durationSec, peakGain, type) {
   osc.stop(start + durationSec + 0.02);
 }
 
-function playMobileFanfare(grand) {
+function runMobileAudio(fn) {
   const ac = getMobileAudioContext();
   if (!ac) return;
-  const run = () => {
-    try {
-      if (grand) {
-        scheduleMobileTone(ac, 523.25, 0.0, 0.18, 0.15, 'triangle');
-        scheduleMobileTone(ac, 659.25, 0.08, 0.18, 0.15, 'triangle');
-        scheduleMobileTone(ac, 783.99, 0.16, 0.18, 0.16, 'triangle');
-        scheduleMobileTone(ac, 987.77, 0.24, 0.2, 0.16, 'triangle');
-        scheduleMobileTone(ac, 261.63, 0.34, 0.82, 0.1, 'sine');
-        scheduleMobileTone(ac, 392.0, 0.34, 0.82, 0.09, 'sine');
-        scheduleMobileTone(ac, 1046.5, 0.34, 0.9, 0.21, 'triangle');
-        scheduleMobileTone(ac, 1318.51, 0.36, 0.86, 0.1, 'sine');
-        scheduleMobileTone(ac, 1567.98, 0.38, 0.88, 0.08, 'sine');
-        scheduleMobileTone(ac, 2093.0, 0.48, 0.72, 0.045, 'sine');
-      } else {
-        scheduleMobileTone(ac, 523.25, 0.0, 0.24, 0.16, 'triangle');
-        scheduleMobileTone(ac, 659.25, 0.09, 0.24, 0.16, 'triangle');
-        scheduleMobileTone(ac, 783.99, 0.18, 0.26, 0.17, 'triangle');
-        scheduleMobileTone(ac, 1046.5, 0.28, 0.58, 0.21, 'triangle');
-        scheduleMobileTone(ac, 1318.51, 0.31, 0.5, 0.08, 'sine');
-        scheduleMobileTone(ac, 1567.98, 0.35, 0.52, 0.06, 'sine');
-      }
-    } catch {}
+  const invoke = () => {
+    try { fn(ac); } catch {}
   };
   try {
-    if (ac.state === 'suspended') void ac.resume().then(run).catch(() => {});
-    else run();
+    if (ac.state === 'suspended') void ac.resume().then(invoke).catch(() => {});
+    else invoke();
   } catch {}
+}
+
+function playMobileFanfare(grand) {
+  runMobileAudio((ac) => {
+    if (grand) {
+      scheduleMobileTone(ac, 523.25, 0.0, 0.18, 0.15, 'triangle');
+      scheduleMobileTone(ac, 659.25, 0.08, 0.18, 0.15, 'triangle');
+      scheduleMobileTone(ac, 783.99, 0.16, 0.18, 0.16, 'triangle');
+      scheduleMobileTone(ac, 987.77, 0.24, 0.2, 0.16, 'triangle');
+      scheduleMobileTone(ac, 261.63, 0.34, 0.82, 0.1, 'sine');
+      scheduleMobileTone(ac, 392.0, 0.34, 0.82, 0.09, 'sine');
+      scheduleMobileTone(ac, 1046.5, 0.34, 0.9, 0.21, 'triangle');
+      scheduleMobileTone(ac, 1318.51, 0.36, 0.86, 0.1, 'sine');
+      scheduleMobileTone(ac, 1567.98, 0.38, 0.88, 0.08, 'sine');
+      scheduleMobileTone(ac, 2093.0, 0.48, 0.72, 0.045, 'sine');
+    } else {
+      scheduleMobileTone(ac, 523.25, 0.0, 0.24, 0.16, 'triangle');
+      scheduleMobileTone(ac, 659.25, 0.09, 0.24, 0.16, 'triangle');
+      scheduleMobileTone(ac, 783.99, 0.18, 0.26, 0.17, 'triangle');
+      scheduleMobileTone(ac, 1046.5, 0.28, 0.58, 0.21, 'triangle');
+      scheduleMobileTone(ac, 1318.51, 0.31, 0.5, 0.08, 'sine');
+      scheduleMobileTone(ac, 1567.98, 0.35, 0.52, 0.06, 'sine');
+    }
+  });
+}
+
+function playMobileOvertimeChime() {
+  if (db.celebrationsEnabled === false) return;
+  runMobileAudio((ac) => {
+    scheduleMobileTone(ac, 329.63, 0.0, 0.5, 0.11, 'sine');
+    scheduleMobileTone(ac, 659.25, 0.0, 0.34, 0.18, 'triangle');
+    scheduleMobileTone(ac, 830.61, 0.11, 0.34, 0.18, 'triangle');
+    scheduleMobileTone(ac, 987.77, 0.22, 0.38, 0.19, 'triangle');
+    scheduleMobileTone(ac, 1318.51, 0.25, 0.36, 0.08, 'sine');
+    scheduleMobileTone(ac, 659.25, 0.56, 0.66, 0.11, 'sine');
+    scheduleMobileTone(ac, 987.77, 0.56, 0.66, 0.18, 'triangle');
+    scheduleMobileTone(ac, 1318.51, 0.56, 0.66, 0.11, 'sine');
+  });
+}
+
+const MOBILE_CUE_NOTES = {
+  start: [[659.25, 0.0, 0.11, 0.11, 'sine'], [880.0, 0.07, 0.16, 0.12, 'sine']],
+  pause: [[880.0, 0.0, 0.11, 0.1, 'sine'], [659.25, 0.07, 0.16, 0.1, 'sine']],
+  reset: [[587.33, 0.0, 0.09, 0.085, 'sine'], [493.88, 0.06, 0.12, 0.085, 'sine']],
+  save: [[783.99, 0.0, 0.13, 0.12, 'triangle'], [1046.5, 0.09, 0.22, 0.13, 'sine']],
+  status: [[739.99, 0.0, 0.095, 0.085, 'sine']],
+  task: [[880.0, 0.0, 0.12, 0.12, 'triangle'], [1174.66, 0.08, 0.22, 0.13, 'sine']],
+};
+
+function playMobileCue(cue) {
+  if (db.celebrationsEnabled === false) return;
+  const notes = MOBILE_CUE_NOTES[cue];
+  if (!notes) return;
+  runMobileAudio((ac) => {
+    for (const [freq, offset, dur, gain, wave] of notes) {
+      scheduleMobileTone(ac, freq, offset, dur, gain, wave);
+    }
+  });
 }
 
 let confettiAnimId = 0;
@@ -377,6 +415,10 @@ let lanPollTimeout;
 let phoneRoutineKey = '';
 let phoneRoutineRequest = '';
 let clockTimeout;
+const OVERTIME_REMINDER_MS = 30 * 60000;
+let overtimeAlarmTimeout = 0;
+let overtimeNotifiedSig = '';
+let overtimeAlertBucket = 0;
 let cloudDirty = true;
 let activeTab = 'timer';
 let queueFilter = 'active';
@@ -1107,10 +1149,74 @@ function renderClock(snap = currentTimerSnap()) {
   else { badge.textContent = '○ READY'; badge.className = 'badge'; }
 }
 
+function mobileOvertimeBucket(totalMs, limitMs) {
+  if (totalMs < limitMs) return 0;
+  return 1 + Math.floor((totalMs - limitMs) / OVERTIME_REMINDER_MS);
+}
+
+function triggerMobileOvertimeAlert(snap, bucket, overMin) {
+  playMobileOvertimeChime();
+  if (db.celebrationsEnabled !== false && typeof navigator !== 'undefined' && navigator.vibrate) {
+    try { navigator.vibrate([120, 80, 120]); } catch {}
+  }
+  if (bucket >= 2) {
+    const overLabel = fmtDur(overMin);
+    showToast(snap.problemName ? `${snap.problemName} — +${overLabel} in overtime` : `+${overLabel} in overtime — still running`);
+  } else {
+    showToast(snap.problemName ? `${snap.problemName} — now counting overtime` : 'Countdown finished — now counting overtime');
+  }
+}
+
+function scheduleMobileOvertimeWatch(snap = currentTimerSnap()) {
+  clearTimeout(overtimeAlarmTimeout);
+  overtimeAlarmTimeout = 0;
+  if (!snap.key || snap.mode !== 'down') {
+    overtimeNotifiedSig = '';
+    overtimeAlertBucket = 0;
+    return;
+  }
+  const sig = `${snap.kind}:${snap.key}:${snap.limitMin}`;
+  const limitMs = (snap.limitMin || 30) * 60000;
+  const bucket = mobileOvertimeBucket(snap.totalMs, limitMs);
+
+  if (sig !== overtimeNotifiedSig) {
+    overtimeNotifiedSig = sig;
+    overtimeAlertBucket = bucket;
+    if (snap.running && !document.hidden && bucket >= 1 && ((snap.totalMs - limitMs) % OVERTIME_REMINDER_MS) < 5000) {
+      triggerMobileOvertimeAlert(snap, bucket, Math.floor((snap.totalMs - limitMs) / 60000));
+    }
+  } else if (snap.totalMs < limitMs) {
+    overtimeAlertBucket = 0;
+  }
+
+  if (!snap.running || document.hidden) return;
+
+  if (bucket > overtimeAlertBucket) {
+    overtimeAlertBucket = bucket;
+    triggerMobileOvertimeAlert(snap, bucket, Math.floor((snap.totalMs - limitMs) / 60000));
+  }
+
+  const nextBucket = Math.max(1, overtimeAlertBucket + 1);
+  const nextAlertTotalMs = limitMs + (nextBucket - 1) * OVERTIME_REMINDER_MS;
+  const delayMs = nextAlertTotalMs - snap.totalMs;
+  overtimeAlarmTimeout = setTimeout(() => {
+    const cur = currentTimerSnap();
+    if (!cur.running || cur.mode !== 'down' || cur.key !== snap.key) return;
+    if (`${cur.kind}:${cur.key}:${cur.limitMin}` !== sig) return;
+    const curBucket = mobileOvertimeBucket(cur.totalMs, limitMs);
+    if (curBucket > overtimeAlertBucket) {
+      overtimeAlertBucket = curBucket;
+      triggerMobileOvertimeAlert(cur, curBucket, Math.floor((cur.totalMs - limitMs) / 60000));
+    }
+    scheduleMobileOvertimeWatch(cur);
+  }, Math.max(25, Math.min(delayMs + 25, 2147483640)));
+}
+
 function renderAll() {
   if (!db.setupDismissed) {
     $('setup-screen').classList.remove('hidden');
     $('main-app').classList.add('hidden');
+    clearTimeout(overtimeAlarmTimeout);
     return;
   }
   $('setup-screen').classList.add('hidden');
@@ -1118,6 +1224,7 @@ function renderAll() {
 
   updateConnPill();
   clearTimeout(clockTimeout);
+  scheduleMobileOvertimeWatch();
   if (activeTab === 'timer') renderTimer();
   else if (activeTab === 'today') renderToday();
   else if (activeTab === 'queue') renderQueue();
@@ -1226,10 +1333,12 @@ function renderPhoneRoutine(plan) {
       await pollLAN();
       if (openTimer) switchTab('timer');
       else await refreshPhoneRoutine();
+      return true;
     } catch (error) {
       showToast(error.message);
       phoneRoutineKey = '';
       await refreshPhoneRoutine();
+      return false;
     } finally {
       control.disabled = false;
     }
@@ -1266,7 +1375,12 @@ function renderPhoneRoutine(plan) {
       check.type = 'checkbox';
       check.checked = done;
       check.setAttribute('aria-label', item.title);
-      check.onchange = () => run('/api/routine/check-in', { goalId: item.id, date: plan.date, action: check.checked ? 'done' : '' }, check);
+      check.onchange = async () => {
+        unlockMobileAudio();
+        const markingDone = check.checked;
+        const ok = await run('/api/routine/check-in', { goalId: item.id, date: plan.date, action: markingDone ? 'done' : '' }, check);
+        if (ok && markingDone) playMobileCue('task');
+      };
       row.prepend(check);
     } else if (!done && !item.skipped && !item.missingTarget) {
       const key = item.kind === 'solves' ? nextProblem?.key : item.refKey;
@@ -1538,6 +1652,7 @@ function cycleProblemStatus(p) {
   if (!wasSolved && next === 'Solved' && db.celebrationsEnabled !== false) {
     celebrateSolvedMobile([{ key: p.key, name: p.name, rating: p.rating, timeMinutes: p.timeMinutes }], 0);
   } else {
+    if (next !== 'Solved') playMobileCue('status');
     showToast(`${p.name} → ${next}`);
   }
 }
@@ -1621,11 +1736,14 @@ $('setup-lan-btn').onclick = () => {
 };
 
 async function setTimerOption(option, value) {
+  unlockMobileAudio();
+  const prevMode = currentTimerSnap().mode;
   if (isUsingLiveLAN()) {
     const endpoint = option === 'mode' ? 'mode' : 'limit';
     try {
       await lanFetch('/api/timer/' + endpoint, { method: 'POST', body: JSON.stringify({ [option]: value }) });
       await pollLAN();
+      if (option === 'mode' && prevMode !== value) playMobileCue('status');
     } catch (error) {
       showToast(error.message);
     }
@@ -1633,6 +1751,7 @@ async function setTimerOption(option, value) {
     db.localTimer[option] = value;
     touchLocalTimer();
     renderAll();
+    if (option === 'mode' && prevMode !== value) playMobileCue('status');
   }
 }
 $('mode-up').onclick = () => setTimerOption('mode', 'up');
@@ -1642,8 +1761,13 @@ document.querySelectorAll('.preset').forEach((button) => {
 });
 
 $('btn-toggle').onclick = async () => {
+  unlockMobileAudio();
   if (isUsingLiveLAN()) {
-    try { await lanFetch('/api/timer/toggle', { method: 'POST' }); await pollLAN(); } catch (e) { showToast(e.message); }
+    try {
+      await lanFetch('/api/timer/toggle', { method: 'POST' });
+      await pollLAN();
+      playMobileCue(currentTimerSnap().running ? 'start' : 'pause');
+    } catch (e) { showToast(e.message); }
   } else {
     const lt = db.localTimer;
     if (!lt.key) return showToast('Select a topic or problem first');
@@ -1667,15 +1791,23 @@ $('btn-toggle').onclick = async () => {
       }
     }
     touchLocalTimer(); renderAll();
+    playMobileCue(lt.startedAt ? 'start' : 'pause');
   }
 };
 
 $('btn-reset').onclick = async () => {
+  unlockMobileAudio();
+  const hadTime = currentTimerSnap().running || currentTimerSnap().totalMs > 0;
   if (isUsingLiveLAN()) {
-    try { await lanFetch('/api/timer/reset', { method: 'POST' }); await pollLAN(); } catch (e) { showToast(e.message); }
+    try {
+      await lanFetch('/api/timer/reset', { method: 'POST' });
+      await pollLAN();
+      if (hadTime) playMobileCue('reset');
+    } catch (e) { showToast(e.message); }
   } else {
     db.localTimer.elapsedMs = 0; db.localTimer.startedAt = null;
     touchLocalTimer(); renderAll();
+    if (hadTime) playMobileCue('reset');
   }
 };
 
@@ -1697,6 +1829,7 @@ async function saveCurrentTimer(markSolved) {
           timeMinutes: res.totalMinutes || 0,
         }], res.minutesSaved || 0);
       } else {
+        playMobileCue('save');
         showToast(res.markedSolved ? `Solved! ${res.title}` : `Saved +${res.minutesSaved}m (${res.title})`);
       }
     } catch (e) { showToast(e.message); }
@@ -1731,6 +1864,7 @@ async function saveCurrentTimer(markSolved) {
       timeMinutes: (prevProb?.timeMinutes || 0) + mins,
     }], mins);
   } else {
+    playMobileCue('save');
     showToast(markSolved ? `Solved! ${snap.problemName}` : `Saved +${mins}m (${snap.problemName})`);
   }
 }
@@ -1778,6 +1912,7 @@ $('btn-quick-log-toggle').onclick = () => {
 $('ql-target').onchange = () => $('ql-custom').classList.toggle('hidden', $('ql-target').value !== '__custom__');
 document.querySelectorAll('.ql-chip').forEach((b) => { b.onclick = () => { $('ql-min').value = b.dataset.m; }; });
 $('ql-submit').onclick = () => {
+  unlockMobileAudio();
   const sel = $('ql-target').value;
   const mins = Number($('ql-min').value) || 0;
   const studyDate = $('ql-date').value || todayISO();
@@ -1805,6 +1940,7 @@ $('ql-submit').onclick = () => {
   $('quick-log-box').classList.add('hidden');
   renderAll();
   if (lanOnline) void pollLAN();
+  playMobileCue('save');
   showToast(`Logged ${fmtDur(sess.minutes)} on ${sess.title}`);
 };
 
@@ -1981,6 +2117,7 @@ document.addEventListener('visibilitychange', () => {
     }
   } else {
     clearTimeout(clockTimeout);
+    clearTimeout(overtimeAlarmTimeout);
   }
 });
 

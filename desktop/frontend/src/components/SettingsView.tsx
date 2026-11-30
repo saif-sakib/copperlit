@@ -16,6 +16,7 @@ export function SettingsView({
   onOpenRemote,
   onSyncCloud,
   onPreviewCelebration,
+  onPreviewOvertimeSound,
   notifyToast,
 }: {
   settings: Settings;
@@ -30,6 +31,7 @@ export function SettingsView({
   onOpenRemote: () => void;
   onSyncCloud: () => Promise<void>;
   onPreviewCelebration: (soundEnabled: boolean) => void;
+  onPreviewOvertimeSound: () => void;
   notifyToast: (msg: string, kind?: 'info' | 'ok' | 'err', title?: string) => void;
 }) {
   const [form, setForm] = useState<Settings>(settings);
@@ -407,9 +409,18 @@ export function SettingsView({
             <div class="toggle-row">
               <div>
                 <div class="field-label">Sound effects</div>
-                <div class="field-help">Play a chime when countdown finishes and a victory fanfare when a problem is solved.</div>
+                <div class="field-help">Play resonant chimes on countdown overtime (and every 30m in overtime), subtle cues on timer &amp; status changes, and a victory fanfare on solves.</div>
               </div>
-              <input type="checkbox" checked={form.soundEnabled} onChange={(e) => set('soundEnabled', (e.target as HTMLInputElement).checked)} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                <button
+                  type="button"
+                  class="btn sm"
+                  onClick={onPreviewOvertimeSound}
+                >
+                  🔔 Test Chime
+                </button>
+                <input type="checkbox" checked={form.soundEnabled} onChange={(e) => set('soundEnabled', (e.target as HTMLInputElement).checked)} />
+              </div>
             </div>
             <div class="toggle-row">
               <div>

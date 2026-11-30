@@ -91,29 +91,50 @@ func (a *App) timerLoop() {
 		case <-a.timerWake:
 			updateTicker()
 		case <-tick:
-			justTriggered, snap := a.timerEngine.CheckOvertime(a.syncedNow())
+			fired, isReminder, overtimeMin, snap := a.timerEngine.CheckOvertimeAlert(a.syncedNow())
 			if !snap.Running {
 				updateTicker()
 				continue
 			}
 			pulse = !pulse
-			if justTriggered {
+			if fired {
 				cfg, err := a.store.GetSettings()
 				title := "Timer Finished"
 				body := "Countdown complete — now counting overtime."
-				if snap.ProblemName != "" {
+				if isReminder {
+					overLabel := formatOvertimeDuration(overtimeMin)
+					title = fmt.Sprintf("Overtime Reminder (+%s)", overLabel)
+					body = fmt.Sprintf("%s in overtime — still running.", overLabel)
+					if snap.ProblemName != "" {
+						body = fmt.Sprintf("%s — %s in overtime.", snap.ProblemName, overLabel)
+					}
+				} else if snap.ProblemName != "" {
 					body = snap.ProblemName + " — now counting overtime."
 				}
 				if err != nil || cfg.NotificationsEnabled {
 					notify.Send(title, body)
 				}
+				nativePlayed := false
 				if err != nil || cfg.SoundEnabled {
-					notify.PlayAlertSound()
+					nativePlayed = notify.PlaySound(notify.SoundOvertime)
 				}
-				a.emitUI("timer:overtime", snap)
+				a.emitUI("timer:overtime", snap, nativePlayed, overtimeMin)
 			}
 			a.trayCtrl.Update(snap, !a.isWindowHidden(), pulse)
 		}
+	}
+}
+
+func formatOvertimeDuration(mins int) string {
+	h := mins / 60
+	rem := mins % 60
+	switch {
+	case h == 0:
+		return fmt.Sprintf("%dm", mins)
+	case rem == 0:
+		return fmt.Sprintf("%dh", h)
+	default:
+		return fmt.Sprintf("%dh %dm", h, rem)
 	}
 }
 
@@ -178,7 +199,17 @@ func (a *App) toggleTimerAt(now time.Time) model.TimerSnapshot {
 		}
 	}
 	a.touchAndSaveTimerState()
-	return a.emitTimerSnapshot()
+	snap := a.emitTimerSnapshot()
+	if key != "" && a.isWindowHidden() {
+		if cfg, err := a.store.GetSettings(); err == nil && cfg.SoundEnabled {
+			if running {
+				notify.PlaySound(notify.SoundStart)
+			} else {
+				notify.PlaySound(notify.SoundPause)
+			}
+		}
+	}
+	return snap
 }
 
 func (a *App) TimerReset() model.TimerSnapshot {

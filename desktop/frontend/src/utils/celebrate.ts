@@ -123,35 +123,16 @@ function scheduleTone(
   osc.stop(end + 0.02);
 }
 
-export function playSolveFanfare(enabled: boolean, grand = false): void {
+export type SoundCue = 'start' | 'pause' | 'reset' | 'save' | 'status' | 'task' | 'sync';
+
+function runWithAudio(enabled: boolean, fn: (ac: AudioContext) => void): void {
   if (!enabled) return;
   const ac = getSharedAudioContext();
   if (!ac) return;
 
-  const run = () => {
+  const invoke = () => {
     try {
-      if (grand) {
-        // Ascending C major 7th arpeggio into warm C-major victory chord + sparkle bell
-        scheduleTone(ac, 523.25, 0.0, 0.18, 0.15, 'triangle'); // C5
-        scheduleTone(ac, 659.25, 0.08, 0.18, 0.15, 'triangle'); // E5
-        scheduleTone(ac, 783.99, 0.16, 0.18, 0.16, 'triangle'); // G5
-        scheduleTone(ac, 987.77, 0.24, 0.2, 0.16, 'triangle'); // B5
-
-        scheduleTone(ac, 261.63, 0.34, 0.82, 0.1, 'sine'); // C4 warmth
-        scheduleTone(ac, 392.0, 0.34, 0.82, 0.09, 'sine'); // G4 warmth
-        scheduleTone(ac, 1046.5, 0.34, 0.9, 0.21, 'triangle'); // C6 lead
-        scheduleTone(ac, 1318.51, 0.36, 0.86, 0.1, 'sine'); // E6 shimmer
-        scheduleTone(ac, 1567.98, 0.38, 0.88, 0.08, 'sine'); // G6 shimmer
-        scheduleTone(ac, 2093.0, 0.48, 0.72, 0.045, 'sine'); // C7 sparkle
-      } else {
-        // Crisp uplifting C5 -> E5 -> G5 -> C6 victory fanfare
-        scheduleTone(ac, 523.25, 0.0, 0.24, 0.16, 'triangle'); // C5
-        scheduleTone(ac, 659.25, 0.09, 0.24, 0.16, 'triangle'); // E5
-        scheduleTone(ac, 783.99, 0.18, 0.26, 0.17, 'triangle'); // G5
-        scheduleTone(ac, 1046.5, 0.28, 0.58, 0.21, 'triangle'); // C6
-        scheduleTone(ac, 1318.51, 0.31, 0.5, 0.08, 'sine'); // E6 harmonic
-        scheduleTone(ac, 1567.98, 0.35, 0.52, 0.06, 'sine'); // G6 harmonic
-      }
+      fn(ac);
     } catch {
       // ignore synthesis errors
     }
@@ -159,11 +140,92 @@ export function playSolveFanfare(enabled: boolean, grand = false): void {
 
   try {
     if (ac.state === 'suspended') {
-      void ac.resume().then(run).catch(() => {});
+      void ac.resume().then(invoke).catch(() => {});
     } else {
-      run();
+      invoke();
     }
   } catch {
     // ignore
   }
+}
+
+export function playSolveFanfare(enabled: boolean, grand = false): void {
+  runWithAudio(enabled, (ac) => {
+    if (grand) {
+      // Ascending C major 7th arpeggio into warm C-major victory chord + sparkle bell
+      scheduleTone(ac, 523.25, 0.0, 0.18, 0.15, 'triangle'); // C5
+      scheduleTone(ac, 659.25, 0.08, 0.18, 0.15, 'triangle'); // E5
+      scheduleTone(ac, 783.99, 0.16, 0.18, 0.16, 'triangle'); // G5
+      scheduleTone(ac, 987.77, 0.24, 0.2, 0.16, 'triangle'); // B5
+
+      scheduleTone(ac, 261.63, 0.34, 0.82, 0.1, 'sine'); // C4 warmth
+      scheduleTone(ac, 392.0, 0.34, 0.82, 0.09, 'sine'); // G4 warmth
+      scheduleTone(ac, 1046.5, 0.34, 0.9, 0.21, 'triangle'); // C6 lead
+      scheduleTone(ac, 1318.51, 0.36, 0.86, 0.1, 'sine'); // E6 shimmer
+      scheduleTone(ac, 1567.98, 0.38, 0.88, 0.08, 'sine'); // G6 shimmer
+      scheduleTone(ac, 2093.0, 0.48, 0.72, 0.045, 'sine'); // C7 sparkle
+    } else {
+      // Crisp uplifting C5 -> E5 -> G5 -> C6 victory fanfare
+      scheduleTone(ac, 523.25, 0.0, 0.24, 0.16, 'triangle'); // C5
+      scheduleTone(ac, 659.25, 0.09, 0.24, 0.16, 'triangle'); // E5
+      scheduleTone(ac, 783.99, 0.18, 0.26, 0.17, 'triangle'); // G5
+      scheduleTone(ac, 1046.5, 0.28, 0.58, 0.21, 'triangle'); // C6
+      scheduleTone(ac, 1318.51, 0.31, 0.5, 0.08, 'sine'); // E6 harmonic
+      scheduleTone(ac, 1567.98, 0.35, 0.52, 0.06, 'sine'); // G6 harmonic
+    }
+  });
+}
+
+export function playOvertimeChime(enabled: boolean): void {
+  runWithAudio(enabled, (ac) => {
+    // Cool, resonant dual-phrase E-major bell chime (~1.25s)
+    scheduleTone(ac, 329.63, 0.0, 0.5, 0.11, 'sine'); // E4 warmth
+    scheduleTone(ac, 659.25, 0.0, 0.34, 0.18, 'triangle'); // E5
+    scheduleTone(ac, 830.61, 0.11, 0.34, 0.18, 'triangle'); // G#5
+    scheduleTone(ac, 987.77, 0.22, 0.38, 0.19, 'triangle'); // B5
+    scheduleTone(ac, 1318.51, 0.25, 0.36, 0.08, 'sine'); // E6 shimmer
+
+    scheduleTone(ac, 659.25, 0.56, 0.66, 0.11, 'sine'); // E5 bell body
+    scheduleTone(ac, 987.77, 0.56, 0.66, 0.18, 'triangle'); // B5 bell chord
+    scheduleTone(ac, 1318.51, 0.56, 0.66, 0.11, 'sine'); // E6 bell shimmer
+  });
+}
+
+const CUE_NOTES: Record<SoundCue, [number, number, number, number, OscillatorType][]> = {
+  start: [
+    [659.25, 0.0, 0.11, 0.11, 'sine'],
+    [880.0, 0.07, 0.16, 0.12, 'sine'],
+  ],
+  pause: [
+    [880.0, 0.0, 0.11, 0.1, 'sine'],
+    [659.25, 0.07, 0.16, 0.1, 'sine'],
+  ],
+  reset: [
+    [587.33, 0.0, 0.09, 0.085, 'sine'],
+    [493.88, 0.06, 0.12, 0.085, 'sine'],
+  ],
+  save: [
+    [783.99, 0.0, 0.13, 0.12, 'triangle'],
+    [1046.5, 0.09, 0.22, 0.13, 'sine'],
+  ],
+  status: [
+    [739.99, 0.0, 0.095, 0.085, 'sine'],
+  ],
+  task: [
+    [880.0, 0.0, 0.12, 0.12, 'triangle'],
+    [1174.66, 0.08, 0.22, 0.13, 'sine'],
+  ],
+  sync: [
+    [587.33, 0.0, 0.11, 0.095, 'sine'],
+    [880.0, 0.08, 0.2, 0.1, 'sine'],
+  ],
+};
+
+export function playSoundCue(enabled: boolean, cue: SoundCue): void {
+  const notes = CUE_NOTES[cue];
+  runWithAudio(enabled, (ac) => {
+    for (const [freq, offset, dur, gain, wave] of notes) {
+      scheduleTone(ac, freq, offset, dur, gain, wave);
+    }
+  });
 }

@@ -10,15 +10,24 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 )
 
+const OvertimeReminderIntervalMs int64 = 30 * 60 * 1000
+
 type Engine struct {
-	mu            sync.Mutex
-	state         model.TimerState
-	problemName   string
-	category      string
-	color         string
-	problemRating int
-	overtimeFired bool
-	maxRev        int64
+	mu             sync.Mutex
+	state          model.TimerState
+	problemName    string
+	category       string
+	color          string
+	problemRating  int
+	overtimeAlerts int
+	maxRev         int64
+}
+
+func overtimeBucket(totalMs, limitMs int64) int {
+	if totalMs < limitMs {
+		return 0
+	}
+	return 1 + int((totalMs-limitMs)/OvertimeReminderIntervalMs)
 }
 
 func NewEngine() *Engine {
@@ -47,7 +56,7 @@ func (e *Engine) Restore(st *model.TimerState, name, category, color string, rat
 		e.category = ""
 		e.color = ""
 		e.problemRating = 0
-		e.overtimeFired = false
+		e.overtimeAlerts = 0
 		return
 	}
 	kind := normalizeKind(st.Kind)
@@ -83,7 +92,11 @@ func (e *Engine) Restore(st *model.TimerState, name, category, color string, rat
 	e.category = category
 	e.color = color
 	e.problemRating = rating
-	e.overtimeFired = mode == "down" && e.totalMsLocked(now) >= int64(limit)*60000
+	if mode == "down" {
+		e.overtimeAlerts = overtimeBucket(e.totalMsLocked(now), int64(limit)*60000)
+	} else {
+		e.overtimeAlerts = 0
+	}
 }
 
 func (e *Engine) Select(key, name string, rating int) error {
@@ -100,7 +113,7 @@ func (e *Engine) SelectTarget(kind, key, name, category, color string, rating in
 	if e.state.Key != key || e.state.Kind != kind {
 		e.state.ElapsedMs = 0
 		e.state.StartedAt = nil
-		e.overtimeFired = false
+		e.overtimeAlerts = 0
 	}
 	e.state.Kind = kind
 	e.state.Key = key
@@ -148,7 +161,7 @@ func (e *Engine) Reset() model.TimerState {
 	defer e.mu.Unlock()
 	e.state.ElapsedMs = 0
 	e.state.StartedAt = nil
-	e.overtimeFired = false
+	e.overtimeAlerts = 0
 	return e.stateCopyLocked()
 }
 
@@ -159,7 +172,11 @@ func (e *Engine) SetMode(mode string, now time.Time) model.TimerState {
 		mode = "up"
 	}
 	e.state.Mode = mode
-	e.overtimeFired = mode == "down" && e.totalMsLocked(now) >= int64(e.state.LimitMin)*60000
+	if mode == "down" {
+		e.overtimeAlerts = overtimeBucket(e.totalMsLocked(now), int64(e.state.LimitMin)*60000)
+	} else {
+		e.overtimeAlerts = 0
+	}
 	return e.stateCopyLocked()
 }
 
@@ -172,7 +189,11 @@ func (e *Engine) SetLimit(limitMin int, now time.Time) model.TimerState {
 		limitMin = 300
 	}
 	e.state.LimitMin = limitMin
-	e.overtimeFired = e.state.Mode == "down" && e.totalMsLocked(now) >= int64(limitMin)*60000
+	if e.state.Mode == "down" {
+		e.overtimeAlerts = overtimeBucket(e.totalMsLocked(now), int64(limitMin)*60000)
+	} else {
+		e.overtimeAlerts = 0
+	}
 	return e.stateCopyLocked()
 }
 
@@ -195,7 +216,7 @@ func (e *Engine) ConsumeTargetForSave(now time.Time, allowZero bool) (kind, key,
 	color = e.color
 	e.state.ElapsedMs = 0
 	e.state.StartedAt = nil
-	e.overtimeFired = false
+	e.overtimeAlerts = 0
 	return kind, key, title, category, color, minutes, nil
 }
 
@@ -216,7 +237,7 @@ func (e *Engine) Save(now time.Time, markSolved bool, deviceID string, commit fu
 		return err
 	}
 	e.state, e.maxRev = next, next.Rev
-	e.overtimeFired = false
+	e.overtimeAlerts = 0
 	return nil
 }
 
@@ -239,14 +260,26 @@ func (e *Engine) Running() bool {
 }
 
 func (e *Engine) CheckOvertime(now time.Time) (bool, model.TimerSnapshot) {
+	fired, _, _, snap := e.CheckOvertimeAlert(now)
+	return fired, snap
+}
+
+func (e *Engine) CheckOvertimeAlert(now time.Time) (fired bool, reminder bool, overtimeMin int, snap model.TimerSnapshot) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	snap := e.snapshotLocked(now)
-	if e.state.Mode == "down" && e.state.StartedAt != nil && !e.overtimeFired && snap.TotalMs >= int64(e.state.LimitMin)*60000 {
-		e.overtimeFired = true
-		return true, snap
+	snap = e.snapshotLocked(now)
+	if e.state.Mode == "down" && e.state.StartedAt != nil {
+		limitMs := int64(e.state.LimitMin) * 60000
+		bucket := overtimeBucket(snap.TotalMs, limitMs)
+		if bucket > e.overtimeAlerts {
+			e.overtimeAlerts = bucket
+			if bucket == 1 {
+				return true, false, 0, snap
+			}
+			return true, true, int((snap.TotalMs - limitMs) / 60000), snap
+		}
 	}
-	return false, snap
+	return false, false, 0, snap
 }
 
 func (e *Engine) Snapshot(now time.Time) model.TimerSnapshot {

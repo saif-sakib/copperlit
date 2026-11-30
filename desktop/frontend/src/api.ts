@@ -226,7 +226,7 @@ export const api = {
   openDataFolder: () => backend().OpenDataFolder(),
 };
 
-export function onEvent<T = any>(name: string, handler: (payload: T) => void): () => void {
+export function onEvent<T = any>(name: string, handler: (payload: T, ...rest: any[]) => void): () => void {
   if (window.runtime?.EventsOn) {
     return window.runtime.EventsOn(name, handler);
   }

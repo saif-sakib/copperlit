@@ -28,8 +28,8 @@ import type {
   VjudgeStatus,
   Workspace,
 } from './types';
-import { isGrandCelebration, playSolveFanfare } from './utils/celebrate';
-import { formatClock, formatDuration, formatHoursShort, formatRelativeTime, playChime, todayISO, unlockAudioContext } from './utils/format';
+import { isGrandCelebration, playOvertimeChime, playSolveFanfare, playSoundCue } from './utils/celebrate';
+import { formatClock, formatDuration, formatHoursShort, formatRelativeTime, todayISO, unlockAudioContext } from './utils/format';
 
 const DashboardView = lazy(() => import('./components/DashboardView').then((module) => ({ default: module.DashboardView })));
 const LogStudyModal = lazy(() => import('./components/LogStudyModal').then((module) => ({ default: module.LogStudyModal })));
@@ -119,6 +119,8 @@ export function App() {
   const focusTrackerSearch = useRef(false);
   const toastIdRef = useRef(1);
   const celebrationIdRef = useRef(1);
+  const prevTimerSnapRef = useRef<TimerSnapshot | null>(null);
+  const localTimerCueUntilRef = useRef(0);
 
   useWindowProtection(loading || !!selectedProblem || addOpen || logStudyOpen || remoteOpen || vjudgeOpen);
 
@@ -127,6 +129,7 @@ export function App() {
   }, [loading, bootError, tab, filters, sidebarCollapsed]);
 
   const updateTimerSnap = useCallback((snap: TimerSnapshot) => {
+    prevTimerSnapRef.current = snap;
     setTimer({ snapshot: snap, receivedAt: performance.now() });
   }, []);
 
@@ -324,6 +327,12 @@ export function App() {
       setSyncStageMsg('');
       setLastSyncAt(res.lastSyncAt);
       setLastSyncSummary(res.summary);
+      if (
+        !res.autoSolvedProblems?.length &&
+        res.added + res.tried + res.vjudge + res.refreshed + (res.reverted || 0) + res.scheduled > 0
+      ) {
+        playSoundCue(settingsRef.current?.soundEnabled ?? true, 'sync');
+      }
       notifyToast(res.summary, res.warnings?.length ? 'info' : 'ok', 'Sync Complete');
     });
     const offErr = onEvent<string>('sync:error', (msg) => {
@@ -332,16 +341,36 @@ export function App() {
       notifyToast(msg, 'err', 'Sync Failed');
     });
     const offTimer = onEvent<TimerSnapshot>('timer:state', (snap) => {
+      const prev = prevTimerSnapRef.current;
+      if (prev && Date.now() > localTimerCueUntilRef.current && prev.running !== snap.running) {
+        if (snap.running) {
+          playSoundCue(settingsRef.current?.soundEnabled ?? true, 'start');
+        } else if (snap.elapsedMs > 0) {
+          playSoundCue(settingsRef.current?.soundEnabled ?? true, 'pause');
+        }
+      }
       updateTimerSnap(snap);
     });
-    const offOvertime = onEvent<TimerSnapshot>('timer:overtime', (snap) => {
+    const offOvertime = onEvent<TimerSnapshot>('timer:overtime', (snap, nativePlayed?: boolean, overtimeMin?: number) => {
+      localTimerCueUntilRef.current = Date.now() + 500;
       updateTimerSnap(snap);
-      playChime(settingsRef.current?.soundEnabled ?? true);
-      notifyToast(
-        snap.problemName ? `${snap.problemName} — now counting overtime.` : 'Countdown finished — now counting overtime.',
-        'info',
-        'Time is up',
-      );
+      if (!nativePlayed) {
+        playOvertimeChime(settingsRef.current?.soundEnabled ?? true);
+      }
+      if (typeof overtimeMin === 'number' && overtimeMin >= 30) {
+        const overLabel = formatDuration(overtimeMin);
+        notifyToast(
+          snap.problemName ? `${snap.problemName} — ${overLabel} in overtime.` : `${overLabel} in overtime — still running.`,
+          'info',
+          `Overtime Reminder (+${overLabel})`,
+        );
+      } else {
+        notifyToast(
+          snap.problemName ? `${snap.problemName} — now counting overtime.` : 'Countdown finished — now counting overtime.',
+          'info',
+          'Time is up',
+        );
+      }
     });
     const offRefresh = onEvent('data:refresh', () => {
       void refreshData();
@@ -444,13 +473,17 @@ export function App() {
   const handleStatusChange = useCallback(
     async (key: string, status: ProblemStatus) => {
       unlockAudioContext();
+      const prevStatus = problems.find((p) => p.key === key)?.status;
       try {
         await api.updateStatus(key, status);
+        if (prevStatus && prevStatus !== status && status !== 'Solved') {
+          playSoundCue(settingsRef.current?.soundEnabled ?? true, 'status');
+        }
       } catch (err: any) {
         notifyToast(err?.message || String(err), 'err');
       }
     },
-    [notifyToast],
+    [notifyToast, problems],
   );
 
   const handleStartTimerFor = useCallback(
@@ -482,9 +515,14 @@ export function App() {
   );
 
   const handleRoutineFocus = useCallback(async (kind: TimerKind, key: string, minutes: number) => {
-    if (!timerSnap.running) unlockAudioContext();
+    const wasRunning = timerSnap.running;
+    if (!wasRunning) unlockAudioContext();
     const snap = await api.startRoutineFocus(kind, key, minutes);
+    localTimerCueUntilRef.current = Date.now() + 500;
     updateTimerSnap(snap);
+    if (!wasRunning && snap.running) {
+      playSoundCue(settingsRef.current?.soundEnabled ?? true, 'start');
+    }
     setTab('timer');
   }, [timerSnap.running, updateTimerSnap]);
 
@@ -525,6 +563,7 @@ export function App() {
       minutes: number;
       notes: string;
     }) => {
+      unlockAudioContext();
       const sess = await api.logManualStudySession(
         payload.kind,
         payload.refKey,
@@ -535,6 +574,7 @@ export function App() {
         payload.minutes,
         payload.notes,
       );
+      playSoundCue(settingsRef.current?.soundEnabled ?? true, 'save');
       notifyToast(
         `${formatDuration(sess.minutes)} logged on ${sess.title}`,
         'ok',
@@ -558,21 +598,27 @@ export function App() {
 
   const handleToggleTimerRun = useCallback(async () => {
     if (!timerSnap.key && !timerProblem && !timerTopic) return;
-    if (!timerSnap.running) {
-      unlockAudioContext();
-    }
+    unlockAudioContext();
     try {
       const snap = await api.timerToggle();
+      localTimerCueUntilRef.current = Date.now() + 500;
       updateTimerSnap(snap);
+      playSoundCue(settingsRef.current?.soundEnabled ?? true, snap.running ? 'start' : 'pause');
     } catch (err: any) {
       notifyToast(err?.message || String(err), 'err');
     }
-  }, [notifyToast, timerProblem, timerTopic, timerSnap.key, timerSnap.running, updateTimerSnap]);
+  }, [notifyToast, timerProblem, timerTopic, timerSnap.key, updateTimerSnap]);
 
   const handleResetTimer = useCallback(async () => {
+    const hadTime = timerSnap.running || timerSnap.elapsedMs > 0;
+    unlockAudioContext();
+    localTimerCueUntilRef.current = Date.now() + 500;
     const snap = await api.timerReset();
     updateTimerSnap(snap);
-  }, [updateTimerSnap]);
+    if (hadTime) {
+      playSoundCue(settingsRef.current?.soundEnabled ?? true, 'reset');
+    }
+  }, [timerSnap.elapsedMs, timerSnap.running, updateTimerSnap]);
 
   const handleSaveTimer = useCallback(
     async (markSolved: boolean) => {
@@ -580,7 +626,11 @@ export function App() {
       unlockAudioContext();
       const wasSolved = timerProblem?.status === 'Solved';
       try {
+        localTimerCueUntilRef.current = Date.now() + 500;
         const res = await api.timerSaveCurrent(markSolved);
+        if (!res.markedSolved || wasSolved || !(settingsRef.current?.celebrationsEnabled ?? true)) {
+          playSoundCue(settingsRef.current?.soundEnabled ?? true, 'save');
+        }
         if (!(res.markedSolved && !wasSolved && (settingsRef.current?.celebrationsEnabled ?? true))) {
           notifyToast(
             res.markedSolved
@@ -938,6 +988,10 @@ export function App() {
               onFocus={handleRoutineFocus}
               onLogStudy={(topicId) => setLogStudy({ topicId })}
               onOpenTracker={() => setTab('tracker')}
+              onTaskDone={() => {
+                unlockAudioContext();
+                playSoundCue(settingsRef.current?.soundEnabled ?? true, 'task');
+              }}
             />
           )}
           {tab === 'tracker' && (
@@ -1016,8 +1070,13 @@ export function App() {
               onDeleteTopic={handleDeleteTopic}
               onRefreshList={() => refreshData()}
               onSetMode={async (m) => {
+                unlockAudioContext();
+                const prevMode = timerSnap.mode;
                 const snap = await api.timerSetMode(m);
                 updateTimerSnap(snap);
+                if (m !== prevMode) {
+                  playSoundCue(settingsRef.current?.soundEnabled ?? true, 'status');
+                }
               }}
               onSetLimit={async (min) => {
                 const snap = await api.timerSetLimit(min);
@@ -1079,6 +1138,10 @@ export function App() {
                   source: 'manual',
                 }, soundOn);
               }}
+              onPreviewOvertimeSound={() => {
+                unlockAudioContext();
+                playOvertimeChime(true);
+              }}
               notifyToast={notifyToast}
             />
           )}
@@ -1091,6 +1154,9 @@ export function App() {
         onClose={() => setSelectedKey(null)}
         onUpdated={(updated) => {
           const justSolved = selectedProblem?.status !== 'Solved' && updated.status === 'Solved';
+          if (selectedProblem && selectedProblem.status !== updated.status && updated.status !== 'Solved') {
+            playSoundCue(settingsRef.current?.soundEnabled ?? true, 'status');
+          }
           if (!(justSolved && (settingsRef.current?.celebrationsEnabled ?? true))) {
             notifyToast('Problem updated.', 'ok');
           }

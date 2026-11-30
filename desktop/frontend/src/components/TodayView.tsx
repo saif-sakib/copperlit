@@ -57,7 +57,7 @@ function focusFor(item: RoutineItem, nextProblem?: Problem): { kind: TimerKind; 
 }
 
 export default function TodayView({
-  today, workspace, nextProblem, onFocus, onLogStudy, onOpenTracker,
+  today, workspace, nextProblem, onFocus, onLogStudy, onOpenTracker, onTaskDone,
 }: {
   today: string;
   workspace: Workspace;
@@ -65,6 +65,7 @@ export default function TodayView({
   onFocus: (kind: TimerKind, key: string, minutes: number) => Promise<void>;
   onLogStudy: (topicId: string) => void;
   onOpenTracker: () => void;
+  onTaskDone?: () => void;
 }) {
   const [tomorrow, setTomorrow] = useState(false);
   const date = tomorrow ? nextDate(today) : today;
@@ -115,7 +116,10 @@ export default function TodayView({
   const targets = plannedWork(scheduled);
 
   const check = (item: RoutineItem, action: '' | 'done' | 'skip') => change(
-    () => api.setRoutineCheckIn(item.id, date, action),
+    async () => {
+      await api.setRoutineCheckIn(item.id, date, action);
+      if (item.kind === 'task' && action === 'done') onTaskDone?.();
+    },
     (current) => ({ ...current, items: current.items.map((row) => row.id === item.id ? {
       ...row,
       progress: row.kind === 'task' ? Number(action === 'done') : row.progress,

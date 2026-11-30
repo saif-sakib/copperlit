@@ -51,7 +51,7 @@ func (a *App) celebrateSolved(solved []model.SolvedProblemSummary, minutesSaved 
 			notify.Send(title, body)
 		}
 		if cfg.SoundEnabled {
-			notify.PlayAlertSound()
+			notify.PlaySound(notify.SoundSolve)
 		}
 	}
 }

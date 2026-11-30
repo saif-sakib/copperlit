@@ -162,3 +162,82 @@ func TestFailedTimerSaveKeepsRunningState(t *testing.T) {
 		t.Fatalf("failed save changed timer: %+v, err=%v", snap, err)
 	}
 }
+
+func TestEngineOvertime30MinReminders(t *testing.T) {
+	eng := NewEngine()
+	if err := eng.Select("2042#C", "Competitive Fishing", 1800); err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+
+	base := time.Unix(1700000000, 0)
+	eng.SetMode("down", base)
+	eng.SetLimit(25, base)
+	eng.Toggle(base)
+
+	// 1. Initial overtime trigger at +00:05
+	fired, rem, overMin, _ := eng.CheckOvertimeAlert(base.Add(25*time.Minute + 5*time.Second))
+	if !fired || rem || overMin != 0 {
+		t.Fatalf("expected initial trigger fired=true rem=false overMin=0, got fired=%v rem=%v overMin=%d", fired, rem, overMin)
+	}
+
+	// 2. Still before +30:00 -> no repeat at +29:59
+	fired, rem, overMin, _ = eng.CheckOvertimeAlert(base.Add(25*time.Minute + 29*time.Minute + 59*time.Second))
+	if fired || rem || overMin != 0 {
+		t.Fatalf("expected no fire at +29:59, got fired=%v rem=%v overMin=%d", fired, rem, overMin)
+	}
+
+	// 3. Reaches +30:00 -> first 30m reminder
+	fired, rem, overMin, _ = eng.CheckOvertimeAlert(base.Add(55 * time.Minute))
+	if !fired || !rem || overMin != 30 {
+		t.Fatalf("expected 30m reminder, got fired=%v rem=%v overMin=%d", fired, rem, overMin)
+	}
+
+	// 4. Does not duplicate at +30:05
+	fired, _, _, _ = eng.CheckOvertimeAlert(base.Add(55*time.Minute + 5*time.Second))
+	if fired {
+		t.Fatal("expected no duplicate at +30:05")
+	}
+
+	// 5. Pause at +59:50 for 2 hours, then resume -> fires +60m reminder 10s after resume
+	pauseAt := base.Add(84*time.Minute + 50*time.Second)
+	eng.Toggle(pauseAt)
+	resumeAt := pauseAt.Add(2 * time.Hour)
+	eng.Toggle(resumeAt)
+	if fired, _, _, _ := eng.CheckOvertimeAlert(resumeAt.Add(5 * time.Second)); fired {
+		t.Fatal("expected no reminder at +59:55")
+	}
+	fired, rem, overMin, _ = eng.CheckOvertimeAlert(resumeAt.Add(10 * time.Second))
+	if !fired || !rem || overMin != 60 {
+		t.Fatalf("expected +60m reminder after resume, got fired=%v rem=%v overMin=%d", fired, rem, overMin)
+	}
+
+	// 6. Restore mid-overtime at +42:00 does NOT spam stale 0m/30m alerts, then fires +60m 18m later
+	restoredEng := NewEngine()
+	startSec := base.UnixMilli()
+	restoredState := model.TimerState{
+		Kind:      model.TimerKindProblem,
+		Key:       "2042#C",
+		Mode:      "down",
+		LimitMin:  25,
+		StartedAt: &startSec,
+	}
+	at42 := base.Add(67 * time.Minute)
+	restoredEng.Restore(&restoredState, "Competitive Fishing", "Codeforces", "#f59e0b", 1800, at42)
+	if fired, _, _, _ := restoredEng.CheckOvertimeAlert(at42.Add(time.Second)); fired {
+		t.Fatal("expected no stale alert burst right after Restore at +42:00")
+	}
+	fired, rem, overMin, _ = restoredEng.CheckOvertimeAlert(base.Add(85 * time.Minute))
+	if !fired || !rem || overMin != 60 {
+		t.Fatalf("expected +60m reminder after mid-overtime Restore, got fired=%v rem=%v overMin=%d", fired, rem, overMin)
+	}
+
+	// 7. Raising LimitMin above TotalMs resets alerts so crossing new limit fires fresh
+	restoredEng.SetLimit(90, base.Add(85*time.Minute)) // TotalMs=85m < 90m
+	if fired, _, _, _ := restoredEng.CheckOvertimeAlert(base.Add(89 * time.Minute)); fired {
+		t.Fatal("expected no trigger below raised limit")
+	}
+	fired, rem, overMin, _ = restoredEng.CheckOvertimeAlert(base.Add(90 * time.Minute))
+	if !fired || rem || overMin != 0 {
+		t.Fatalf("expected fresh initial trigger at raised limit, got fired=%v rem=%v overMin=%d", fired, rem, overMin)
+	}
+}
