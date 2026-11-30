@@ -29,15 +29,13 @@ const (
 	wsExLayered     = 0x00080000
 	wsExNoActivate  = 0x08000000
 
-	swHide           = 0
-	swShowNoActivate = 4
+	swHide = 0
 
 	hwndTopMost    = ^uintptr(0) // (HWND)-1
 	swpNoSize      = 0x0001
 	swpNoMove      = 0x0002
 	swpNoActivate  = 0x0010
 	swpShowWindow  = 0x0040
-	swpHideWindow  = 0x0080
 	spiGetWorkArea = 0x0030
 
 	wmDestroy     = 0x0002
@@ -266,13 +264,10 @@ func (d *windowsDriver) runLoop(ready chan<- error, done chan struct{}) {
 		HInstance:     hInst,
 		LpszClassName: className,
 	}
-	atom, _, _ := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
-	if atom == 0 {
-		// Ignore ERROR_CLASS_ALREADY_EXISTS across repeated initializations if any.
-		if err := windows.GetLastError(); err != windows.ERROR_CLASS_ALREADY_EXISTS {
-			ready <- err
-			return
-		}
+	atom, _, regErr := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+	if atom == 0 && !errors.Is(regErr, windows.ERROR_CLASS_ALREADY_EXISTS) {
+		ready <- regErr
+		return
 	}
 
 	exStyle := uintptr(wsExLayered | wsExTransparent | wsExTopmost | wsExNoActivate | wsExToolWindow)
@@ -293,6 +288,12 @@ func (d *windowsDriver) runLoop(ready chan<- error, done chan struct{}) {
 	}
 
 	d.mu.Lock()
+	if d.stopped {
+		d.mu.Unlock()
+		ready <- nil
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		return
+	}
 	d.hwnd = hwnd
 	d.mu.Unlock()
 	ready <- nil
