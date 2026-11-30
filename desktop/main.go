@@ -10,6 +10,7 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/db"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/export"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
+	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/pill"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/planner"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/stats"
 )
@@ -104,6 +105,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	selfTest := flag.Bool("self-test", false, "Run local database, planner, and stats self-test and exit")
 	windowProcess := flag.Bool("desktop-window", false, "Internal desktop window process")
+	pillProcess := flag.Bool("timer-pill", false, "Internal click-through timer pill process")
 	flag.Parse()
 
 	if *showVersion {
@@ -116,6 +118,13 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("OK")
+		return
+	}
+	if *pillProcess {
+		if err := pill.RunProcess(); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 

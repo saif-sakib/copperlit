@@ -121,6 +121,9 @@ func (a *App) timerLoop() {
 				a.emitUI("timer:overtime", snap, nativePlayed, overtimeMin)
 			}
 			a.trayCtrl.Update(snap, !a.isWindowHidden(), pulse)
+			if a.pillCtrl != nil {
+				a.pillCtrl.Update(snap, pulse)
+			}
 		}
 	}
 }

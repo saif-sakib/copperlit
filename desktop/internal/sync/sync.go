@@ -13,19 +13,16 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/codeforces"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/db"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
-	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/secrets"
-	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/vjudge"
 )
 
 type Service struct {
 	store *db.Store
 	cf    *codeforces.Client
-	vj    *vjudge.Client
 	mu    sync.Mutex
 }
 
-func NewService(store *db.Store, cf *codeforces.Client, vj *vjudge.Client) *Service {
-	return &Service{store: store, cf: cf, vj: vj}
+func NewService(store *db.Store, cf *codeforces.Client) *Service {
+	return &Service{store: store, cf: cf}
 }
 
 type acEntry struct {
@@ -119,24 +116,6 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 	if !complete {
 		warnings = append(warnings, "Codeforces history limit reached; existing solves were preserved")
 	}
-	var vjSolved, vjTried map[string]bool
-	vjComplete := false
-	if cfg.ImportVjudge {
-		emit("vjudge", "Checking Vjudge submission history…")
-		vjUser, _ := s.store.GetMeta("vjudge_user")
-		vjPass, passErr := secrets.LoadVjudgePassword(s.store.DataDir(), vjUser)
-		if vjUser == "" || passErr != nil || s.vj == nil {
-			warnings = append(warnings, "Vjudge skipped (no account connected)")
-		} else {
-			var err error
-			vjSolved, vjTried, vjComplete, err = s.vj.FetchAttempts(vjUser, vjPass)
-			if err != nil {
-				warnings = append(warnings, "Vjudge skipped ("+err.Error()+")")
-			} else if !vjComplete {
-				warnings = append(warnings, "Vjudge history limit reached; existing solves were preserved")
-			}
-		}
-	}
 
 	existingList, err := s.store.ListProblems()
 	if err != nil {
@@ -170,9 +149,6 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		cDate := time.Unix(c.StartTimeSeconds, 0).In(time.Local).Format("2006-01-02")
 		for _, idx := range indices {
 			key := strconv.Itoa(c.ID) + "#" + idx
-			if vjSolved[key] {
-				continue
-			}
 			if _, ok := existing[key]; ok {
 				continue
 			}
@@ -198,9 +174,6 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 	if cfg.ImportTried {
 		triedRows := make([]model.Problem, 0)
 		for key := range attempted {
-			if vjSolved[key] {
-				continue
-			}
 			if _, ok := existing[key]; ok {
 				continue
 			}
@@ -228,40 +201,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		}
 	}
 
-	// 3. Import unsolved attempts from Vjudge.
-	vjRows := make([]model.Problem, 0)
-	for key := range vjTried {
-		if vjSolved[key] {
-			continue
-		}
-		if _, ok := existing[key]; ok {
-			continue
-		}
-		p, ok := problemByKey[key]
-		if !ok {
-			continue
-		}
-		c := contestByID[p.ContestID]
-		cName := c.Name
-		if cName == "" {
-			cName = fmt.Sprintf("Contest %d", p.ContestID)
-		}
-		cDate := ""
-		if c.StartTimeSeconds > 0 {
-			cDate = time.Unix(c.StartTimeSeconds, 0).In(time.Local).Format("2006-01-02")
-		}
-		row := buildProblem(p.ContestID, p.Index, p, cName, cDate, "Vjudge")
-		if _, solved := lookupCFAC(row, acAt, acByName, siblings); solved {
-			continue
-		}
-		vjRows = append(vjRows, row)
-	}
-	vjCount, err := s.store.InsertProblemsIgnore(vjRows)
-	if err != nil {
-		return model.SyncResult{}, err
-	}
-
-	// 4. Refresh missing or updated metadata on existing rows
+	// 3. Refresh missing or updated metadata on existing rows
 	emit("updating", "Updating tracker & planning schedule…")
 	allProblems, err := s.store.ListProblems()
 	if err != nil {
@@ -319,8 +259,8 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		return model.SyncResult{}, err
 	}
 
-	// 5. Two-way status reconciliation: mark Solved if AC on CF/Vjudge,
-	//    or revert falsely-Solved rows back to Todo if not solved on CF/Vjudge.
+	// 4. Two-way status reconciliation: mark Solved if AC on Codeforces,
+	//    or revert falsely-Solved rows back to Todo if not solved on Codeforces.
 	var solvedMap map[string]string
 	var revertKeys []string
 	newlySolved := make([]model.SolvedProblemSummary, 0)
@@ -328,7 +268,6 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		solvedMap = make(map[string]string)
 		for _, row := range allProblems {
 			cfTS, solvedCF := lookupCFAC(row, acAt, acByName, siblings)
-			solvedVJ := vjSolved[row.Key]
 
 			if solvedCF {
 				if row.Status != model.StatusSolved || row.SolvedAt == "" {
@@ -344,22 +283,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 						})
 					}
 				}
-			} else if solvedVJ {
-				if row.Status != model.StatusSolved {
-					solvedAt := time.Now().Format(time.RFC3339)
-					solvedMap[row.Key] = solvedAt
-					newlySolved = append(newlySolved, model.SolvedProblemSummary{
-						Key:         row.Key,
-						Name:        row.Name,
-						Rating:      row.Rating,
-						TimeMinutes: row.TimeMinutes,
-						SolvedAt:    solvedAt,
-					})
-				}
 			} else if row.Status == model.StatusSolved && complete && !pendingVerdict[row.Key] {
-				if (cfg.ImportVjudge || row.Source == "Vjudge") && !vjComplete {
-					continue
-				}
 				revertKeys = append(revertKeys, row.Key)
 			}
 		}
@@ -371,7 +295,7 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 		return newlySolved[i].Key < newlySolved[j].Key
 	})
 
-	// 6. Commit the status corrections and plan together.
+	// 5. Commit the status corrections and plan together.
 	seed, _ := s.store.GetMeta("shuffle_seed")
 	scheduledCount, err := s.store.ReconcileSyncedProblems(solvedMap, revertKeys, cfg, seed, time.Now())
 	if err != nil {
@@ -385,9 +309,6 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 	}
 	if triedCount > 0 {
 		parts = append(parts, fmt.Sprintf("%d unsolved attempts", triedCount))
-	}
-	if vjCount > 0 {
-		parts = append(parts, fmt.Sprintf("%d from Vjudge", vjCount))
 	}
 	if refreshedCount > 0 {
 		parts = append(parts, fmt.Sprintf("%d rows refreshed", refreshedCount))
@@ -414,7 +335,6 @@ func (s *Service) SyncNow(emit func(stage, message string)) (model.SyncResult, e
 	return model.SyncResult{
 		Added:              addedCount,
 		Tried:              triedCount,
-		Vjudge:             vjCount,
 		Refreshed:          refreshedCount,
 		AutoSolved:         autoSolvedCount,
 		AutoSolvedProblems: newlySolved,

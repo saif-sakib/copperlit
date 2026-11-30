@@ -108,7 +108,8 @@ func TestStoreCRUDAndTimerState(t *testing.T) {
 		t.Fatalf("GetSettings: %v", err)
 	}
 	if cfg.GoalDay != 2 || cfg.PlanOrder != model.PlanOrderNewest || cfg.UIZoom != 1.0 ||
-		cfg.CloudPWAURL != model.DefaultCloudPWAURL || !cfg.CelebrationsEnabled {
+		cfg.CloudPWAURL != model.DefaultCloudPWAURL || !cfg.CelebrationsEnabled ||
+		cfg.GlassPillEnabled || cfg.GlassPillPosition != model.PillPosTopCenter {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 
@@ -116,12 +117,25 @@ func TestStoreCRUDAndTimerState(t *testing.T) {
 	cfg.GoalDay = 3
 	cfg.UIZoom = 1.3
 	cfg.TrayClickAction = model.TrayClickToggleTimer
+	cfg.GlassPillEnabled = true
+	cfg.GlassPillPosition = model.PillPosTopRight
 	cfg.RemoteEnabled = true
 	cfg.RemotePort = 19000
 	savedCfg, err := store.SaveSettings(cfg)
 	if err != nil || savedCfg.Handle != "tourist" || savedCfg.GoalDay != 3 || savedCfg.UIZoom != 1.3 ||
-		savedCfg.TrayClickAction != model.TrayClickToggleTimer || !savedCfg.RemoteEnabled || savedCfg.RemotePort != 19000 {
+		savedCfg.TrayClickAction != model.TrayClickToggleTimer || !savedCfg.GlassPillEnabled ||
+		savedCfg.GlassPillPosition != model.PillPosTopRight || !savedCfg.RemoteEnabled || savedCfg.RemotePort != 19000 {
 		t.Fatalf("SaveSettings failed: %+v, err=%v", savedCfg, err)
+	}
+	reloadedCfg, err := store.GetSettings()
+	if err != nil || !reloadedCfg.GlassPillEnabled || reloadedCfg.GlassPillPosition != model.PillPosTopRight {
+		t.Fatalf("reloaded GlassPill settings mismatch: %+v, err=%v", reloadedCfg, err)
+	}
+
+	cfg.GlassPillPosition = "invalid_pos"
+	normalizedCfg, err := store.SaveSettings(cfg)
+	if err != nil || normalizedCfg.GlassPillPosition != model.PillPosTopCenter {
+		t.Fatalf("expected invalid GlassPillPosition normalized to top_center, got %+v err=%v", normalizedCfg, err)
 	}
 
 	// Zoom clamping
@@ -426,5 +440,45 @@ func TestSettingsCelebrationsEnabledRoundTrip(t *testing.T) {
 	saved, err = store.SaveSettings(loaded)
 	if err != nil || !saved.CelebrationsEnabled {
 		t.Fatalf("expected CelebrationsEnabled=true restored, got %+v, err=%v", saved, err)
+	}
+}
+
+func TestUpgradeDropsLegacyVjudgeColumnAndMeta(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`ALTER TABLE settings ADD COLUMN import_vjudge INTEGER NOT NULL DEFAULT 1`); err != nil {
+		_ = store.Close()
+		t.Fatalf("seed legacy column: %v", err)
+	}
+	if err := store.SetMeta("vjudge_user", "old_handle"); err != nil {
+		_ = store.Close()
+		t.Fatalf("seed legacy meta: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen after migration: %v", err)
+	}
+	defer reopened.Close()
+
+	if reopened.hasColumn("settings", "import_vjudge") {
+		t.Fatal("expected legacy import_vjudge column dropped on migrate")
+	}
+	if val, err := reopened.GetMeta("vjudge_user"); err != nil || val != "" {
+		t.Fatalf("expected legacy vjudge_user meta removed, got %q err=%v", val, err)
+	}
+	cfg, err := reopened.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings after drop: %v", err)
+	}
+	cfg.GoalDay = 4
+	if saved, err := reopened.SaveSettings(cfg); err != nil || saved.GoalDay != 4 {
+		t.Fatalf("SaveSettings after drop: %+v err=%v", saved, err)
 	}
 }

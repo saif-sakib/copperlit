@@ -15,6 +15,7 @@ export function TimerView({
   currentProblem,
   currentTopic,
   soundEnabled,
+  glassPillEnabled,
   theme,
   onSelectKey,
   onSelectTopic,
@@ -28,6 +29,7 @@ export function TimerView({
   onSave,
   onToggleSound,
   onEnterMini,
+  onToggleGlassPill,
   onHideToTray,
   onOpenLogStudy,
 }: {
@@ -37,6 +39,7 @@ export function TimerView({
   currentProblem: Problem | null;
   currentTopic: StudyTopic | null;
   soundEnabled: boolean;
+  glassPillEnabled: boolean;
   theme: ThemeMode;
   onSelectKey: (key: string) => void;
   onSelectTopic: (topicId: string) => void;
@@ -50,6 +53,7 @@ export function TimerView({
   onSave: (markSolved: boolean) => void;
   onToggleSound: () => void;
   onEnterMini: () => void;
+  onToggleGlassPill: () => void;
   onHideToTray: () => void;
   onOpenLogStudy: () => void;
 }) {
@@ -110,6 +114,13 @@ export function TimerView({
           </button>
           <button class="btn" onClick={onHideToTray} title="Minimize to system tray">
             ⬇ Tray
+          </button>
+          <button
+            class={`btn ${glassPillEnabled ? 'primary' : ''}`}
+            onClick={onToggleGlassPill}
+            title="Tiny transparent click-through timer pill at top of screen (view-only, clicks pass through)"
+          >
+            {glassPillEnabled ? '◉ Glass Pill On' : '◎ Glass Pill'}
           </button>
           <button class="btn" onClick={onEnterMini} disabled={!hasTarget}>
             📌 Float Always-On-Top

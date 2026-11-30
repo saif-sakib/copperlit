@@ -167,7 +167,6 @@ CREATE TABLE IF NOT EXISTS settings (
 	auto_solve INTEGER NOT NULL DEFAULT 1,
 	import_tried INTEGER NOT NULL DEFAULT 0,
 	tried_min_rating INTEGER NOT NULL DEFAULT 1400,
-	import_vjudge INTEGER NOT NULL DEFAULT 0,
 	hide_solved INTEGER NOT NULL DEFAULT 0,
 	theme TEXT NOT NULL DEFAULT 'dark',
 	auto_sync_on_launch INTEGER NOT NULL DEFAULT 1,
@@ -177,6 +176,8 @@ CREATE TABLE IF NOT EXISTS settings (
 	celebrations_enabled INTEGER NOT NULL DEFAULT 1,
 	minimize_to_tray INTEGER NOT NULL DEFAULT 1,
 	tray_click_action TEXT NOT NULL DEFAULT 'toggle_window',
+	glass_pill_enabled INTEGER NOT NULL DEFAULT 0,
+	glass_pill_position TEXT NOT NULL DEFAULT 'top_center',
 	remote_enabled INTEGER NOT NULL DEFAULT 0,
 	remote_port INTEGER NOT NULL DEFAULT 18421,
 	cloud_sync_enabled INTEGER NOT NULL DEFAULT 0,
@@ -282,6 +283,16 @@ CREATE TABLE IF NOT EXISTS routine_minimum_days (
 			return fmt.Errorf("migrate tray_click_action: %w", err)
 		}
 	}
+	if !s.hasColumn("settings", "glass_pill_enabled") {
+		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN glass_pill_enabled INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("migrate glass_pill_enabled: %w", err)
+		}
+	}
+	if !s.hasColumn("settings", "glass_pill_position") {
+		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN glass_pill_position TEXT NOT NULL DEFAULT 'top_center'`); err != nil {
+			return fmt.Errorf("migrate glass_pill_position: %w", err)
+		}
+	}
 	if !s.hasColumn("settings", "remote_enabled") {
 		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN remote_enabled INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("migrate remote_enabled: %w", err)
@@ -322,23 +333,27 @@ CREATE TABLE IF NOT EXISTS routine_minimum_days (
 	if err := s.backfillSessionClientIDs(); err != nil {
 		return fmt.Errorf("backfill study_sessions client_id: %w", err)
 	}
+	if s.hasColumn("settings", "import_vjudge") {
+		_, _ = s.db.Exec(`ALTER TABLE settings DROP COLUMN import_vjudge`)
+	}
+	_, _ = s.db.Exec(`DELETE FROM meta WHERE k = 'vjudge_user'`)
 
 	def := model.DefaultSettings()
 	_, err := s.db.Exec(`
 INSERT OR IGNORE INTO settings (
 	id, handle, track_from, indices, include_contests, exclude_contests,
 	goal_day, goal_week, goal_study_min, plan_mode, plan_order, auto_solve, import_tried,
-	tried_min_rating, import_vjudge, hide_solved, theme,
+	tried_min_rating, hide_solved, theme,
 	auto_sync_on_launch, auto_sync_minutes, notifications_enabled, sound_enabled, celebrations_enabled,
-	minimize_to_tray, tray_click_action, remote_enabled, remote_port,
+	minimize_to_tray, tray_click_action, glass_pill_enabled, glass_pill_position, remote_enabled, remote_port,
 	cloud_sync_enabled, cloud_gist_id, cloud_pwa_url, ui_zoom
-) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		def.Handle, def.TrackFrom, def.Indices, def.IncludeContests, def.ExcludeContests,
 		def.GoalDay, def.GoalWeek, def.GoalStudyMin, def.PlanMode, def.PlanOrder, boolToInt(def.AutoSolve),
-		boolToInt(def.ImportTried), def.TriedMinRating, boolToInt(def.ImportVjudge),
+		boolToInt(def.ImportTried), def.TriedMinRating,
 		boolToInt(def.HideSolved), def.Theme, boolToInt(def.AutoSyncOnLaunch),
 		def.AutoSyncMinutes, boolToInt(def.NotificationsEnabled), boolToInt(def.SoundEnabled), boolToInt(def.CelebrationsEnabled),
-		boolToInt(def.MinimizeToTray), def.TrayClickAction, boolToInt(def.RemoteEnabled), def.RemotePort,
+		boolToInt(def.MinimizeToTray), def.TrayClickAction, boolToInt(def.GlassPillEnabled), def.GlassPillPosition, boolToInt(def.RemoteEnabled), def.RemotePort,
 		boolToInt(def.CloudSyncEnabled), def.CloudGistID, def.CloudPWAURL, def.UIZoom,
 	)
 	if err != nil {

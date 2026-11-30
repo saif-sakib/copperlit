@@ -54,22 +54,31 @@ func normalizeTrayClickAction(a string) string {
 	return model.TrayClickToggleWindow
 }
 
+func normalizeGlassPillPosition(p string) string {
+	switch p {
+	case model.PillPosTopLeft, model.PillPosTopRight:
+		return p
+	default:
+		return model.PillPosTopCenter
+	}
+}
+
 func (s *Store) GetSettings() (model.Settings, error) {
 	var cfg model.Settings
-	var autoSolve, importTried, importVj, hideSolved, autoLaunch, notif, sound, celebrations, minTray, remoteEn, cloudEn int
+	var autoSolve, importTried, hideSolved, autoLaunch, notif, sound, celebrations, minTray, glassPillEn, remoteEn, cloudEn int
 	err := s.db.QueryRow(`
 SELECT handle, track_from, indices, include_contests, exclude_contests,
        goal_day, goal_week, goal_study_min, plan_mode, plan_order, auto_solve, import_tried,
-       tried_min_rating, import_vjudge, hide_solved, theme,
+       tried_min_rating, hide_solved, theme,
        auto_sync_on_launch, auto_sync_minutes, notifications_enabled, sound_enabled, celebrations_enabled,
-       minimize_to_tray, tray_click_action, remote_enabled, remote_port,
+       minimize_to_tray, tray_click_action, glass_pill_enabled, glass_pill_position, remote_enabled, remote_port,
        cloud_sync_enabled, cloud_gist_id, cloud_pwa_url, ui_zoom
 FROM settings WHERE id = 1`).Scan(
 		&cfg.Handle, &cfg.TrackFrom, &cfg.Indices, &cfg.IncludeContests, &cfg.ExcludeContests,
 		&cfg.GoalDay, &cfg.GoalWeek, &cfg.GoalStudyMin, &cfg.PlanMode, &cfg.PlanOrder, &autoSolve, &importTried,
-		&cfg.TriedMinRating, &importVj, &hideSolved, &cfg.Theme,
+		&cfg.TriedMinRating, &hideSolved, &cfg.Theme,
 		&autoLaunch, &cfg.AutoSyncMinutes, &notif, &sound, &celebrations,
-		&minTray, &cfg.TrayClickAction, &remoteEn, &cfg.RemotePort,
+		&minTray, &cfg.TrayClickAction, &glassPillEn, &cfg.GlassPillPosition, &remoteEn, &cfg.RemotePort,
 		&cloudEn, &cfg.CloudGistID, &cfg.CloudPWAURL, &cfg.UIZoom,
 	)
 	if err != nil {
@@ -77,13 +86,13 @@ FROM settings WHERE id = 1`).Scan(
 	}
 	cfg.AutoSolve = autoSolve != 0
 	cfg.ImportTried = importTried != 0
-	cfg.ImportVjudge = importVj != 0
 	cfg.HideSolved = hideSolved != 0
 	cfg.AutoSyncOnLaunch = autoLaunch != 0
 	cfg.NotificationsEnabled = notif != 0
 	cfg.SoundEnabled = sound != 0
 	cfg.CelebrationsEnabled = celebrations != 0
 	cfg.MinimizeToTray = minTray != 0
+	cfg.GlassPillEnabled = glassPillEn != 0
 	cfg.RemoteEnabled = remoteEn != 0
 	cfg.CloudSyncEnabled = cloudEn != 0
 	cfg.CloudGistID = strings.TrimSpace(cfg.CloudGistID)
@@ -92,6 +101,7 @@ FROM settings WHERE id = 1`).Scan(
 		cfg.CloudPWAURL = model.DefaultCloudPWAURL
 	}
 	cfg.TrayClickAction = normalizeTrayClickAction(cfg.TrayClickAction)
+	cfg.GlassPillPosition = normalizeGlassPillPosition(cfg.GlassPillPosition)
 	cfg.RemotePort = clampRemotePort(cfg.RemotePort)
 	cfg.UIZoom = clampZoom(cfg.UIZoom)
 	cfg.GoalStudyMin = clampStudyGoalMin(cfg.GoalStudyMin)
@@ -186,6 +196,7 @@ func saveSettingsRaw(exec executor, cfg model.Settings) (model.Settings, error) 
 	cfg.UIZoom = clampZoom(cfg.UIZoom)
 	cfg.GoalStudyMin = clampStudyGoalMin(cfg.GoalStudyMin)
 	cfg.TrayClickAction = normalizeTrayClickAction(cfg.TrayClickAction)
+	cfg.GlassPillPosition = normalizeGlassPillPosition(cfg.GlassPillPosition)
 	cfg.RemotePort = clampRemotePort(cfg.RemotePort)
 	cfg.CloudGistID = strings.TrimSpace(cfg.CloudGistID)
 	cfg.CloudPWAURL = strings.TrimSpace(cfg.CloudPWAURL)
@@ -197,17 +208,17 @@ func saveSettingsRaw(exec executor, cfg model.Settings) (model.Settings, error) 
 UPDATE settings SET
 	handle = ?, track_from = ?, indices = ?, include_contests = ?, exclude_contests = ?,
 	goal_day = ?, goal_week = ?, goal_study_min = ?, plan_mode = ?, plan_order = ?, auto_solve = ?,
-	import_tried = ?, tried_min_rating = ?, import_vjudge = ?, hide_solved = ?, theme = ?,
+	import_tried = ?, tried_min_rating = ?, hide_solved = ?, theme = ?,
 	auto_sync_on_launch = ?, auto_sync_minutes = ?, notifications_enabled = ?, sound_enabled = ?, celebrations_enabled = ?,
-	minimize_to_tray = ?, tray_click_action = ?, remote_enabled = ?, remote_port = ?,
+	minimize_to_tray = ?, tray_click_action = ?, glass_pill_enabled = ?, glass_pill_position = ?, remote_enabled = ?, remote_port = ?,
 	cloud_sync_enabled = ?, cloud_gist_id = ?, cloud_pwa_url = ?, ui_zoom = ?
 WHERE id = 1`,
 		cfg.Handle, cfg.TrackFrom, cfg.Indices, cfg.IncludeContests, cfg.ExcludeContests,
 		cfg.GoalDay, cfg.GoalWeek, cfg.GoalStudyMin, cfg.PlanMode, cfg.PlanOrder, boolToInt(cfg.AutoSolve),
-		boolToInt(cfg.ImportTried), cfg.TriedMinRating, boolToInt(cfg.ImportVjudge),
+		boolToInt(cfg.ImportTried), cfg.TriedMinRating,
 		boolToInt(cfg.HideSolved), cfg.Theme, boolToInt(cfg.AutoSyncOnLaunch),
 		cfg.AutoSyncMinutes, boolToInt(cfg.NotificationsEnabled), boolToInt(cfg.SoundEnabled), boolToInt(cfg.CelebrationsEnabled),
-		boolToInt(cfg.MinimizeToTray), cfg.TrayClickAction, boolToInt(cfg.RemoteEnabled), cfg.RemotePort,
+		boolToInt(cfg.MinimizeToTray), cfg.TrayClickAction, boolToInt(cfg.GlassPillEnabled), cfg.GlassPillPosition, boolToInt(cfg.RemoteEnabled), cfg.RemotePort,
 		boolToInt(cfg.CloudSyncEnabled), cfg.CloudGistID, cfg.CloudPWAURL, cfg.UIZoom,
 	)
 	if err != nil {

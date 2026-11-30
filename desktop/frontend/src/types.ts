@@ -34,6 +34,7 @@ export interface RoutineDay {
   goals: RoutineGoal[];
 }
 export type TrayClickAction = 'toggle_window' | 'toggle_timer';
+export type GlassPillPosition = 'top_center' | 'top_left' | 'top_right';
 
 export interface Problem {
   key: string;
@@ -116,7 +117,6 @@ export interface Settings {
   autoSolve: boolean;
   importTried: boolean;
   triedMinRating: number;
-  importVjudge: boolean;
   hideSolved: boolean;
   theme: ThemeMode;
   autoSyncOnLaunch: boolean;
@@ -126,6 +126,8 @@ export interface Settings {
   celebrationsEnabled: boolean;
   minimizeToTray: boolean;
   trayClickAction: TrayClickAction;
+  glassPillEnabled: boolean;
+  glassPillPosition: GlassPillPosition;
   remoteEnabled: boolean;
   remotePort: number;
   cloudSyncEnabled: boolean;
@@ -230,7 +232,6 @@ export interface SolveCelebration {
 export interface SyncResult {
   added: number;
   tried: number;
-  vjudge: number;
   refreshed: number;
   autoSolved: number;
   autoSolvedProblems?: SolvedProblemSummary[];
@@ -300,11 +301,6 @@ export interface WorkLists {
   upcoming: Problem[];
 }
 
-export interface VjudgeStatus {
-  connected: boolean;
-  username: string;
-}
-
 export interface Workspace {
   problems: Problem[];
   studyTopics: StudyTopic[];
@@ -314,7 +310,6 @@ export interface Bootstrap extends Workspace {
   appVersion: string;
   settings: Settings;
   timerSnapshot: TimerSnapshot;
-  vjudge: VjudgeStatus;
   lastSyncAt: string;
   lastSyncSummary: string;
 }

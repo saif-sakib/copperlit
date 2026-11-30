@@ -236,7 +236,7 @@ func (a *App) runBackgroundSync() {
 func (a *App) finishCodeforcesSync(result model.SyncResult) {
 	a.ensureDefaultTimerSelection()
 	a.emitTimerSnapshot()
-	if result.Added+result.Tried+result.Vjudge+result.Refreshed+result.AutoSolved+result.Reverted+result.Scheduled > 0 {
+	if result.Added+result.Tried+result.Refreshed+result.AutoSolved+result.Reverted+result.Scheduled > 0 {
 		a.emitDataRefresh()
 	} else {
 		// The LAN status still needs the new sync time and summary.

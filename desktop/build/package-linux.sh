@@ -44,7 +44,7 @@ Exec=copperlit
 Icon=copperlit
 Terminal=false
 Categories=Office;
-Keywords=planner;study;focus;timer;codeforces;vjudge;upsolve;
+Keywords=planner;study;focus;timer;codeforces;upsolve;
 StartupWMClass=copperlit
 EOF
 desktop-file-validate "$deb_dir/usr/share/applications/copperlit.desktop"

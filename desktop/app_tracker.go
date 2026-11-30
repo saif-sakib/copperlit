@@ -12,7 +12,6 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/export"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/planner"
-	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/secrets"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/stats"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -33,7 +32,6 @@ func (a *App) GetBootstrap() (model.Bootstrap, error) {
 	}
 	a.timerMu.Unlock()
 
-	vjUser, _ := a.store.GetMeta("vjudge_user")
 	lastAt, _ := a.store.GetMeta("last_sync_at")
 	lastSum, _ := a.store.GetMeta("last_sync_summary")
 
@@ -42,7 +40,6 @@ func (a *App) GetBootstrap() (model.Bootstrap, error) {
 		Settings:        cfg,
 		Workspace:       workspace,
 		TimerSnapshot:   a.GetTimerSnapshot(),
-		Vjudge:          model.VjudgeStatus{Connected: vjUser != "", Username: vjUser},
 		LastSyncAt:      lastAt,
 		LastSyncSummary: lastSum,
 	}, nil
@@ -271,6 +268,7 @@ func (a *App) SaveSettings(cfg model.Settings) (model.Settings, error) {
 	saved, err := a.store.SaveSettings(cfg)
 	if err == nil {
 		a.setMinimizeToTray(saved.MinimizeToTray)
+		a.applyGlassPillSettings(saved)
 		if saved.PlanOrder != prev.PlanOrder || saved.GoalDay != prev.GoalDay ||
 			saved.GoalWeek != prev.GoalWeek || saved.GoalStudyMin != prev.GoalStudyMin {
 			a.emitDataRefresh()
@@ -278,29 +276,6 @@ func (a *App) SaveSettings(cfg model.Settings) (model.Settings, error) {
 		a.scheduleCloudSync()
 	}
 	return saved, err
-}
-
-func (a *App) ConnectVjudge(username, password string) (model.VjudgeStatus, error) {
-	user := strings.TrimSpace(username)
-	if user == "" || password == "" {
-		return model.VjudgeStatus{}, fmt.Errorf("both username and password are required")
-	}
-	if _, err := a.vj.Login(user, password); err != nil {
-		return model.VjudgeStatus{}, err
-	}
-	if err := secrets.SaveVjudgePassword(a.store.DataDir(), user, password); err != nil {
-		return model.VjudgeStatus{}, err
-	}
-	if err := a.store.SetMeta("vjudge_user", user); err != nil {
-		return model.VjudgeStatus{}, err
-	}
-	return model.VjudgeStatus{Connected: true, Username: user}, nil
-}
-
-func (a *App) DisconnectVjudge() error {
-	user, _ := a.store.GetMeta("vjudge_user")
-	secrets.DeleteVjudgePassword(a.store.DataDir(), user)
-	return a.store.DeleteMeta("vjudge_user")
 }
 
 func (a *App) ExportBackupJSON() (string, error) {

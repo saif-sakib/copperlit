@@ -101,7 +101,7 @@ func TestSyncTwoWayReconciliation(t *testing.T) {
 	}
 
 	cf := &codeforces.Client{BaseURL: srv.URL, HTTP: srv.Client()}
-	svc := NewService(store, cf, nil)
+	svc := NewService(store, cf)
 
 	res, err := svc.SyncNow(nil)
 	if err != nil {
@@ -200,7 +200,7 @@ func TestSyncRefillsTomorrowWhenReplannedProblemsWereAlreadySolved(t *testing.T)
 		t.Fatal(err)
 	}
 
-	svc := NewService(store, &codeforces.Client{BaseURL: srv.URL, HTTP: srv.Client()}, nil)
+	svc := NewService(store, &codeforces.Client{BaseURL: srv.URL, HTTP: srv.Client()})
 	res, err := svc.SyncNow(nil)
 	if err != nil || res.AutoSolved != 1 || res.Scheduled != 1 {
 		t.Fatalf("expected one solve and one deadline refill, got %+v, %v", res, err)
@@ -287,7 +287,7 @@ func TestSyncAutoSolvedExcludesTimestampBackfill(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := NewService(store, &codeforces.Client{BaseURL: srv.URL, HTTP: srv.Client()}, nil)
+	svc := NewService(store, &codeforces.Client{BaseURL: srv.URL, HTTP: srv.Client()})
 	res, err := svc.SyncNow(nil)
 	if err != nil {
 		t.Fatalf("SyncNow: %v", err)

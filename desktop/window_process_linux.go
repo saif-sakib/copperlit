@@ -78,7 +78,7 @@ func (c *windowControl) Apply(command WindowCommand, result *WindowResult) error
 		if !c.closing.CompareAndSwap(false, true) {
 			return nil
 		}
-	case windowSetMini:
+	case windowSetMini, windowShow:
 		c.bridge.mini.Store(command.Mini)
 	case windowSuspend:
 		*result = c.suspend()

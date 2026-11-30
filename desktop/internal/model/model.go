@@ -65,6 +65,12 @@ const (
 	TrayClickToggleTimer  = "toggle_timer"
 )
 
+const (
+	PillPosTopCenter = "top_center"
+	PillPosTopLeft   = "top_left"
+	PillPosTopRight  = "top_right"
+)
+
 type RatingBand struct {
 	Min          int    `json:"min"`
 	MaxExclusive int    `json:"maxExclusive"`
@@ -120,7 +126,6 @@ type Settings struct {
 	AutoSolve            bool    `json:"autoSolve"`
 	ImportTried          bool    `json:"importTried"`
 	TriedMinRating       int     `json:"triedMinRating"`
-	ImportVjudge         bool    `json:"importVjudge"`
 	HideSolved           bool    `json:"hideSolved"`
 	Theme                string  `json:"theme"`
 	AutoSyncOnLaunch     bool    `json:"autoSyncOnLaunch"`
@@ -130,6 +135,8 @@ type Settings struct {
 	CelebrationsEnabled  bool    `json:"celebrationsEnabled"`
 	MinimizeToTray       bool    `json:"minimizeToTray"`
 	TrayClickAction      string  `json:"trayClickAction"`
+	GlassPillEnabled     bool    `json:"glassPillEnabled"`
+	GlassPillPosition    string  `json:"glassPillPosition"`
 	RemoteEnabled        bool    `json:"remoteEnabled"`
 	RemotePort           int     `json:"remotePort"`
 	CloudSyncEnabled     bool    `json:"cloudSyncEnabled"`
@@ -200,7 +207,6 @@ func DefaultSettings() Settings {
 		AutoSolve:            true,
 		ImportTried:          false,
 		TriedMinRating:       1400,
-		ImportVjudge:         false,
 		HideSolved:           false,
 		Theme:                "dark",
 		AutoSyncOnLaunch:     true,
@@ -210,6 +216,8 @@ func DefaultSettings() Settings {
 		CelebrationsEnabled:  true,
 		MinimizeToTray:       true,
 		TrayClickAction:      TrayClickToggleWindow,
+		GlassPillEnabled:     false,
+		GlassPillPosition:    PillPosTopCenter,
 		RemoteEnabled:        false,
 		RemotePort:           18421,
 		CloudSyncEnabled:     false,
@@ -323,7 +331,6 @@ type SolveCelebration struct {
 type SyncResult struct {
 	Added              int                    `json:"added"`
 	Tried              int                    `json:"tried"`
-	Vjudge             int                    `json:"vjudge"`
 	Refreshed          int                    `json:"refreshed"`
 	AutoSolved         int                    `json:"autoSolved"`
 	AutoSolvedProblems []SolvedProblemSummary `json:"autoSolvedProblems,omitempty"`
@@ -388,11 +395,6 @@ type DashboardStats struct {
 	Last84Days         []DaySolveStat     `json:"last84Days"`
 }
 
-type VjudgeStatus struct {
-	Connected bool   `json:"connected"`
-	Username  string `json:"username"`
-}
-
 type Workspace struct {
 	Problems    []Problem    `json:"problems"`
 	StudyTopics []StudyTopic `json:"studyTopics"`
@@ -403,7 +405,6 @@ type Bootstrap struct {
 	AppVersion      string        `json:"appVersion"`
 	Settings        Settings      `json:"settings"`
 	TimerSnapshot   TimerSnapshot `json:"timerSnapshot"`
-	Vjudge          VjudgeStatus  `json:"vjudge"`
 	LastSyncAt      string        `json:"lastSyncAt"`
 	LastSyncSummary string        `json:"lastSyncSummary"`
 }

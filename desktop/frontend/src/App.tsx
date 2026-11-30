@@ -10,7 +10,6 @@ import { ToastStack } from './components/Toast';
 import type { TrackerFilters } from './components/TrackerView';
 import { useTimerClock, type TimerReading } from './hooks/useTimerClock';
 import { useWindowProtection } from './hooks/useWindowProtection';
-import { VjudgeModal } from './components/VjudgeModal';
 import type {
   CloudSyncStatus,
   DashboardStats,
@@ -25,7 +24,6 @@ import type {
   TimerKind,
   TimerSnapshot,
   ToastItem,
-  VjudgeStatus,
   Workspace,
 } from './types';
 import { isGrandCelebration, playOvertimeChime, playSolveFanfare, playSoundCue } from './utils/celebrate';
@@ -85,7 +83,6 @@ export function App() {
   const [dashboardRetry, setDashboardRetry] = useState(0);
   const [localDay, setLocalDay] = useState(todayISO);
   const statsSource = useRef<{ workspace: Workspace; day: string } | null>(null);
-  const [vjudge, setVjudge] = useState<VjudgeStatus>({ connected: false, username: '' });
   const [lastSyncAt, setLastSyncAt] = useState('');
   const [lastSyncSummary, setLastSyncSummary] = useState('');
   const [filters, setFilters] = useState<TrackerFilters>({ search: '', filter: 'active', ratingBand: 'all', sortBy: 'priority', page: 0 });
@@ -104,7 +101,6 @@ export function App() {
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus | null>(null);
-  const [vjudgeOpen, setVjudgeOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [celebration, setCelebration] = useState<{ id: number; data: SolveCelebrationData } | null>(null);
@@ -122,7 +118,7 @@ export function App() {
   const prevTimerSnapRef = useRef<TimerSnapshot | null>(null);
   const localTimerCueUntilRef = useRef(0);
 
-  useWindowProtection(loading || !!selectedProblem || addOpen || logStudyOpen || remoteOpen || vjudgeOpen);
+  useWindowProtection(loading || !!selectedProblem || addOpen || logStudyOpen || remoteOpen);
 
   useEffect(() => {
     if (!loading && !bootError) saveDesktopView({ tab, filters, sidebarCollapsed });
@@ -257,7 +253,6 @@ export function App() {
         setSidebarCollapsed(resume.view.sidebarCollapsed);
       }
       if (resume) setMiniMode(resume.mini);
-      setVjudge(boot.vjudge);
       setLastSyncAt(boot.lastSyncAt);
       setLastSyncSummary(boot.lastSyncSummary);
       updateTimerSnap(boot.timerSnapshot || EMPTY_TIMER);
@@ -329,7 +324,7 @@ export function App() {
       setLastSyncSummary(res.summary);
       if (
         !res.autoSolvedProblems?.length &&
-        res.added + res.tried + res.vjudge + res.refreshed + (res.reverted || 0) + res.scheduled > 0
+        res.added + res.tried + res.refreshed + (res.reverted || 0) + res.scheduled > 0
       ) {
         playSoundCue(settingsRef.current?.soundEnabled ?? true, 'sync');
       }
@@ -665,6 +660,20 @@ export function App() {
     await api.exitMiniMode();
   }, []);
 
+  const handleToggleGlassPill = useCallback(async () => {
+    try {
+      const enabled = await api.toggleGlassPill();
+      setSettings((prev) => (prev ? { ...prev, glassPillEnabled: enabled } : prev));
+      notifyToast(
+        enabled ? 'Click-through glass pill active — clicks pass right through it.' : 'Glass pill hidden.',
+        'info',
+        'Glass Pill',
+      );
+    } catch (err: any) {
+      notifyToast(err?.message || String(err), 'err', 'Glass Pill');
+    }
+  }, [notifyToast]);
+
   const handleHideToTray = useCallback(async () => {
     const ok = await api.hideToTray();
     if (!ok) {
@@ -714,6 +723,13 @@ export function App() {
       { id: 'tab-dash', label: 'Go to Study & Upsolve Dashboard', shortcut: '2', run: () => setTab('dashboard') },
       { id: 'tab-timer', label: 'Go to Study Timer', shortcut: '3', run: () => setTab('timer') },
       { id: 'tab-settings', label: 'Go to Settings', shortcut: '4', run: () => setTab('settings') },
+      {
+        id: 'glass-pill',
+        label: settings?.glassPillEnabled
+          ? 'Hide Glass Pill Overlay'
+          : 'Show Glass Pill Overlay (Click-Through)',
+        run: handleToggleGlassPill,
+      },
       { id: 'float', label: 'Float Always-On-Top Mini Timer', run: handleEnterMini },
       { id: 'add', label: 'Add Codeforces Problem Manually', run: () => setAddOpen(true) },
       { id: 'plan-hard', label: 'Plan Deadlines: Hard → Easy', run: () => handleReplan('hard', false) },
@@ -722,7 +738,18 @@ export function App() {
       { id: 'plan-random', label: 'Plan Deadlines: Random Shuffle', run: () => handleReplan('random', true) },
       { id: 'theme', label: 'Toggle Dark / Light Theme', run: handleToggleTheme },
     ],
-    [applyZoom, handleEnterMini, handleHideToTray, handleReplan, handleSyncCloudNow, handleSyncNow, handleToggleTheme, zoom],
+    [
+      applyZoom,
+      handleEnterMini,
+      handleHideToTray,
+      handleReplan,
+      handleSyncCloudNow,
+      handleSyncNow,
+      handleToggleGlassPill,
+      handleToggleTheme,
+      settings?.glassPillEnabled,
+      zoom,
+    ],
   );
 
   // Global keyboard & Ctrl+Wheel zoom shortcuts
@@ -767,11 +794,10 @@ export function App() {
         else if (remoteOpen) setRemoteOpen(false);
         else if (logStudyOpen) setLogStudy(null);
         else if (addOpen) setAddOpen(false);
-        else if (vjudgeOpen) setVjudgeOpen(false);
         else if (selectedKey) setSelectedKey(null);
         return;
       }
-      if (paletteOpen || remoteOpen || logStudyOpen || addOpen || vjudgeOpen || selectedKey || miniMode) return;
+      if (paletteOpen || remoteOpen || logStudyOpen || addOpen || selectedKey || miniMode) return;
       if ((e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable]')) return;
       if (e.key === '/') {
         e.preventDefault();
@@ -801,7 +827,7 @@ export function App() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [applyZoom, celebration, handleHideToTray, handleSyncNow, addOpen, logStudyOpen, miniMode, paletteOpen, remoteOpen, selectedKey, vjudgeOpen, zoom]);
+  }, [applyZoom, celebration, handleHideToTray, handleSyncNow, addOpen, logStudyOpen, miniMode, paletteOpen, remoteOpen, selectedKey, zoom]);
 
   if (loading) return <ViewMessage>Loading Copperlit…</ViewMessage>;
   if (!settings) {
@@ -898,6 +924,14 @@ export function App() {
                 {timerSnap.problemName}
               </span>
               <div style={{ display: 'flex', gap: '0.15rem' }}>
+                <button
+                  class="btn ghost sm"
+                  style={settings.glassPillEnabled ? { color: 'var(--done-fg)' } : undefined}
+                  title={settings.glassPillEnabled ? 'Hide Glass Pill Overlay' : 'Show Click-Through Glass Pill'}
+                  onClick={handleToggleGlassPill}
+                >
+                  {settings.glassPillEnabled ? '◉' : '◎'}
+                </button>
                 <button class="btn ghost sm" title="Minimize to Tray" onClick={handleHideToTray}>⬇</button>
                 <button class="btn ghost sm" title="Float Always-On-Top" onClick={handleEnterMini}>📌</button>
               </div>
@@ -1056,6 +1090,7 @@ export function App() {
               currentProblem={timerProblem}
               currentTopic={timerTopic}
               soundEnabled={settings.soundEnabled}
+              glassPillEnabled={settings.glassPillEnabled}
               theme={settings.theme}
               onSelectKey={async (k) => {
                 try {
@@ -1090,6 +1125,7 @@ export function App() {
                 setSettings(saved);
               }}
               onEnterMini={handleEnterMini}
+              onToggleGlassPill={handleToggleGlassPill}
               onHideToTray={handleHideToTray}
               onOpenLogStudy={() => setLogStudy({})}
             />
@@ -1098,7 +1134,6 @@ export function App() {
           {tab === 'settings' && (
             <SettingsView
               settings={settings}
-              vjudge={vjudge}
               remoteStatus={remoteStatus}
               cloudStatus={cloudStatus}
               appVersion={appVersion}
@@ -1111,12 +1146,6 @@ export function App() {
                 applyRootZoom(nextZoom);
                 document.documentElement.setAttribute('data-theme', saved.theme);
                 notifyToast('Settings saved.', 'ok');
-              }}
-              onOpenVjudgeModal={() => setVjudgeOpen(true)}
-              onDisconnectVjudge={async () => {
-                await api.disconnectVjudge();
-                setVjudge({ connected: false, username: '' });
-                notifyToast('Vjudge account disconnected.', 'info');
               }}
               onOpenRemote={() => setRemoteOpen(true)}
               onSyncCloud={handleSyncCloudNow}
@@ -1197,15 +1226,6 @@ export function App() {
           />
         )}
       </Suspense>
-
-      <VjudgeModal
-        open={vjudgeOpen}
-        onClose={() => setVjudgeOpen(false)}
-        onConnected={(st) => {
-          setVjudge(st);
-          notifyToast(`Connected as ${st.username}`, 'ok', 'Vjudge');
-        }}
-      />
 
       <CommandPalette
         open={paletteOpen}

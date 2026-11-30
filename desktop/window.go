@@ -67,6 +67,7 @@ type appWindow interface {
 type wailsWindow struct {
 	ctx       context.Context
 	mu        sync.Mutex
+	mini      bool
 	placement WindowPlacement
 }
 
@@ -82,6 +83,7 @@ func (w *wailsWindow) rememberPlacement() {
 }
 
 func (w *wailsWindow) setMini(on bool) {
+	w.mini = on
 	if on {
 		w.rememberPlacement()
 		runtime.WindowUnmaximise(w.ctx)
@@ -105,7 +107,14 @@ func (w *wailsWindow) apply(command WindowCommand) (WindowResult, error) {
 	switch command.Kind {
 	case windowShow:
 		runtime.WindowShow(w.ctx)
-		runtime.WindowUnminimise(w.ctx)
+		if runtime.WindowIsMinimised(w.ctx) {
+			runtime.WindowUnminimise(w.ctx)
+		}
+		w.mu.Lock()
+		if command.Mini != w.mini {
+			w.setMini(command.Mini)
+		}
+		w.mu.Unlock()
 	case windowHide:
 		runtime.WindowHide(w.ctx)
 	case windowMinimize:

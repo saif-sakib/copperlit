@@ -108,6 +108,7 @@ func (w *linuxWindow) apply(command WindowCommand) (WindowResult, error) {
 	switch command.Kind {
 	case windowShow:
 		w.visible = true
+		w.mini = command.Mini
 		w.cancelSuspension()
 		if session == nil && !w.quitting {
 			err := w.launch()

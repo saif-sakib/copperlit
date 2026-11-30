@@ -149,6 +149,12 @@ func ImportJSON(store *db.Store, data []byte) (model.ImportResult, error) {
 		if _, hasCelebrations := rawSettings.Settings["celebrationsEnabled"]; !hasCelebrations {
 			next.CelebrationsEnabled = existing.CelebrationsEnabled
 		}
+		if _, hasGlassPill := rawSettings.Settings["glassPillEnabled"]; !hasGlassPill {
+			next.GlassPillEnabled = existing.GlassPillEnabled
+		}
+		if _, hasGlassPillPos := rawSettings.Settings["glassPillPosition"]; !hasGlassPillPos {
+			next.GlassPillPosition = existing.GlassPillPosition
+		}
 		next.CloudSyncEnabled, next.CloudGistID, next.CloudPWAURL = existing.CloudSyncEnabled, existing.CloudGistID, existing.CloudPWAURL
 		next.RemoteEnabled, next.RemotePort = existing.RemoteEnabled, existing.RemotePort
 		if _, err := store.SaveSettings(next); err != nil {

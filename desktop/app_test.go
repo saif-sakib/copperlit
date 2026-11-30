@@ -9,6 +9,7 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/db"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/remote"
+	"github.com/wailsapp/wails/v2/pkg/options"
 )
 
 func TestSaveSettingsPreservesCloudAndRemoteConfig(t *testing.T) {
@@ -204,18 +205,47 @@ type emittedEvent struct {
 }
 
 type fakeWindow struct {
-	mu     sync.Mutex
-	events []emittedEvent
+	mu        sync.Mutex
+	events    []emittedEvent
+	commands  []WindowCommand
+	minimized bool
 }
 
-func (f *fakeWindow) apply(WindowCommand) (WindowResult, error) {
+func (f *fakeWindow) apply(cmd WindowCommand) (WindowResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commands = append(f.commands, cmd)
+	switch cmd.Kind {
+	case windowIsMinimized:
+		return WindowResult{Minimized: f.minimized}, nil
+	case windowMinimize:
+		f.minimized = true
+	case windowShow:
+		f.minimized = false
+	}
 	return WindowResult{}, nil
+}
+
+func (f *fakeWindow) popCommands() []WindowCommand {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := append([]WindowCommand(nil), f.commands...)
+	f.commands = nil
+	return out
 }
 
 func (f *fakeWindow) emit(name string, args ...any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.events = append(f.events, emittedEvent{name: name, args: args})
+}
+
+func (f *fakeWindow) popEvents() []emittedEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := append([]emittedEvent(nil), f.events...)
+	f.events = nil
+	return out
 }
 
 func (f *fakeWindow) popCelebrations() []model.SolveCelebration {
@@ -359,5 +389,135 @@ func TestProblemSolvedEmitsCelebration(t *testing.T) {
 	}
 	if got := fw.popCelebrations(); len(got) != 0 {
 		t.Fatalf("expected celebration suppressed when CelebrationsEnabled=false, got %+v", got)
+	}
+}
+
+func TestReopenAfterMinimizingFloatOpensMainWindow(t *testing.T) {
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	app := NewApp(store, nil)
+	defer func() {
+		app.stopOnce.Do(func() { close(app.stopAuto) })
+		app.stopCloudDebounce()
+	}()
+	fw := &fakeWindow{}
+	app.window = fw
+
+	// 1. User explicitly enters Float mode.
+	app.EnterMiniMode()
+	app.miniMu.Lock()
+	inMini := app.isMini
+	app.miniMu.Unlock()
+	if !inMini {
+		t.Fatal("expected isMini=true after EnterMiniMode")
+	}
+	cmds := fw.popCommands()
+	if len(cmds) != 1 || cmds[0].Kind != windowShow || !cmds[0].Mini {
+		t.Fatalf("expected windowShow{Mini:true}, got %+v", cmds)
+	}
+
+	// 2. Float gets minimized/hidden to tray, then user reopens app via ShowFromTray / ToggleWindowVisibility.
+	app.winMu.Lock()
+	app.windowHidden = true
+	app.winMu.Unlock()
+	app.ShowFromTray()
+	app.miniMu.Lock()
+	inMini = app.isMini
+	app.miniMu.Unlock()
+	if inMini {
+		t.Fatal("expected ShowFromTray to exit mini mode and open main window")
+	}
+	cmds = fw.popCommands()
+	if len(cmds) != 1 || cmds[0].Kind != windowShow || cmds[0].Mini {
+		t.Fatalf("expected windowShow{Mini:false} on reopen, got %+v", cmds)
+	}
+
+	// 3. Re-enter Float, minimize it on taskbar (not yet hidden to tray), then launch second instance -> opens main window.
+	app.EnterMiniMode()
+	fw.popCommands()
+	fw.mu.Lock()
+	fw.minimized = true
+	fw.mu.Unlock()
+	app.ToggleWindowVisibility()
+	app.miniMu.Lock()
+	inMini = app.isMini
+	app.miniMu.Unlock()
+	if inMini {
+		t.Fatal("expected ToggleWindowVisibility while Float minimized to open main window")
+	}
+	cmds = fw.popCommands()
+	if len(cmds) != 2 || cmds[1].Kind != windowShow || cmds[1].Mini {
+		t.Fatalf("expected windowShow{Mini:false} after ToggleWindowVisibility, got %+v", cmds)
+	}
+
+	// 4. While Float is open and visible, launching app launcher again opens main window.
+	app.EnterMiniMode()
+	fw.popCommands()
+	app.onSecondInstanceLaunch(options.SecondInstanceData{})
+	app.miniMu.Lock()
+	inMini = app.isMini
+	app.miniMu.Unlock()
+	if inMini {
+		t.Fatal("expected second instance activation to open main window")
+	}
+	cmds = fw.popCommands()
+	if len(cmds) != 1 || cmds[0].Kind != windowShow || cmds[0].Mini {
+		t.Fatalf("expected windowShow{Mini:false} on second instance launch, got %+v", cmds)
+	}
+
+	// 5. ToggleFloatFromTray: main -> Float -> ExitMiniMode.
+	app.ToggleFloatFromTray()
+	cmds = fw.popCommands()
+	if len(cmds) < 2 || cmds[len(cmds)-1].Kind != windowShow || !cmds[len(cmds)-1].Mini {
+		t.Fatalf("expected ToggleFloatFromTray from main to enter Float, got %+v", cmds)
+	}
+	app.ToggleFloatFromTray()
+	cmds = fw.popCommands()
+	if len(cmds) < 2 || cmds[len(cmds)-1].Kind != windowSetMini || cmds[len(cmds)-1].Mini {
+		t.Fatalf("expected ToggleFloatFromTray while in Float to exit to main, got %+v", cmds)
+	}
+}
+
+func TestToggleGlassPillPersistsAndEmitsSettingsChanged(t *testing.T) {
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	app := NewApp(store, nil)
+	defer func() {
+		app.stopOnce.Do(func() { close(app.stopAuto) })
+		app.stopCloudDebounce()
+	}()
+	fw := &fakeWindow{}
+	app.window = fw
+
+	enabled, err := app.ToggleGlassPill()
+	if err != nil || !enabled {
+		t.Fatalf("first ToggleGlassPill: enabled=%v err=%v", enabled, err)
+	}
+	cfg, err := store.GetSettings()
+	if err != nil || !cfg.GlassPillEnabled {
+		t.Fatalf("expected persisted GlassPillEnabled=true, got %+v err=%v", cfg, err)
+	}
+	events := fw.popEvents()
+	if len(events) != 1 || events[0].name != "settings:changed" {
+		t.Fatalf("expected settings:changed event, got %+v", events)
+	}
+
+	cfg.GlassPillPosition = model.PillPosTopRight
+	saved, err := app.SaveSettings(cfg)
+	if err != nil || saved.GlassPillPosition != model.PillPosTopRight || !saved.GlassPillEnabled {
+		t.Fatalf("expected SaveSettings to update GlassPillPosition, got %+v err=%v", saved, err)
+	}
+
+	enabled, err = app.ToggleGlassPill()
+	if err != nil || enabled {
+		t.Fatalf("second ToggleGlassPill: enabled=%v err=%v", enabled, err)
 	}
 }

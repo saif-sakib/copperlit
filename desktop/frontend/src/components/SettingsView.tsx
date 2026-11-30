@@ -1,18 +1,15 @@
 import { useEffect, useState } from 'preact/hooks';
 import { useWindowProtection } from '../hooks/useWindowProtection';
 import { api } from '../api';
-import type { CloudSyncStatus, PlanMode, PlanOrder, RemoteStatus, Settings, ThemeMode, TrayClickAction, VjudgeStatus } from '../types';
+import type { CloudSyncStatus, GlassPillPosition, PlanMode, PlanOrder, RemoteStatus, Settings, ThemeMode, TrayClickAction } from '../types';
 
 export function SettingsView({
   settings,
-  vjudge,
   remoteStatus,
   cloudStatus,
   appVersion,
   onPreviewZoom,
   onSave,
-  onOpenVjudgeModal,
-  onDisconnectVjudge,
   onOpenRemote,
   onSyncCloud,
   onPreviewCelebration,
@@ -20,14 +17,11 @@ export function SettingsView({
   notifyToast,
 }: {
   settings: Settings;
-  vjudge: VjudgeStatus;
   remoteStatus: RemoteStatus | null;
   cloudStatus: CloudSyncStatus | null;
   appVersion: string;
   onPreviewZoom: (z: number) => void;
   onSave: (next: Settings) => Promise<void>;
-  onOpenVjudgeModal: () => void;
-  onDisconnectVjudge: () => Promise<void>;
   onOpenRemote: () => void;
   onSyncCloud: () => Promise<void>;
   onPreviewCelebration: (soundEnabled: boolean) => void;
@@ -249,40 +243,6 @@ export function SettingsView({
           </div>
         </div>
 
-        {/* Vjudge */}
-        <div class="card">
-          <h3 class="card-title">Vjudge Integration (Optional)</h3>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
-            <div>
-              <div class="field-label">
-                {vjudge.connected ? `Connected as ${vjudge.username}` : 'Not connected'}
-              </div>
-              <div class="field-help">
-                Reads your Vjudge submission history and imports unsolved Codeforces problems.
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              {vjudge.connected ? (
-                <button type="button" class="btn danger sm" onClick={onDisconnectVjudge}>
-                  Disconnect
-                </button>
-              ) : (
-                <button type="button" class="btn sm" onClick={onOpenVjudgeModal}>
-                  Connect Vjudge Account
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div class="toggle-row" style={{ marginTop: '8px' }}>
-            <div>
-              <div class="field-label">Import my unsolved attempts (Vjudge)</div>
-              <div class="field-help">Non-fatal: if Vjudge endpoints change, sync reports a warning and continues with Codeforces.</div>
-            </div>
-            <input type="checkbox" checked={form.importVjudge} onChange={(e) => set('importVjudge', (e.target as HTMLInputElement).checked)} />
-          </div>
-        </div>
-
         {/* Desktop Preferences */}
         <div class="card">
           <h3 class="card-title">Desktop &amp; Automation</h3>
@@ -366,6 +326,33 @@ export function SettingsView({
               >
                 <option value="toggle_window">Show / Hide Window</option>
                 <option value="toggle_timer">Start / Pause Timer</option>
+              </select>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <div class="field-label">Click-through glass timer pill</div>
+                <div class="field-help">Show a tiny translucent, view-only timer pill above other apps. Mouse clicks pass straight through to whatever is underneath.</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={form.glassPillEnabled}
+                onChange={(e) => set('glassPillEnabled', (e.target as HTMLInputElement).checked)}
+              />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <div class="field-label">Glass pill position</div>
+                <div class="field-help">Where the transparent glass pill sits along the top edge of your screen.</div>
+              </div>
+              <select
+                class="select"
+                style={{ minWidth: '14rem' }}
+                value={form.glassPillPosition || 'top_center'}
+                onChange={(e) => set('glassPillPosition', (e.target as HTMLSelectElement).value as GlassPillPosition)}
+              >
+                <option value="top_center">Top Center</option>
+                <option value="top_right">Top Right</option>
+                <option value="top_left">Top Left</option>
               </select>
             </div>
             <div class="toggle-row">

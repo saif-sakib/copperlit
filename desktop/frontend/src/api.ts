@@ -18,7 +18,6 @@ import type {
   TimerKind,
   TimerSaveResult,
   TimerSnapshot,
-  VjudgeStatus,
   Workspace,
 } from './types';
 import type { TrackerFilters } from './components/TrackerView';
@@ -92,11 +91,10 @@ interface WailsApp {
   DisconnectCloudSync(): Promise<CloudSyncStatus>;
   SyncCloudNow(): Promise<CloudSyncResult>;
   UpdateCloudPWAURL(pwaUrl: string): Promise<CloudSyncStatus>;
-  ConnectVjudge(username: string, password: string): Promise<VjudgeStatus>;
-  DisconnectVjudge(): Promise<void>;
   HideToTray(): Promise<boolean>;
   EnterMiniMode(): Promise<void>;
   ExitMiniMode(): Promise<void>;
+  ToggleGlassPill(): Promise<boolean>;
   OpenExternalURL(url: string): Promise<void>;
   SendNotification(title: string, body: string): Promise<void>;
   ExportBackupJSON(): Promise<string>;
@@ -206,11 +204,10 @@ export const api = {
   disconnectCloudSync: () => backend().DisconnectCloudSync(),
   syncCloudNow: () => backend().SyncCloudNow(),
   updateCloudPwaUrl: (pwaUrl: string) => backend().UpdateCloudPWAURL(pwaUrl),
-  connectVjudge: (user: string, pass: string) => backend().ConnectVjudge(user, pass),
-  disconnectVjudge: () => backend().DisconnectVjudge(),
   hideToTray: () => backend().HideToTray(),
   enterMiniMode: () => backend().EnterMiniMode(),
   exitMiniMode: () => backend().ExitMiniMode(),
+  toggleGlassPill: () => backend().ToggleGlassPill(),
   openExternalURL: (url: string) => {
     if (window.go?.main?.App || windowBridge()) {
       return backend().OpenExternalURL(url);

@@ -174,7 +174,17 @@ func TestImportJSONLegacySettingsPreservesCelebrations(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Legacy backup JSON omits celebrationsEnabled completely.
+	seedCfg, err := store.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedCfg.GlassPillEnabled = true
+	seedCfg.GlassPillPosition = model.PillPosTopLeft
+	if _, err := store.SaveSettings(seedCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy backup JSON omits celebrationsEnabled and glassPill settings completely.
 	legacyJSON := []byte(`{
   "version": "1.0.0",
   "settings": {
@@ -191,8 +201,8 @@ func TestImportJSONLegacySettingsPreservesCelebrations(t *testing.T) {
 		t.Fatalf("legacy import: res=%+v err=%v", res, err)
 	}
 	cfg, err := store.GetSettings()
-	if err != nil || !cfg.CelebrationsEnabled || cfg.Handle != "tourist" {
-		t.Fatalf("expected CelebrationsEnabled preserved as true for legacy backup, got %+v err=%v", cfg, err)
+	if err != nil || !cfg.CelebrationsEnabled || !cfg.GlassPillEnabled || cfg.GlassPillPosition != model.PillPosTopLeft || cfg.Handle != "tourist" {
+		t.Fatalf("expected CelebrationsEnabled & GlassPill settings preserved for legacy backup, got %+v err=%v", cfg, err)
 	}
 
 	// Explicit celebrationsEnabled: false should be honored.

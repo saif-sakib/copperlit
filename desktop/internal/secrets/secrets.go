@@ -39,63 +39,6 @@ func deleteCredential(account string) {
 	}
 }
 
-type fallbackCred struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
-
-func fallbackPath(dataDir string) string {
-	return filepath.Join(dataDir, "vj.cred")
-}
-
-func SaveVjudgePassword(dataDir, username, password string) error {
-	username = strings.TrimSpace(username)
-	if username == "" || password == "" {
-		return errors.New("username and password required")
-	}
-	if err := keyring.Set(keyringService, "vjudge:"+username, password); err == nil {
-		_ = os.Remove(fallbackPath(dataDir))
-		return nil
-	}
-	// Fallback when no Secret Service daemon is running (e.g., headless or minimal DE)
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
-	b, err := json.Marshal(fallbackCred{Username: username, Password: password})
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(fallbackPath(dataDir), b, 0o600)
-}
-
-func LoadVjudgePassword(dataDir, username string) (string, error) {
-	username = strings.TrimSpace(username)
-	if username == "" {
-		return "", errors.New("no vjudge username")
-	}
-	return loadCredential("vjudge:"+username, func() (string, error) {
-		b, err := os.ReadFile(fallbackPath(dataDir))
-		if err != nil {
-			return "", err
-		}
-		var cred fallbackCred
-		if err := json.Unmarshal(b, &cred); err != nil {
-			return "", err
-		}
-		if cred.Username != username || cred.Password == "" {
-			return "", errors.New("credentials mismatch")
-		}
-		return cred.Password, nil
-	})
-}
-
-func DeleteVjudgePassword(dataDir, username string) {
-	if strings.TrimSpace(username) != "" {
-		deleteCredential("vjudge:" + strings.TrimSpace(username))
-	}
-	_ = os.Remove(fallbackPath(dataDir))
-}
-
 const githubKeyringAccount = "github:gist_token"
 
 type fallbackToken struct {

@@ -18,11 +18,11 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/db"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/notify"
+	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/pill"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/remote"
 	syncsvc "github.com/Saif-Sakib/upsolve_tracker/desktop/internal/sync"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/timer"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/tray"
-	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/vjudge"
 	"github.com/wailsapp/wails/v2/pkg/options"
 )
 
@@ -30,12 +30,12 @@ type App struct {
 	window           appWindow
 	store            *db.Store
 	cf               *codeforces.Client
-	vj               *vjudge.Client
 	syncer           *syncsvc.Service
 	timerEngine      *timer.Engine
 	timerMu          sync.Mutex
 	timerWake        chan struct{}
 	trayCtrl         *tray.Controller
+	pillCtrl         *pill.Controller
 	remoteSrv        *remote.Server
 	remoteConfigMu   sync.Mutex
 	cloudSync        *cloudsync.Service
@@ -60,18 +60,17 @@ type App struct {
 
 func NewApp(store *db.Store, appIconPNG []byte) *App {
 	cf := codeforces.NewClient()
-	vj := vjudge.NewClient()
 	eng := timer.NewEngine()
 
 	app := &App{
 		store:       store,
 		cf:          cf,
-		vj:          vj,
-		syncer:      syncsvc.NewService(store, cf, vj),
+		syncer:      syncsvc.NewService(store, cf),
 		timerEngine: eng,
 		timerWake:   make(chan struct{}, 1),
 		windowWake:  make(chan struct{}, 1),
 		cloudSync:   cloudsync.NewService(store, store.DataDir()),
+		pillCtrl:    pill.NewController(),
 		stopAuto:    make(chan struct{}),
 		remoteEpoch: time.Now().UTC().Format(time.RFC3339Nano),
 	}
@@ -82,6 +81,7 @@ func NewApp(store *db.Store, appIconPNG []byte) *App {
 	app.trayCtrl = tray.NewController(tray.Callbacks{
 		OnLeftClick:   app.onTrayLeftClick,
 		OnToggleShow:  app.ToggleWindowVisibility,
+		OnTogglePill:  func() { _, _ = app.ToggleGlassPill() },
 		OnToggleFloat: app.ToggleFloatFromTray,
 		OnToggleTimer: func() { _, _ = app.TimerToggle() },
 		OnSaveTime:    func() { _, _ = app.TimerSaveCurrent(false) },
@@ -125,13 +125,17 @@ func (a *App) listenActivation(activate <-chan struct{}) {
 
 func (a *App) startCore() {
 	a.trayCtrl.Start()
-	a.refreshTray(false)
 	if cfg, err := a.store.GetSettings(); err == nil {
 		a.setMinimizeToTray(cfg.MinimizeToTray)
+		a.applyGlassPillSettings(cfg)
 		if cfg.RemoteEnabled {
 			_ = a.applyRemoteSettings(cfg)
 		}
 	}
+	if a.pillCtrl != nil {
+		a.pillCtrl.Start()
+	}
+	a.refreshTray(false)
 	go a.timerLoop()
 	go a.minimizeWatcher()
 	go a.cloudPollLoop()
@@ -188,6 +192,9 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.remoteSrv != nil {
 		a.remoteSrv.Stop()
 	}
+	if a.pillCtrl != nil {
+		a.pillCtrl.Stop()
+	}
 	a.trayCtrl.Stop()
 	_ = a.store.Close()
 }
@@ -229,7 +236,7 @@ func (a *App) HideToTray() bool {
 	return false
 }
 
-func (a *App) ShowFromTray() {
+func (a *App) showWindow(mini bool) {
 	if a.window == nil {
 		return
 	}
@@ -238,9 +245,13 @@ func (a *App) ShowFromTray() {
 		a.winMu.Unlock()
 		return
 	}
+	a.miniMu.Lock()
+	a.isMini = mini
+	a.miniMu.Unlock()
+
 	a.windowHidden = false
 	a.showGraceUntil = time.Now().Add(1500 * time.Millisecond)
-	_, err := a.applyWindow(WindowCommand{Kind: windowShow})
+	_, err := a.applyWindow(WindowCommand{Kind: windowShow, Mini: mini})
 	if err != nil {
 		a.windowHidden = true
 	}
@@ -250,6 +261,10 @@ func (a *App) ShowFromTray() {
 	}
 	a.wakeWindowWatcher()
 	a.refreshTray(false)
+}
+
+func (a *App) ShowFromTray() {
+	a.showWindow(false)
 }
 
 func (a *App) onTrayLeftClick() {
@@ -271,12 +286,13 @@ func (a *App) ToggleWindowVisibility() {
 }
 
 func (a *App) ToggleFloatFromTray() {
-	a.ShowFromTray()
+	hidden := a.isWindowHidden()
+	state, _ := a.applyWindow(WindowCommand{Kind: windowIsMinimized})
 	a.miniMu.Lock()
 	currentlyMini := a.isMini
 	a.miniMu.Unlock()
 
-	if currentlyMini {
+	if !hidden && !state.Minimized && currentlyMini {
 		a.ExitMiniMode()
 	} else {
 		a.EnterMiniMode()
@@ -294,6 +310,9 @@ func (a *App) QuitApp() {
 		a.stopCloudDebounce()
 		if a.remoteSrv != nil {
 			a.remoteSrv.Stop()
+		}
+		if a.pillCtrl != nil {
+			a.pillCtrl.Stop()
 		}
 		a.trayCtrl.Stop()
 		_, _ = a.applyWindow(WindowCommand{Kind: windowQuit})
@@ -353,14 +372,47 @@ func (a *App) wakeWindowWatcher() {
 	}
 }
 
+func (a *App) applyGlassPillSettings(cfg model.Settings) {
+	if a.pillCtrl != nil {
+		a.pillCtrl.SetTheme(cfg.Theme)
+		a.pillCtrl.SetPosition(cfg.GlassPillPosition)
+		a.pillCtrl.SetEnabled(cfg.GlassPillEnabled)
+		a.pillCtrl.Update(a.timerEngine.Snapshot(a.syncedNow()), false)
+	}
+	if a.trayCtrl != nil {
+		a.trayCtrl.SetPillEnabled(cfg.GlassPillEnabled)
+	}
+}
+
+func (a *App) ToggleGlassPill() (bool, error) {
+	cfg, err := a.store.GetSettings()
+	if err != nil {
+		return false, err
+	}
+	cfg.GlassPillEnabled = !cfg.GlassPillEnabled
+	saved, err := a.store.SaveSettings(cfg)
+	if err != nil {
+		return false, err
+	}
+	a.applyGlassPillSettings(saved)
+	a.emitUI("settings:changed", saved)
+	return saved.GlassPillEnabled, nil
+}
+
 func (a *App) refreshTray(pulse bool) {
 	snap := a.timerEngine.Snapshot(a.syncedNow())
 	a.trayCtrl.Update(snap, !a.isWindowHidden(), pulse)
+	if a.pillCtrl != nil {
+		a.pillCtrl.Update(snap, pulse)
+	}
 }
 
 func (a *App) emitTimerSnapshot() model.TimerSnapshot {
 	snap := a.timerEngine.Snapshot(a.syncedNow())
 	a.trayCtrl.Update(snap, !a.isWindowHidden(), false)
+	if a.pillCtrl != nil {
+		a.pillCtrl.Update(snap, false)
+	}
 	a.emitUI("timer:state", snap)
 	select {
 	case a.timerWake <- struct{}{}:
@@ -375,14 +427,7 @@ func (a *App) emitDataRefresh() {
 }
 
 func (a *App) EnterMiniMode() {
-	a.ShowFromTray()
-	a.miniMu.Lock()
-	defer a.miniMu.Unlock()
-	if a.isMini || a.window == nil {
-		return
-	}
-	a.isMini = true
-	_, _ = a.applyWindow(WindowCommand{Kind: windowSetMini, Mini: true})
+	a.showWindow(true)
 }
 
 func (a *App) ExitMiniMode() {

@@ -63,7 +63,7 @@ Exec="${exec_path}"
 Icon=copperlit
 Terminal=false
 Categories=Office;
-Keywords=planner;study;focus;timer;codeforces;vjudge;upsolve;
+Keywords=planner;study;focus;timer;codeforces;upsolve;
 StartupWMClass=copperlit
 EOF
   chmod 0644 "$DESKTOP_PATH"
