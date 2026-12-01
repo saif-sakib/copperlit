@@ -887,16 +887,14 @@ export function App() {
       <>
         <MiniTimer
           timer={timer}
-          problem={timerProblem}
-          topic={timerTopic}
-          theme={settings.theme}
+          problemUrl={timerProblem?.problemUrl}
           onToggleRun={handleToggleTimerRun}
           onReset={handleResetTimer}
           onSave={handleSaveTimer}
           onExpand={handleExitMini}
           onHideToTray={handleHideToTray}
         />
-        <ToastStack toasts={toasts} onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))} />
+        <ToastStack compact toasts={toasts} onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))} />
         <SolveCelebration
           celebration={celebration}
           theme={settings.theme}

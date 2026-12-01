@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.saif_sakib.copperlit</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Copperlit</name>
+  <summary>Study planner and focus timer</summary>
+  <developer id="io.github.saif_sakib">
+    <name>Saif-Sakib</name>
+  </developer>
+  <description>
+    <p>Plan study routines, track Codeforces problems, and log study time with a stopwatch or countdown.</p>
+    <p>A floating timer stays visible while you work. Study history is saved locally and can sync with Copperlit for Android through Google Drive.</p>
+  </description>
+  <launchable type="desktop-id">copperlit.desktop</launchable>
+  <url type="homepage">https://github.com/saif-sakib/copperlit</url>
+  <url type="bugtracker">https://github.com/saif-sakib/copperlit/issues</url>
+  <provides>
+    <binary>copperlit</binary>
+  </provides>
+</component>

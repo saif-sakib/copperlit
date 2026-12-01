@@ -1,13 +1,13 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api';
 import { useTimerClock, type TimerReading } from '../hooks/useTimerClock';
-import type { Problem, StudyTopic, ThemeMode } from '../types';
-import { formatClock, formatDuration, ratingColor } from '../utils/format';
+import { formatClock } from '../utils/format';
+
+const MIN_SAVE_MS = 30_000;
 
 export function MiniTimer({
   timer,
-  problem,
-  topic,
-  theme,
+  problemUrl,
   onToggleRun,
   onReset,
   onSave,
@@ -15,126 +15,143 @@ export function MiniTimer({
   onHideToTray,
 }: {
   timer: TimerReading;
-  problem: Problem | null;
-  topic: StudyTopic | null;
-  theme: ThemeMode;
+  problemUrl?: string;
   onToggleRun: () => void;
   onReset: () => void;
   onSave: (markSolved: boolean) => void;
   onExpand: () => void;
   onHideToTray: () => void;
 }) {
-  const timerSnap = timer.snapshot;
-  const { running } = timerSnap;
-  const { displayMs, overtime } = useTimerClock(timer);
-  const isTopic = timerSnap.kind === 'topic';
-  const hasTarget = Boolean(timerSnap.key);
-  const hasElapsed = running || timerSnap.elapsedMs > 0;
-  const rColor = !isTopic && problem ? ratingColor(problem.rating, theme) : 'var(--ink)';
-  const clockText = (overtime ? '+' : '') + formatClock(displayMs);
-  const limitMs = Math.max(1, (timerSnap.limitMin || 30) * 60000);
-  const progress = timerSnap.mode === 'down'
-    ? (overtime ? 1 : Math.min(1, Math.max(0, 1 - displayMs / limitMs)))
-    : ((displayMs % 3600000) / 3600000);
-  const barColor = overtime
-    ? '#ef4444'
-    : running
-      ? '#22c55e'
-      : hasElapsed
-        ? 'var(--copper)'
-        : isTopic
-          ? (timerSnap.color || '#38bdf8')
-          : 'var(--accent)';
-  const bankedText = isTopic
-    ? `${formatDuration(topic?.totalMinutes || 0)} banked`
-    : problem
-      ? `+${problem.timeMinutes}m banked`
-      : '';
+  const { snapshot } = timer;
+  const { running, limitMin, key, mode } = snapshot;
+  const { totalMs, displayMs, overtime } = useTimerClock(timer);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const dismiss = () => setMenuOpen(false);
+    const dismissOutside = (event: Event) => {
+      if (!menu.current?.contains(event.target as Node)) dismiss();
+    };
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('focusin', dismissOutside);
+    window.addEventListener('blur', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('focusin', dismissOutside);
+      window.removeEventListener('blur', dismiss);
+    };
+  }, [menuOpen]);
+
+  const hasElapsed = running || totalMs > 0;
+  const canSave = Boolean(key) && totalMs >= MIN_SAVE_MS;
+  const countdown = mode === 'down';
+  const taskName = key ? snapshot.problemName || key : 'No task selected';
+  const clockLabel = overtime ? 'Overtime' : !running && hasElapsed ? 'Paused' : countdown ? 'Time left' : 'Elapsed';
+  const countdownProgress = Math.min(1, totalMs / Math.max(1, limitMin * 60_000));
+
+  const closeMenu = () => {
+    setMenuOpen(false);
+    menuButton.current?.focus();
+  };
+
+  const runMenuAction = (action: () => void) => {
+    closeMenu();
+    action();
+  };
 
   return (
-    <div class={`mini-shell ${overtime ? 'over' : running ? 'running' : ''}`}>
-      <div class="mini-progress-bar" aria-hidden="true">
-        <div
-          class="mini-progress-fill"
-          style={{
-            width: `${hasElapsed ? Math.min(100, Math.round(progress * 1000) / 10) : 0}%`,
-            background: barColor,
-          }}
-        />
-      </div>
-      <div class="mini-top">
-        {hasTarget && (
-          <span
-            style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '999px',
-              flexShrink: 0,
-              background: isTopic ? (timerSnap.color || '#38bdf8') : '#f59e0b',
-            }}
-          />
-        )}
-        <span class="mini-problem" style={{ color: rColor }} title={timerSnap.problemName}>
-          {hasTarget ? timerSnap.problemName : 'Nothing selected'}
-        </span>
-        {!isTopic && problem && (
-          <span class="rating-pill" style={{ color: rColor, fontSize: '11px' }}>
-            {problem.rating || '?'}
-          </span>
-        )}
-        {isTopic && timerSnap.category && (
-          <span style={{ fontSize: '10.5px', color: 'var(--ink-secondary)', background: 'var(--surface-2)', padding: '1px 6px', borderRadius: '4px' }}>
-            {timerSnap.category}
-          </span>
-        )}
-        {!isTopic && problem && (
-          <button
-            class="btn ghost sm"
-            title="Open on Codeforces"
-            onClick={() => api.openExternalURL(problem.problemUrl)}
-          >
-            ↗
-          </button>
-        )}
-        <button class="btn ghost sm" title="Minimize to system tray" onClick={onHideToTray}>
-          ⬇
+    <section class="mini-shell" aria-label="Floating timer">
+      <header class="mini-header">
+        <div class="mini-task" title={taskName}>{taskName}</div>
+        <button
+          type="button"
+          class="mini-button mini-icon-button"
+          aria-label="Return to full window"
+          title="Return to full window"
+          onClick={onExpand}
+        >
+          <span aria-hidden="true">⤢</span>
         </button>
-        <button class="btn ghost sm" title="Return to full window" onClick={onExpand}>
-          ⤢
-        </button>
-      </div>
+      </header>
 
-      <div class="mini-clock-row">
-        <div class={`mini-clock ${overtime ? 'over' : running ? 'running' : ''}`}>
-          {clockText}
+      <div class="mini-reading" data-overtime={overtime || undefined}>
+        <div class="mini-clock" role="timer" aria-labelledby="mini-clock-label">
+          {overtime ? '+' : ''}{formatClock(displayMs)}
         </div>
-        <div style={{ fontSize: '11px', color: 'var(--ink-muted)' }} class="mono">
-          {bankedText}
-        </div>
+        <div id="mini-clock-label" class="mini-clock-label">{clockLabel}</div>
       </div>
 
       <div class="mini-actions">
-        <button class="btn primary" onClick={onToggleRun} disabled={!hasTarget}>
-          {running ? 'Pause' : timerSnap.elapsedMs > 0 ? 'Resume' : 'Start'}
+        <button
+          type="button"
+          class="mini-button mini-toggle"
+          onClick={onToggleRun}
+          disabled={!key}
+        >
+          {running ? 'Pause' : hasElapsed ? 'Resume' : 'Start'}
         </button>
-        <button class="btn" style={{ flex: '0 0 auto', padding: '6px 9px' }} title="Stop & Reset" onClick={onReset} disabled={!hasTarget || !hasElapsed}>
-          ↺
+        <button
+          type="button"
+          class="mini-button mini-save"
+          onClick={() => onSave(false)}
+          disabled={!canSave}
+          title={key && !canSave ? 'Available after 30 seconds' : undefined}
+        >
+          Save time
         </button>
-        {isTopic ? (
-          <button class="btn success" onClick={() => onSave(false)} disabled={!hasTarget || !hasElapsed}>
-            ✓ Save Session
+        <div
+          class="mini-menu"
+          ref={menu}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && menuOpen) {
+              event.stopPropagation();
+              closeMenu();
+            }
+          }}
+        >
+          <button
+            type="button"
+            class="mini-button mini-icon-button"
+            ref={menuButton}
+            aria-label="More timer actions"
+            title="More timer actions"
+            aria-expanded={menuOpen}
+            aria-controls={menuOpen ? 'mini-extra-actions' : undefined}
+            onClick={() => setMenuOpen((open) => !open)}
+          >
+            <span aria-hidden="true">⋯</span>
           </button>
-        ) : (
-          <>
-            <button class="btn" onClick={() => onSave(false)} disabled={!hasTarget || !hasElapsed}>
-              Save
-            </button>
-            <button class="btn success" onClick={() => onSave(true)} disabled={!hasTarget}>
-              ✓ Solved
-            </button>
-          </>
-        )}
+          {menuOpen && (
+            <div id="mini-extra-actions" class="mini-menu-panel" role="group" aria-label="More timer actions">
+              {key && snapshot.kind === 'problem' && (
+                <button type="button" onClick={() => runMenuAction(() => onSave(true))}>
+                  Save &amp; mark solved
+                </button>
+              )}
+              <button type="button" disabled={!key || !hasElapsed} onClick={() => runMenuAction(onReset)}>
+                Reset timer
+              </button>
+              {key && snapshot.kind === 'problem' && problemUrl && (
+                <button type="button" onClick={() => runMenuAction(() => void api.openExternalURL(problemUrl))}>
+                  Open on Codeforces
+                </button>
+              )}
+              <button type="button" onClick={() => runMenuAction(onHideToTray)}>
+                Hide to tray
+              </button>
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+
+      {key && countdown && hasElapsed && (
+        <div class="mini-progress-bar" aria-hidden="true" data-overtime={overtime || undefined}>
+          <div class="mini-progress-fill" style={{ width: `${countdownProgress * 100}%` }} />
+        </div>
+      )}
+    </section>
   );
 }

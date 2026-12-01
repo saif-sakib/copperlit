@@ -51,6 +51,12 @@ desktop-file-validate "$deb_dir/usr/share/applications/copperlit.desktop"
 install -D -m 0755 "$stage_dir/copperlit" "$deb_dir/usr/bin/copperlit"
 install -D -m 0644 build/appicon.svg "$deb_dir/usr/share/icons/hicolor/scalable/apps/copperlit.svg"
 install -D -m 0644 build/appicon.png "$deb_dir/usr/share/icons/hicolor/256x256/apps/copperlit.png"
+metainfo="io.github.saif_sakib.copperlit.metainfo.xml"
+install -D -m 0644 "build/$metainfo" "$deb_dir/usr/share/metainfo/$metainfo"
+# Validate the standard filename here. appimagetool looks for copperlit.appdata.xml.
+if command -v appstreamcli >/dev/null; then
+  appstreamcli validate-tree --no-net "$deb_dir"
+fi
 deb_file="$out_dir/copperlit-linux-amd64.deb"
 dpkg-deb --root-owner-group --build "$deb_dir" "$deb_file"
 dpkg-deb --extract "$deb_file" "$stage_dir/deb-check"
@@ -72,5 +78,5 @@ appimagetool="$stage_dir/appimagetool"
 curl -fsSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o "$appimagetool"
 chmod 0755 "$appimagetool"
 appimage="$out_dir/Copperlit-x86_64.AppImage"
-ARCH=x86_64 "$appimagetool" --appimage-extract-and-run "$app_dir" "$appimage"
+ARCH=x86_64 "$appimagetool" --appimage-extract-and-run --no-appstream "$app_dir" "$appimage"
 "$appimage" --appimage-extract-and-run --self-test

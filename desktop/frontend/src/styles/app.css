@@ -1317,92 +1317,171 @@ option, optgroup {
   color: #fff;
 }
 
-/* Compact Floating HUD stays fixed in px regardless of main UI zoom */
+/* Floating timer sizes stay independent of the main window's zoom. */
 .mini-shell {
   position: relative;
   height: 100vh;
   width: 100vw;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 28px minmax(0, 1fr) 34px;
+  gap: 6px;
+  padding: 10px 12px 12px;
   background: var(--surface);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
   font-size: 13px;
+  line-height: 1.25;
 }
 
-.mini-shell.running {
-  border-color: rgba(34, 197, 94, 0.48);
+.mini-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.mini-shell.over {
-  border-color: rgba(239, 68, 68, 0.58);
+.mini-task {
+  min-width: 0;
+  flex: 1;
+  padding-inline-start: 2px;
+  color: var(--ink-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-reading {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 4px;
+}
+
+.mini-clock {
+  font-variant-numeric: lining-nums tabular-nums;
+  font-size: 46px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.mini-clock-label {
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.mini-reading[data-overtime] .mini-clock-label {
+  color: var(--copper-fg);
+}
+
+.mini-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 34px;
+  gap: 6px;
+}
+
+.mini-button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mini-button:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+
+.mini-toggle {
+  background: var(--accent-soft);
+  color: var(--doing-fg);
+}
+
+.mini-toggle:hover:not(:disabled) {
+  background: var(--doing-bg);
+}
+
+.mini-save {
+  border-color: var(--border);
+}
+
+.mini-save:hover:not(:disabled),
+.mini-icon-button:hover,
+.mini-icon-button[aria-expanded='true'] {
+  background: var(--surface-2);
+}
+
+.mini-icon-button {
+  width: 100%;
+  height: 100%;
+  color: var(--ink-secondary);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.mini-header .mini-icon-button {
+  flex: 0 0 28px;
+}
+
+.mini-menu {
+  position: relative;
+}
+
+.mini-menu-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 1;
+  width: 186px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.mini-menu-panel button {
+  display: block;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font-size: 12px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.mini-menu-panel button:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.mini-menu-panel button:disabled {
+  color: var(--ink-muted);
+  cursor: default;
 }
 
 .mini-progress-bar {
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 3px;
+  inset: auto 12px 4px;
+  height: 2px;
+  border-radius: 2px;
   background: var(--surface-2);
   overflow: hidden;
 }
 
 .mini-progress-fill {
   height: 100%;
-  transition: width 240ms linear, background 180ms ease;
+  border-radius: inherit;
+  background: var(--accent-fg);
 }
 
-.mini-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.mini-problem {
-  min-width: 0;
-  flex: 1;
-  font-size: 12.5px;
-  font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.mini-clock-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.mini-clock {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 36px;
-  font-weight: 800;
-  line-height: 1;
-}
-
-.mini-clock.running {
-  color: var(--done-fg);
-}
-
-.mini-clock.over {
-  color: var(--overdue-fg);
-}
-
-.mini-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.mini-actions .btn {
-  flex: 1;
-  padding: 6px 8px;
-  font-size: 12px;
+.mini-progress-bar[data-overtime] .mini-progress-fill {
+  background: var(--copper-fg);
 }
 
 /* Drawer & Modals */
@@ -1595,6 +1674,27 @@ option, optgroup {
 .toast-msg {
   font-size: 0.86rem;
   color: var(--ink-secondary);
+}
+
+.toast-stack.compact {
+  inset: 10px 46px auto 12px;
+}
+
+.toast-stack.compact .toast {
+  min-width: 0;
+  max-width: none;
+  padding: 6px 8px;
+  border-radius: 6px;
+  box-shadow: var(--shadow-sm);
+  line-height: 1.25;
+  animation: ui-fade-in 120ms ease-out both;
+}
+
+.toast-stack.compact .toast-msg {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Empty & Onboarding Card */
