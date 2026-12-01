@@ -128,8 +128,6 @@ export interface Settings {
   trayClickAction: TrayClickAction;
   glassPillEnabled: boolean;
   glassPillPosition: GlassPillPosition;
-  remoteEnabled: boolean;
-  remotePort: number;
   cloudSyncEnabled: boolean;
   cloudProvider: string;
   cloudGistId: string;
@@ -138,21 +136,6 @@ export interface Settings {
   googleClientSecret: string;
   cloudPwaUrl: string;
   uiZoom: number;
-}
-
-export interface RemoteStatus {
-  running: boolean;
-  port: number;
-  token: string;
-  url: string;
-  pairUrl: string;
-  altUrls: string[];
-  qrDataUrl: string;
-  lastError: string;
-  firewallActive: boolean;
-  firewallName: string;
-  firewallHint: string;
-  firewallCmd: string;
 }
 
 export interface CloudSyncStatus {

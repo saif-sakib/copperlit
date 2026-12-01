@@ -5,7 +5,6 @@ import com.copperlit.app.cf.CfContest
 import com.copperlit.app.cf.CodeforcesSyncService
 import com.copperlit.app.cf.ProblemPlanner
 import com.copperlit.app.model.*
-import com.copperlit.app.sync.LanClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -86,11 +85,5 @@ class CodeforcesAndPlannerTest {
         val acByName = mapOf("cool problem" to listOf(CodeforcesSyncService.Companion.AcEntry(2040, 1730001234L)))
         val rowDiv2 = Problem(key = "2041#C", contestId = 2041, index = "C", name = "Cool Problem")
         assertEquals(1730001234L, CodeforcesSyncService.lookupCfAc(rowDiv2, emptyMap(), acByName, siblings))
-    }
-
-    @Test
-    fun parseLanPairUrlExtractsBaseAndToken() {
-        val parsed = LanClient.parsePairInput("http://192.168.1.42:18421/?token=abc123xyz999")
-        assertEquals("http://192.168.1.42:18421" to "ABC123XYZ999", parsed)
     }
 }

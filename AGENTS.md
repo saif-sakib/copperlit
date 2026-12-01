@@ -12,7 +12,7 @@ The primary target is **`desktop/`** (Go 1.26+, Wails v2, SQLite, Preact, and Vi
 | Wails shell, tray/HUD, dialogs, OS helpers | `desktop/app.go` |
 | Tracker/CF/settings/import-export Wails APIs | `desktop/app_tracker.go` |
 | Timer ticker, stopwatch/countdown, study topics/sessions | `desktop/app_timer.go` |
-| Auto-sync, Gist Cloud Sync & LAN Remote Wails APIs | `desktop/app_sync.go` |
+| Auto-sync and cloud sync Wails APIs | `desktop/app_sync.go` |
 | Domain structs & constants (`AppVersion`, `TimerState`) | `desktop/internal/model/model.go` |
 | SQLite open/WAL/migrations, meta & timer state | `desktop/internal/db/db.go` |
 | SQLite settings persistence & clamps | `desktop/internal/db/settings.go` |
@@ -21,8 +21,7 @@ The primary target is **`desktop/`** (Go 1.26+, Wails v2, SQLite, Preact, and Vi
 | Codeforces API, deadline planner, CF sync, stats | `desktop/internal/{codeforces,planner,sync,stats}/` |
 | Secret GitHub Gist merge & API client | `desktop/internal/cloudsync/{merge.go,gist.go,service.go}` |
 | Timer engine, OS tray, click-through glass pill, OS toast/audio, secrets, CSV/JSON I/O | `desktop/internal/{timer,tray,pill,notify,secrets,export}/` |
-| LAN HTTP remote, firewall checks, embedded PWA mirror | `desktop/internal/remote/{server.go,firewall_*.go,pwa/}` |
-| GitHub Pages Mobile PWA (**canonical source** -> `make sync-pwa`) | `docs/{index.html,app.css,sync.js,app.js,sw.js,manifest.webmanifest,icon.png}` |
+| GitHub Pages Mobile PWA | `docs/{index.html,app.css,sync.js,app.js,sw.js,manifest.webmanifest,icon.png}` |
 | Desktop UI (Preact + TypeScript + Vite) | `desktop/frontend/src/{App.tsx,api.ts,types.ts,styles/app.css,components/}` |
 | Build, install, Windows resources, CI releases | `Makefile`, `install.sh`, `install.ps1`, `desktop/{build,winres}/`, `.github/workflows/release.yml` |
 | Installation, phone setup, and development guides | `guides/` |
@@ -42,7 +41,7 @@ Run `make test-cross` from the repository root for desktop and mobile checks. Ru
 3. **UI Zoom & Mini-HUD (`app.css`, `App.tsx`, `main.go`)**: Keep `html { font-size: 14px }` separate from `body, #app { font-size: 1rem }`, `.mini-shell` fixed-px (`332×186`), `DisablePinchZoom: true`, and `IsZoomControlEnabled: false`.
 4. **Timer & Stats (`timer/engine.go`, `stats/stats.go`)**: Check `< 30s` save threshold before mutating timer state in `ConsumeTargetForSave`. Reconcile study hours via `max(p.TimeMinutes, problemSessionSum[p.Key])` + orphan/topic sessions without double-counting.
 5. **Sync Safety (`sync/sync.go`)**: Preserve `Notes`, manual `Deadline`, and `TimeMinutes`. Before reverting `Solved` -> `Todo`, verify exact keys and sibling Div. 1/2 contests within `±2` contest IDs by name.
-6. **PWA Mirror (`docs/` -> `desktop/internal/remote/pwa/`)**: Edit `docs/`, bump `CACHE_NAME` in `docs/sw.js` when the cached shell changes, and run `make sync-pwa`. Build and test targets verify the mirror with `make check-pwa`.
+6. **App Icon and Mobile PWA**: Edit the launcher foreground and background under `android/app/src/main/res/` and run `make sync-app-icon` to regenerate the desktop and web icons. Bump `CACHE_NAME` in `docs/sw.js` when cached files change. Build and test targets verify the shared PNG with `make check-pwa`.
 7. **Linux Release Compatibility (`release.yml`, `install.sh`, `Makefile`)**: Keep Linux CI on `ubuntu-22.04` (`glibc 2.35`) and auto-detect `webkit2gtk-4.1` / `4.0`.
 8. **Git Hygiene & Process Stop**: Never commit `.clasp.json`, `.env`, `*.db`, `*.cred`, `desktop/rsrc_windows_*.syso`, `desktop/dist/`, or `desktop/build/bin/`. Stop local instances with `pkill -x copperlit` (never `pkill -f`).
 

@@ -2,6 +2,8 @@ package com.copperlit.app.cf
 
 import com.copperlit.app.data.CopperlitDb
 import com.copperlit.app.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -18,7 +20,10 @@ class CodeforcesSyncService(
 ) {
     private val syncingFlag = AtomicBoolean(false)
 
-    suspend fun syncNow(onProgress: (stage: String, message: String) -> Unit = { _, _ -> }): CfSyncResult {
+    suspend fun syncNow(onProgress: (stage: String, message: String) -> Unit = { _, _ -> }): CfSyncResult =
+        withContext(Dispatchers.IO) { sync(onProgress) }
+
+    private suspend fun sync(onProgress: (stage: String, message: String) -> Unit): CfSyncResult {
         if (!syncingFlag.compareAndSet(false, true)) {
             throw IllegalStateException("Codeforces sync is already running")
         }

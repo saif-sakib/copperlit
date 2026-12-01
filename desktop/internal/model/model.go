@@ -58,6 +58,7 @@ const (
 const (
 	TimerKindProblem = "problem"
 	TimerKindTopic   = "topic"
+	MinTimerSaveMs   = 30_000
 )
 
 const (
@@ -118,55 +119,39 @@ type Problem struct {
 }
 
 type Settings struct {
-	Handle               string  `json:"handle"`
-	TrackFrom            string  `json:"trackFrom"`
-	Indices              string  `json:"indices"`
-	IncludeContests      string  `json:"includeContests"`
-	ExcludeContests      string  `json:"excludeContests"`
-	GoalDay              int     `json:"goalDay"`
-	GoalWeek             int     `json:"goalWeek"`
-	GoalStudyMin         int     `json:"goalStudyMin"`
-	PlanMode             string  `json:"planMode"`
-	PlanOrder            string  `json:"planOrder"`
-	AutoSolve            bool    `json:"autoSolve"`
-	ImportTried          bool    `json:"importTried"`
-	TriedMinRating       int     `json:"triedMinRating"`
-	HideSolved           bool    `json:"hideSolved"`
-	Theme                string  `json:"theme"`
-	AutoSyncOnLaunch     bool    `json:"autoSyncOnLaunch"`
-	AutoSyncMinutes      int     `json:"autoSyncMinutes"`
-	NotificationsEnabled bool    `json:"notificationsEnabled"`
-	SoundEnabled         bool    `json:"soundEnabled"`
-	CelebrationsEnabled  bool    `json:"celebrationsEnabled"`
-	MinimizeToTray       bool    `json:"minimizeToTray"`
-	TrayClickAction      string  `json:"trayClickAction"`
-	GlassPillEnabled     bool    `json:"glassPillEnabled"`
-	GlassPillPosition    string  `json:"glassPillPosition"`
-	RemoteEnabled        bool    `json:"remoteEnabled"`
-	RemotePort           int     `json:"remotePort"`
-	CloudSyncEnabled     bool    `json:"cloudSyncEnabled"`
-	CloudProvider        string  `json:"cloudProvider"`
-	CloudGistID          string  `json:"cloudGistId"`
-	CloudDriveFileID     string  `json:"cloudDriveFileId"`
-	GoogleClientID       string  `json:"googleClientId"`
-	GoogleClientSecret   string  `json:"googleClientSecret"`
-	CloudPWAURL          string  `json:"cloudPwaUrl"`
-	UIZoom               float64 `json:"uiZoom"`
-}
+	Handle               string `json:"handle"`
+	TrackFrom            string `json:"trackFrom"`
+	Indices              string `json:"indices"`
+	IncludeContests      string `json:"includeContests"`
+	ExcludeContests      string `json:"excludeContests"`
+	GoalDay              int    `json:"goalDay"`
+	GoalWeek             int    `json:"goalWeek"`
+	GoalStudyMin         int    `json:"goalStudyMin"`
+	PlanMode             string `json:"planMode"`
+	PlanOrder            string `json:"planOrder"`
+	AutoSolve            bool   `json:"autoSolve"`
+	ImportTried          bool   `json:"importTried"`
+	TriedMinRating       int    `json:"triedMinRating"`
+	HideSolved           bool   `json:"hideSolved"`
+	Theme                string `json:"theme"`
+	AutoSyncOnLaunch     bool   `json:"autoSyncOnLaunch"`
+	AutoSyncMinutes      int    `json:"autoSyncMinutes"`
+	NotificationsEnabled bool   `json:"notificationsEnabled"`
+	SoundEnabled         bool   `json:"soundEnabled"`
+	CelebrationsEnabled  bool   `json:"celebrationsEnabled"`
+	MinimizeToTray       bool   `json:"minimizeToTray"`
+	TrayClickAction      string `json:"trayClickAction"`
+	GlassPillEnabled     bool   `json:"glassPillEnabled"`
+	GlassPillPosition    string `json:"glassPillPosition"`
 
-type RemoteStatus struct {
-	Running        bool     `json:"running"`
-	Port           int      `json:"port"`
-	Token          string   `json:"token"`
-	URL            string   `json:"url"`
-	PairURL        string   `json:"pairUrl"`
-	AltURLs        []string `json:"altUrls"`
-	QRDataURL      string   `json:"qrDataUrl"`
-	LastError      string   `json:"lastError"`
-	FirewallActive bool     `json:"firewallActive"`
-	FirewallName   string   `json:"firewallName"`
-	FirewallHint   string   `json:"firewallHint"`
-	FirewallCmd    string   `json:"firewallCmd"`
+	CloudSyncEnabled   bool    `json:"cloudSyncEnabled"`
+	CloudProvider      string  `json:"cloudProvider"`
+	CloudGistID        string  `json:"cloudGistId"`
+	CloudDriveFileID   string  `json:"cloudDriveFileId"`
+	GoogleClientID     string  `json:"googleClientId"`
+	GoogleClientSecret string  `json:"googleClientSecret"`
+	CloudPWAURL        string  `json:"cloudPwaUrl"`
+	UIZoom             float64 `json:"uiZoom"`
 }
 
 type CloudSyncStatus struct {
@@ -262,12 +247,11 @@ func DefaultSettings() Settings {
 		TrayClickAction:      TrayClickToggleWindow,
 		GlassPillEnabled:     false,
 		GlassPillPosition:    PillPosTopCenter,
-		RemoteEnabled:        false,
-		RemotePort:           18421,
-		CloudSyncEnabled:     false,
-		CloudGistID:          "",
-		CloudPWAURL:          DefaultCloudPWAURL,
-		UIZoom:               1.0,
+
+		CloudSyncEnabled: false,
+		CloudGistID:      "",
+		CloudPWAURL:      DefaultCloudPWAURL,
+		UIZoom:           1.0,
 	}
 }
 

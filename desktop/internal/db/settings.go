@@ -34,19 +34,6 @@ func clampStudyGoalMin(m int) int {
 	return m
 }
 
-func clampRemotePort(p int) int {
-	if p == 0 {
-		return 18421
-	}
-	if p < 1024 {
-		return 1024
-	}
-	if p > 65535 {
-		return 65535
-	}
-	return p
-}
-
 func normalizeTrayClickAction(a string) string {
 	if a == model.TrayClickToggleTimer {
 		return model.TrayClickToggleTimer
@@ -65,20 +52,20 @@ func normalizeGlassPillPosition(p string) string {
 
 func (s *Store) GetSettings() (model.Settings, error) {
 	var cfg model.Settings
-	var autoSolve, importTried, hideSolved, autoLaunch, notif, sound, celebrations, minTray, glassPillEn, remoteEn, cloudEn int
+	var autoSolve, importTried, hideSolved, autoLaunch, notif, sound, celebrations, minTray, glassPillEn, cloudEn int
 	err := s.db.QueryRow(`
 SELECT handle, track_from, indices, include_contests, exclude_contests,
        goal_day, goal_week, goal_study_min, plan_mode, plan_order, auto_solve, import_tried,
        tried_min_rating, hide_solved, theme,
        auto_sync_on_launch, auto_sync_minutes, notifications_enabled, sound_enabled, celebrations_enabled,
-       minimize_to_tray, tray_click_action, glass_pill_enabled, glass_pill_position, remote_enabled, remote_port,
+       minimize_to_tray, tray_click_action, glass_pill_enabled, glass_pill_position,
        cloud_sync_enabled, cloud_provider, cloud_gist_id, cloud_drive_file_id, google_client_id, google_client_secret, cloud_pwa_url, ui_zoom
 FROM settings WHERE id = 1`).Scan(
 		&cfg.Handle, &cfg.TrackFrom, &cfg.Indices, &cfg.IncludeContests, &cfg.ExcludeContests,
 		&cfg.GoalDay, &cfg.GoalWeek, &cfg.GoalStudyMin, &cfg.PlanMode, &cfg.PlanOrder, &autoSolve, &importTried,
 		&cfg.TriedMinRating, &hideSolved, &cfg.Theme,
 		&autoLaunch, &cfg.AutoSyncMinutes, &notif, &sound, &celebrations,
-		&minTray, &cfg.TrayClickAction, &glassPillEn, &cfg.GlassPillPosition, &remoteEn, &cfg.RemotePort,
+		&minTray, &cfg.TrayClickAction, &glassPillEn, &cfg.GlassPillPosition,
 		&cloudEn, &cfg.CloudProvider, &cfg.CloudGistID, &cfg.CloudDriveFileID, &cfg.GoogleClientID, &cfg.GoogleClientSecret, &cfg.CloudPWAURL, &cfg.UIZoom,
 	)
 	if err != nil {
@@ -93,7 +80,6 @@ FROM settings WHERE id = 1`).Scan(
 	cfg.CelebrationsEnabled = celebrations != 0
 	cfg.MinimizeToTray = minTray != 0
 	cfg.GlassPillEnabled = glassPillEn != 0
-	cfg.RemoteEnabled = remoteEn != 0
 	cfg.CloudSyncEnabled = cloudEn != 0
 	cfg.CloudProvider = strings.TrimSpace(cfg.CloudProvider)
 	cfg.CloudGistID = strings.TrimSpace(cfg.CloudGistID)
@@ -106,7 +92,6 @@ FROM settings WHERE id = 1`).Scan(
 	}
 	cfg.TrayClickAction = normalizeTrayClickAction(cfg.TrayClickAction)
 	cfg.GlassPillPosition = normalizeGlassPillPosition(cfg.GlassPillPosition)
-	cfg.RemotePort = clampRemotePort(cfg.RemotePort)
 	cfg.UIZoom = clampZoom(cfg.UIZoom)
 	cfg.GoalStudyMin = clampStudyGoalMin(cfg.GoalStudyMin)
 
@@ -201,7 +186,6 @@ func saveSettingsRaw(exec executor, cfg model.Settings) (model.Settings, error) 
 	cfg.GoalStudyMin = clampStudyGoalMin(cfg.GoalStudyMin)
 	cfg.TrayClickAction = normalizeTrayClickAction(cfg.TrayClickAction)
 	cfg.GlassPillPosition = normalizeGlassPillPosition(cfg.GlassPillPosition)
-	cfg.RemotePort = clampRemotePort(cfg.RemotePort)
 	cfg.CloudProvider = strings.TrimSpace(cfg.CloudProvider)
 	cfg.CloudGistID = strings.TrimSpace(cfg.CloudGistID)
 	cfg.CloudDriveFileID = strings.TrimSpace(cfg.CloudDriveFileID)
@@ -218,7 +202,7 @@ UPDATE settings SET
 	goal_day = ?, goal_week = ?, goal_study_min = ?, plan_mode = ?, plan_order = ?, auto_solve = ?,
 	import_tried = ?, tried_min_rating = ?, hide_solved = ?, theme = ?,
 	auto_sync_on_launch = ?, auto_sync_minutes = ?, notifications_enabled = ?, sound_enabled = ?, celebrations_enabled = ?,
-	minimize_to_tray = ?, tray_click_action = ?, glass_pill_enabled = ?, glass_pill_position = ?, remote_enabled = ?, remote_port = ?,
+	minimize_to_tray = ?, tray_click_action = ?, glass_pill_enabled = ?, glass_pill_position = ?,
 	cloud_sync_enabled = ?, cloud_provider = ?, cloud_gist_id = ?, cloud_drive_file_id = ?, google_client_id = ?, google_client_secret = ?, cloud_pwa_url = ?, ui_zoom = ?
 WHERE id = 1`,
 		cfg.Handle, cfg.TrackFrom, cfg.Indices, cfg.IncludeContests, cfg.ExcludeContests,
@@ -226,7 +210,7 @@ WHERE id = 1`,
 		boolToInt(cfg.ImportTried), cfg.TriedMinRating,
 		boolToInt(cfg.HideSolved), cfg.Theme, boolToInt(cfg.AutoSyncOnLaunch),
 		cfg.AutoSyncMinutes, boolToInt(cfg.NotificationsEnabled), boolToInt(cfg.SoundEnabled), boolToInt(cfg.CelebrationsEnabled),
-		boolToInt(cfg.MinimizeToTray), cfg.TrayClickAction, boolToInt(cfg.GlassPillEnabled), cfg.GlassPillPosition, boolToInt(cfg.RemoteEnabled), cfg.RemotePort,
+		boolToInt(cfg.MinimizeToTray), cfg.TrayClickAction, boolToInt(cfg.GlassPillEnabled), cfg.GlassPillPosition,
 		boolToInt(cfg.CloudSyncEnabled), cfg.CloudProvider, cfg.CloudGistID, cfg.CloudDriveFileID, cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.CloudPWAURL, cfg.UIZoom,
 	)
 	if err != nil {

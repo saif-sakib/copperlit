@@ -179,7 +179,12 @@ data class TimerSnapshot(
     val progress: Float = 0f,
     val clockText: String = "00:00",
     val bankedMinutes: Int = 0,
-)
+    val breakElapsedMs: Long? = null,
+    val breaksToday: BreakTotals = BreakTotals(),
+) {
+    val onBreak: Boolean get() = breakElapsedMs != null
+    val visibleClockText: String get() = breakElapsedMs?.let(TimeFmt::formatClock) ?: clockText
+}
 
 data class CategoryStat(
     val key: String,

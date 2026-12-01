@@ -1,4 +1,4 @@
-// Copperlit PWA Controller (offline-first storage, LAN PC remote, GitHub Gist sync, UI)
+// Copperlit PWA Controller (offline-first storage, GitHub Gist sync, UI)
 
 // Stable identifiers let installed phone apps and paired desktops share data across updates.
 const DB_KEY = 'upsolve_pwa_v1';
@@ -280,12 +280,9 @@ function launchMobileConfetti(grand) {
 }
 
 function computeMobileSolveProgress() {
-  const live = isUsingLiveLAN() ? lanState : null;
-  const probs = live?.problems || db.snapshot.problems || [];
-  const solvedAllTime = live?.stats?.solvedAllTime ?? probs.filter((p) => p.status === 'Solved').length;
-  const localStats = live?.stats ? null : computeLocalStats();
-  const solvedToday = live?.stats?.solvedToday ?? localStats.solvedToday;
-  const goalDay = Math.max(1, live?.stats?.goalDay ?? db.snapshot.settings?.goalDay ?? 2);
+  const solvedAllTime = db.snapshot.problems.filter((p) => p.status === 'Solved').length;
+  const { solvedToday } = computeLocalStats();
+  const goalDay = Math.max(1, db.snapshot.settings?.goalDay ?? 2);
   return { solvedToday, goalDay, solvedAllTime };
 }
 
@@ -358,7 +355,6 @@ function loadDB() {
   const nowISO = new Date().toISOString();
   if (!d || typeof d !== 'object' || Array.isArray(d)) {
     d = {
-      mode: 'local',
       setupDismissed: false,
       deviceId: genId('mobile'),
       cloudToken: '',
@@ -367,7 +363,6 @@ function loadDB() {
       clockOffsetMs: 0,
       maxTimerRev: 0,
       lastSyncError: '',
-      lanToken: readStorage(LEGACY_LAN_KEY) || '',
       queueSort: 'priority',
       lastSyncAt: '',
       lastSyncSummary: '',
@@ -384,7 +379,6 @@ function loadDB() {
         studySessions: [],
         tombstones: [],
       },
-      pendingLanQueue: { topics: [], sessions: [], problemStatuses: [], deletedSessionClientIds: [] },
       localTimer: emptyTimer(),
     };
   }
@@ -394,7 +388,6 @@ function loadDB() {
   d.snapshot.studySessions = Array.isArray(d.snapshot.studySessions) ? d.snapshot.studySessions : [];
   d.snapshot.tombstones = Array.isArray(d.snapshot.tombstones) ? d.snapshot.tombstones : [];
   d.snapshot.settings = d.snapshot.settings || { goalStudyMin: 120, goalDay: 2, planOrder: 'newest', shuffleSeed: '', updatedAt: '' };
-  d.pendingLanQueue = d.pendingLanQueue || { topics: [], sessions: [], problemStatuses: [], deletedSessionClientIds: [] };
   d.localTimer = d.localTimer || emptyTimer();
   if (typeof d.localTimer.rev !== 'number' || Number.isNaN(d.localTimer.rev)) d.localTimer.rev = 0;
   if (typeof d.localTimer.updatedAt !== 'string') d.localTimer.updatedAt = '';
@@ -408,6 +401,8 @@ function loadDB() {
   if (typeof d.celebrationsEnabled !== 'boolean') d.celebrationsEnabled = true;
   if (typeof d.soundEnabled !== 'boolean') d.soundEnabled = d.celebrationsEnabled !== false;
   if (!d.deviceId) d.deviceId = genId('mobile');
+  clearLegacyLanSettings(d);
+  try { localStorage.removeItem(LEGACY_LAN_KEY); } catch {}
   return d;
 }
 
@@ -431,14 +426,6 @@ function ensureStarterTopicsIfLocalOnly() {
 
 let storageError = '';
 let db = loadDB();
-let lanState = null;
-let lanLastPollAt = performance.now();
-let lanOnline = false;
-let lanPoll = null;
-let lanPollAgain = false;
-let lanPollTimeout;
-let phoneRoutineKey = '';
-let phoneRoutineRequest = '';
 let clockTimeout;
 const OVERTIME_REMINDER_MS = 30 * 60000;
 let overtimeAlarmTimeout = 0;
@@ -486,26 +473,14 @@ function calibrateClock(serverMs, reqStartMs, reqEndMs) {
 }
 
 function activeSortConfig() {
-  if (isUsingLiveLAN() && lanState) {
-    return { planOrder: lanState.planOrder || 'newest', shuffleSeed: lanState.shuffleSeed || '' };
-  }
   const st = db.snapshot?.settings || {};
   return { planOrder: st.planOrder || 'newest', shuffleSeed: st.shuffleSeed || '' };
 }
 
 function parseIncomingParams() {
   const url = new URL(window.location.href);
-  const qTok = url.searchParams.get('token');
-  let changedURL = false;
-  if (qTok) {
-    if (url.protocol === 'http:') {
-      db.lanToken = qTok.trim().toUpperCase();
-      db.mode = 'lan';
-      db.setupDismissed = true;
-    }
-    url.searchParams.delete('token');
-    changedURL = true;
-  }
+  let changedURL = url.searchParams.has('token');
+  url.searchParams.delete('token');
   if (url.hash.startsWith('#cloud=')) {
     const encoded = url.hash.slice(7);
     url.hash = '';
@@ -537,20 +512,8 @@ function parseIncomingParams() {
   if (changedURL) {
     window.history.replaceState({}, '', url.pathname + url.search + url.hash);
   }
-  if (db.cloudToken && db.cloudGistId && !qTok && db.mode === 'local') {
-    db.mode = 'cloud';
-    db.setupDismissed = true;
-  }
+  if (hasCloudSyncConfigured()) db.setupDismissed = true;
   saveDB();
-}
-
-function isLANOriginCapable() {
-  return Boolean(db.lanToken) && window.location.protocol !== 'https:';
-}
-
-function pendingQueueCount() {
-  const q = db.pendingLanQueue;
-  return (q.topics?.length || 0) + (q.sessions?.length || 0) + (q.problemStatuses?.length || 0) + (q.deletedSessionClientIds?.length || 0);
 }
 
 // --- GitHub Gist Client ---
@@ -641,7 +604,6 @@ async function connectCloud(token, gistIdInput) {
   db.cloudGistId = gistId;
   db.lastCloudEtag = '';
   db.lastSyncError = '';
-  if (db.mode === 'local') db.mode = 'cloud';
   db.setupDismissed = true;
   saveDB();
   await syncCloudNow({ silent: false, pollOnly: false });
@@ -740,138 +702,6 @@ function scheduleCloudSync(delayMs = 1500) {
   cloudSyncDebounce = setTimeout(() => { void syncCloudNow({ silent: true, pollOnly: false }); }, delayMs);
 }
 
-// --- LAN API & Offline Queue ---
-async function lanFetch(path, opts = {}) {
-  const controller = new AbortController();
-  const t = setTimeout(() => controller.abort(), path === '/api/sync' ? 120000 : 4500);
-  try {
-    const res = await fetch(path, {
-      ...opts,
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Copperlit-Token': db.lanToken,
-        ...(opts.headers || {}),
-      },
-    });
-    if (res.status === 401) throw new Error('UNAUTHORIZED_LAN');
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-    return data;
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-async function flushPendingLANQueue() {
-  const queue = db.pendingLanQueue;
-  const sent = Object.fromEntries(Object.entries(queue).map(([kind, entries]) => [kind, entries.slice()]));
-  const res = await lanFetch('/api/sync/push', { method: 'POST', body: JSON.stringify(sent) });
-  // Only acknowledge entries that were in this request. New edits stay queued.
-  for (const [kind, entries] of Object.entries(sent)) {
-    const acknowledged = new Set(entries);
-    queue[kind] = queue[kind].filter((entry) => !acknowledged.has(entry));
-  }
-  saveDB();
-  showToast('Offline changes synced to PC');
-  return res.state;
-}
-
-function cacheLANTimer(st) {
-  lanLastPollAt = performance.now();
-  if (db.lanTimerPending) return;
-  const norm = normalizeTimerObj(st.timerState);
-  if (timersEqual(db.snapshot.timerState, norm)) return;
-  db.snapshot.timerState = norm;
-  db.localTimer = norm ? { ...norm } : emptyTimer();
-  db.maxTimerRev = Math.max(db.maxTimerRev || 0, norm?.rev || 0);
-  saveDB();
-}
-
-function cacheLANState(st) {
-  lanState = st;
-  const local = db.snapshot;
-  const hasCloud = Boolean(db.cloudToken && db.cloudGistId);
-  if (hasCloud) {
-    const topics = new Map(local.studyTopics.map((topic) => [topic.id, topic]));
-    st.studyTopics.forEach((topic) => topics.set(topic.id, topic));
-    local.studyTopics = Array.from(topics.values());
-
-    const problems = new Map(local.problems.map((problem) => [problem.key, problem]));
-    st.problems.forEach((problem) => problems.set(problem.key, problem));
-    local.problems = Array.from(problems.values());
-  } else {
-    local.studyTopics = st.studyTopics;
-    local.problems = st.problems;
-  }
-  Object.assign(local, mergeLANSessionHistory(local, st));
-  if (st.stats?.goalStudyMin) local.settings.goalStudyMin = st.stats.goalStudyMin;
-  if (st.planOrder) local.settings.planOrder = st.planOrder;
-  if (typeof st.shuffleSeed === 'string') local.settings.shuffleSeed = st.shuffleSeed;
-  cacheLANTimer(st);
-  db.lastSyncAt = new Date(syncedNowMs()).toISOString();
-  db.lastSyncSummary = st.lastSyncSummary || 'Connected to PC';
-  saveDB();
-}
-
-function timerChanged(before, after) {
-  return !timersEqual(before.timerState, after.timerState) ||
-    before.timerSnapshot.problemName !== after.timerSnapshot.problemName ||
-    before.timerSnapshot.overtime !== after.timerSnapshot.overtime;
-}
-
-async function pollLANOnce() {
-  if (!isLANOriginCapable() || navigator.onLine === false) return;
-  const wasLive = isUsingLiveLAN();
-  try {
-    const pushed = pendingQueueCount() > 0 ? await flushPendingLANQueue() : null;
-    if (pendingQueueCount() > 0) {
-      lanPollAgain = true;
-      return;
-    }
-    const live = !pushed && lanState?.dataVersion ? await lanFetch('/api/live') : null;
-    lanOnline = true;
-    if (live && live.dataVersion === lanState.dataVersion) {
-      const changed = timerChanged(lanState, live);
-      Object.assign(lanState, live);
-      cacheLANTimer(live);
-      if (changed || !wasLive) renderAll();
-      else if (activeTab === 'today') void refreshPhoneRoutine();
-      return;
-    }
-    cacheLANState(pushed || await lanFetch('/api/state'));
-    renderAll();
-  } catch (err) {
-    lanOnline = false;
-    if (err.message === 'UNAUTHORIZED_LAN') $('setup-err').textContent = 'PC rejected pairing token.';
-    if (wasLive || err.message === 'UNAUTHORIZED_LAN') renderAll();
-    else updateConnPill();
-  }
-}
-
-function pollLAN(runAgain = true) {
-  if (lanPoll) {
-    lanPollAgain ||= runAgain;
-    return lanPoll;
-  }
-  lanPoll = (async () => {
-    do {
-      lanPollAgain = false;
-      await pollLANOnce();
-    } while (lanPollAgain);
-  })().finally(() => { lanPoll = null; });
-  return lanPoll;
-}
-
-function scheduleLANPoll(delay = 0) {
-  clearTimeout(lanPollTimeout);
-  if (document.hidden || !isLANOriginCapable() || navigator.onLine === false) return;
-  lanPollTimeout = setTimeout(async () => {
-    await pollLAN(false);
-    scheduleLANPoll(lanOnline ? 2000 : 10000);
-  }, delay);
-}
-
 // --- Local Offline Stats Calculator ---
 function computeLocalStats() {
   const today = todayISO();
@@ -966,7 +796,7 @@ function computeLocalStats() {
     studiedTodayMin,
     studiedWeekMin,
     studyStreak: streak,
-    bestStudyStreak: Math.max(best, lanState?.stats?.bestStudyStreak || 0),
+    bestStudyStreak: best,
     solvedToday,
     todayBreakdown,
     last7,
@@ -974,13 +804,8 @@ function computeLocalStats() {
   };
 }
 
-// --- Effective View State (Live LAN vs Offline/Cloud Local) ---
-function isUsingLiveLAN() {
-  return isLANOriginCapable() && lanOnline && Boolean(lanState) && !db.lanTimerPending && pendingQueueCount() === 0;
-}
-
+// --- Local timer and study log ---
 function ensureDefaultTimerTarget() {
-  if (isUsingLiveLAN()) return;
   const lt = db.localTimer;
   if (lt.key) {
     const exists = lt.kind === 'topic'
@@ -1016,7 +841,6 @@ function selectLocalTimer(kind, key) {
 }
 
 function touchLocalTimer() {
-  db.lanTimerPending = isLANOriginCapable() && Boolean(db.localTimer.startedAt || db.localTimer.elapsedMs > 0);
   const nowISO = new Date(syncedNowMs()).toISOString();
   const nextRev = Math.max(db.maxTimerRev || 0, db.localTimer.rev || 0, db.snapshot.timerState?.rev || 0) + 1;
   db.localTimer.rev = nextRev;
@@ -1028,7 +852,7 @@ function touchLocalTimer() {
   scheduleCloudSync(400);
 }
 
-function getLocalTimerSnapshot() {
+function currentTimerSnap() {
   ensureDefaultTimerTarget();
   const lt = db.localTimer;
   const now = syncedNowMs();
@@ -1048,18 +872,6 @@ function getLocalTimerSnapshot() {
     mode: lt.mode || 'up', limitMin: lt.limitMin || 30, running: Boolean(lt.startedAt),
     totalMs, displayMs: lt.mode === 'up' ? totalMs : Math.abs(limitMs - totalMs), overtime,
   };
-}
-
-function currentTimerSnap() {
-  if (isUsingLiveLAN()) {
-    const s = lanState.timerSnapshot;
-    const delta = s.running ? Math.max(0, performance.now() - lanLastPollAt) : 0;
-    const totalMs = (s.totalMs || 0) + delta;
-    const limitMs = (s.limitMin || 30) * 60000;
-    const overtime = s.mode === 'down' && totalMs > limitMs;
-    return { ...s, totalMs, overtime, displayMs: s.mode === 'up' ? totalMs : Math.abs(limitMs - totalMs) };
-  }
-  return getLocalTimerSnapshot();
 }
 
 function recordSessionLocally(sess) {
@@ -1094,28 +906,21 @@ function recordSessionLocally(sess) {
       }
     }
   }
-  if (isLANOriginCapable()) {
-    db.pendingLanQueue.sessions.push(fullSess);
-    if (sess.markSolved && fullSess.kind === 'problem' && fullSess.refKey) {
-      db.pendingLanQueue.problemStatuses.push({ key: fullSess.refKey, status: 'Solved', solvedAt: nowISO, updatedAt: nowISO });
-    }
-  }
   db.snapshot.updatedAt = nowISO;
   saveDB();
   scheduleCloudSync();
   return fullSess;
 }
 
-function hasAnySyncConfigured() {
-  return Boolean(isLANOriginCapable() || (db.cloudToken && db.cloudGistId));
+function hasCloudSyncConfigured() {
+  return Boolean(db.cloudToken && db.cloudGistId);
 }
 
 // --- Render ---
 function updateConnPill() {
   const pill = $('conn-pill');
   const sub = $('hdr-sub');
-  const pq = pendingQueueCount();
-  $('hdr-sync-btn')?.classList.toggle('hidden', !hasAnySyncConfigured());
+  $('hdr-sync-btn')?.classList.toggle('hidden', !hasCloudSyncConfigured());
   if (storageError) {
     pill.textContent = '⚠ STORAGE';
     pill.className = 'conn-pill err';
@@ -1123,21 +928,6 @@ function updateConnPill() {
   } else if (syncInFlight) {
     pill.textContent = '↻ SYNCING';
     pill.className = 'conn-pill cloud';
-  } else if (isUsingLiveLAN()) {
-    pill.textContent = '● PC LIVE';
-    pill.className = 'conn-pill';
-    sub.textContent = 'Connected to PC';
-  } else if (isLANOriginCapable()) {
-    pill.textContent = pq > 0 ? `◐ ${pq} QUEUED` : '◐ LOCAL TIMER';
-    pill.className = 'conn-pill warn';
-    if (!lanOnline) {
-      if (!pq) pill.textContent = '◐ OFFLINE';
-      sub.textContent = 'PC unreachable — saving locally';
-    } else if (db.lanTimerPending) {
-      sub.textContent = 'Save or reset the local timer to return to PC controls';
-    } else {
-      sub.textContent = 'Sending changes to PC';
-    }
   } else if (db.cloudToken && db.cloudGistId) {
     const off = typeof navigator !== 'undefined' && navigator.onLine === false;
     if (!off && db.lastSyncError) {
@@ -1288,7 +1078,7 @@ function renderAll() {
 
 function renderTimer() {
   const snap = currentTimerSnap();
-  const topics = (isUsingLiveLAN() ? lanState.studyTopics : db.snapshot.studyTopics).filter((t) => !t.archived);
+  const topics = db.snapshot.studyTopics.filter((t) => !t.archived);
   const hasElapsed = snap.running || snap.totalMs > 0;
   // Timer controls
   $('t-dot').style.background = snap.kind === 'topic' ? cleanColor(snap.color) : '#f59e0b';
@@ -1317,7 +1107,7 @@ function renderTimer() {
       const t = topics.find((x) => x.id === snap.key);
       bankedText = `already logged: ${fmtDur(t?.totalMinutes || 0)}`;
     } else {
-      const probs = isUsingLiveLAN() ? lanState.problems : db.snapshot.problems;
+      const probs = db.snapshot.problems;
       const p = (probs || []).find((x) => x.key === snap.key);
       bankedText = `already logged: ${fmtDur(p?.timeMinutes || 0)}`;
     }
@@ -1346,15 +1136,9 @@ function renderTimer() {
         </span>
         <span aria-hidden="true" style="font-size:12px; color:${selected ? 'var(--green)' : 'var(--accent)'}; font-weight:700;">${selected ? 'Active' : 'Select'}</span>
       `;
-      button.onclick = async () => {
-        if (selected) return;
-        if (isUsingLiveLAN()) {
-          try { await lanFetch('/api/timer/select', { method: 'POST', body: JSON.stringify({ kind: 'topic', key: t.id }) }); await pollLAN(); }
-          catch (e) { showToast(e.message); }
-        } else {
-          if (!selectLocalTimer('topic', t.id)) return;
-          renderAll();
-        }
+      button.onclick = () => {
+        if (selected || !selectLocalTimer('topic', t.id)) return;
+        renderAll();
         showToast('Loaded ' + t.name);
       };
       tEl.appendChild(button);
@@ -1364,135 +1148,10 @@ function renderTimer() {
   renderClock(snap);
 }
 
-function phoneRoutineVersion() {
-  return isUsingLiveLAN() && typeof lanState.routineRevision === 'number'
-    ? `${lanState.dataVersion}/${lanState.routineRevision}/${todayISO()}` : '';
-}
-
-async function refreshPhoneRoutine() {
-  const key = phoneRoutineVersion();
-  const section = $('phone-routine');
-  if (!key) {
-    section.classList.add('hidden');
-    phoneRoutineKey = '';
-    return;
-  }
-  if (key === phoneRoutineKey || key === phoneRoutineRequest) return;
-  phoneRoutineRequest = key;
-  try {
-    const plan = await lanFetch('/api/routine?date=' + todayISO());
-    if (phoneRoutineVersion() !== key || activeTab !== 'today') return;
-    phoneRoutineKey = key;
-    renderPhoneRoutine(plan);
-  } catch {
-    if (phoneRoutineVersion() === key) section.classList.add('hidden');
-  } finally {
-    if (phoneRoutineRequest === key) phoneRoutineRequest = '';
-  }
-}
-
-function renderPhoneRoutine(plan) {
-  const section = $('phone-routine');
-  section.classList.toggle('hidden', !plan.items.length);
-  const content = $('phone-routine-content');
-  content.replaceChildren();
-  const activeItems = plan.items.filter((item) => !item.skipped);
-  const doneCount = activeItems.filter((item) => item.progress >= item.effectiveGoal).length;
-  const tally = $('phone-routine-tally');
-  if (tally) tally.textContent = activeItems.length > 0 ? `${doneCount}/${activeItems.length} done` : '';
-  if (!plan.items.length) return;
-
-  const run = async (path, payload, control, openTimer = false) => {
-    control.disabled = true;
-    try {
-      await lanFetch(path, { method: 'POST', body: JSON.stringify(payload) });
-      phoneRoutineKey = '';
-      await pollLAN();
-      if (openTimer) switchTab('timer');
-      else await refreshPhoneRoutine();
-      return true;
-    } catch (error) {
-      showToast(error.message);
-      phoneRoutineKey = '';
-      await refreshPhoneRoutine();
-      return false;
-    } finally {
-      control.disabled = false;
-    }
-  };
-
-  if (plan.items.some((item) => item.minimum > 0)) {
-    const mode = document.createElement('label');
-    mode.className = 'phone-routine-minimum';
-    const check = document.createElement('input');
-    check.type = 'checkbox';
-    check.checked = plan.minimumDay;
-    check.onchange = () => run('/api/routine/minimum', { date: plan.date, enabled: check.checked }, check);
-    mode.append(check, ' Busy-day plan');
-    content.append(mode);
-  }
-
-  const nextProblem = lanState.problems.find((p) => p.status === 'In Progress' || p.status === 'Todo');
-  for (const item of plan.items) {
-    const row = document.createElement('div');
-    row.className = 'row phone-routine-row';
-    const done = !item.skipped && item.progress >= item.effectiveGoal;
-    const info = document.createElement('div');
-    const title = document.createElement('strong');
-    title.textContent = item.title;
-    const progress = document.createElement('small');
-    progress.textContent = item.skipped ? 'Skipped' : item.missingTarget ? 'Link unavailable' : item.kind === 'study'
-      ? `${fmtDur(item.progress)} / ${fmtDur(item.effectiveGoal)}`
-      : item.kind === 'solves' ? `${item.progress} / ${item.effectiveGoal} problems` : done ? 'Done' : 'To do';
-    info.append(title, progress);
-    row.append(info);
-
-    if (item.kind === 'task' && !item.skipped) {
-      const check = document.createElement('input');
-      check.type = 'checkbox';
-      check.checked = done;
-      check.setAttribute('aria-label', item.title);
-      check.onchange = async () => {
-        unlockMobileAudio();
-        const markingDone = check.checked;
-        const ok = await run('/api/routine/check-in', { goalId: item.id, date: plan.date, action: markingDone ? 'done' : '' }, check);
-        if (ok && markingDone) playMobileCue('task');
-      };
-      row.prepend(check);
-    } else if (!done && !item.skipped && !item.missingTarget) {
-      const key = item.kind === 'solves' ? nextProblem?.key : item.refKey;
-      if (key) {
-        const start = document.createElement('button');
-        const minutes = item.kind === 'study' ? Math.max(1, Math.min(10, item.effectiveGoal - item.progress)) : 10;
-        start.type = 'button';
-        start.className = 'btn sm';
-        start.textContent = `Start ${minutes}m`;
-        start.onclick = () => run('/api/routine/focus', { kind: item.kind === 'study' ? 'topic' : 'problem', key, minutes }, start, true);
-        row.append(start);
-      }
-    }
-    content.append(row);
-  }
-}
-
 function renderToday() {
-  void refreshPhoneRoutine();
-  const live = isUsingLiveLAN() ? lanState : null;
-  const liveStats = live?.stats;
-  const topics = (live?.studyTopics || db.snapshot.studyTopics).filter((t) => !t.archived);
-  const probs = live?.problems || db.snapshot.problems;
-  const stats = liveStats ? {
-    goalStudyMin: liveStats.goalStudyMin,
-    goalDay: liveStats.goalDay,
-    studiedTodayMin: liveStats.studiedTodayMin,
-    studiedWeekMin: liveStats.studiedWeekMin,
-    studyStreak: liveStats.studyStreak,
-    bestStudyStreak: liveStats.bestStudyStreak,
-    solvedToday: liveStats.solvedToday,
-    todayBreakdown: liveStats.todayBreakdown || [],
-    recentSessions: liveStats.recentSessions || [],
-    last7: (liveStats.last14Days || []).slice(-7),
-  } : computeLocalStats();
+  const topics = db.snapshot.studyTopics.filter((t) => !t.archived);
+  const probs = db.snapshot.problems;
+  const stats = computeLocalStats();
 
   // Today KPIs
   const goalMin = Math.max(15, stats.goalStudyMin || 120);
@@ -1601,7 +1260,7 @@ function renderToday() {
 }
 
 function renderQueue() {
-  const probs = isUsingLiveLAN() ? lanState.problems : db.snapshot.problems;
+  const probs = db.snapshot.problems;
   const snap = currentTimerSnap();
   const sc = activeSortConfig();
   // Queue
@@ -1671,17 +1330,14 @@ function renderQueue() {
 }
 
 function renderSync() {
-  // Sync tab
-  $('btn-sync-now')?.classList.toggle('hidden', !hasAnySyncConfigured());
+  const hasCloud = hasCloudSyncConfigured();
+  $('btn-sync-now')?.classList.toggle('hidden', !hasCloud);
   $('sync-status-text').innerHTML = `
-    <div><strong>Active Mode:</strong> ${isUsingLiveLAN() ? 'LAN Live PC' : (db.cloudToken && db.cloudGistId ? 'GitHub Gist Sync' : 'Local Offline Storage')}</div>
+    <div><strong>Active Mode:</strong> ${hasCloud ? 'GitHub Gist Sync' : 'Local Offline Storage'}</div>
     <div style="color:var(--muted); margin-top:3px;"><strong>Last Sync:</strong> ${esc(db.lastSyncSummary || 'Not synced yet')} ${db.lastSyncAt ? '(' + esc(new Date(db.lastSyncAt).toLocaleString()) + ')' : ''}</div>
     ${db.lastSyncError ? `<div style="color:var(--red); margin-top:4px;"><strong>Error:</strong> ${esc(db.lastSyncError)}</div>` : ''}
   `;
-  const pq = pendingQueueCount();
-  $('sync-pending-info').textContent = pq > 0 ? `${pq} offline change(s) queued to push when PC reconnects.` : '';
 
-  const hasCloud = Boolean(db.cloudToken && db.cloudGistId);
   $('cloud-cfg-connected').classList.toggle('hidden', !hasCloud);
   $('cloud-cfg-form').classList.toggle('hidden', hasCloud);
   if (hasCloud) {
@@ -1697,10 +1353,6 @@ function renderSync() {
   }
   if ($('cfg-celebrations')) {
     $('cfg-celebrations').checked = db.celebrationsEnabled !== false;
-  }
-  $('lan-cfg-card').classList.toggle('hidden', window.location.protocol === 'https:');
-  if (document.activeElement !== $('cfg-lan-token')) {
-    $('cfg-lan-token').value = db.lanToken || '';
   }
 }
 
@@ -1721,15 +1373,11 @@ function deleteSession(s) {
   if (s.clientId) {
     db.snapshot.tombstones = (db.snapshot.tombstones || []).filter((tb) => !(tb.entityType === 'session' && tb.entityKey === s.clientId));
     db.snapshot.tombstones.push({ entityType: 'session', entityKey: s.clientId, deletedAt: nowISO });
-    if (isLANOriginCapable()) {
-      db.pendingLanQueue.deletedSessionClientIds.push(s.clientId);
-    }
   }
   db.snapshot.updatedAt = nowISO;
   saveDB();
   scheduleCloudSync();
   renderAll();
-  if (lanOnline) void pollLAN();
   showToast('Deleted session');
 }
 
@@ -1737,13 +1385,6 @@ function setProblemStatus(p, status) {
   const nowISO = new Date(syncedNowMs()).toISOString();
   const solvedAt = status === 'Solved' ? (p.solvedAt || nowISO) : '';
   Object.assign(p, { status, solvedAt, updatedAt: nowISO });
-  const local = db.snapshot.problems.find((x) => x.key === p.key);
-  if (local) Object.assign(local, { status, solvedAt, updatedAt: nowISO });
-  if (isLANOriginCapable()) {
-    const queue = db.pendingLanQueue;
-    queue.problemStatuses = queue.problemStatuses.filter((x) => x.key !== p.key);
-    queue.problemStatuses.push({ key: p.key, status, solvedAt, updatedAt: nowISO });
-  }
 }
 
 function cycleProblemStatus(p) {
@@ -1755,7 +1396,6 @@ function cycleProblemStatus(p) {
   saveDB();
   scheduleCloudSync();
   renderAll();
-  if (lanOnline) void pollLAN();
   if (!wasSolved && next === 'Solved' && db.celebrationsEnabled !== false) {
     celebrateSolvedMobile([{ key: p.key, name: p.name, rating: p.rating, timeMinutes: p.timeMinutes }], 0);
   } else {
@@ -1764,19 +1404,10 @@ function cycleProblemStatus(p) {
   }
 }
 
-async function loadProblemInTimer(p) {
-  if (isUsingLiveLAN()) {
-    try {
-      await lanFetch('/api/timer/select', { method: 'POST', body: JSON.stringify({ kind: 'problem', key: p.key }) });
-      switchTab('timer');
-      await pollLAN();
-      showToast('Loaded ' + p.name);
-    } catch (e) { showToast(e.message); }
-  } else {
-    if (!selectLocalTimer('problem', p.key)) return;
-    switchTab('timer');
-    showToast('Loaded ' + p.name);
-  }
+function loadProblemInTimer(p) {
+  if (!selectLocalTimer('problem', p.key)) return;
+  switchTab('timer');
+  showToast('Loaded ' + p.name);
 }
 
 function switchTab(tab) {
@@ -1830,42 +1461,19 @@ $('setup-cloud-btn').onclick = async () => {
 };
 
 $('setup-offline-btn').onclick = () => {
-  db.mode = 'local';
   db.setupDismissed = true;
   ensureStarterTopicsIfLocalOnly();
   saveDB();
   renderAll();
 };
 
-$('setup-lan-btn').onclick = () => {
-  const tok = $('setup-lan-token').value.trim().toUpperCase();
-  if (!tok) return;
-  db.lanToken = tok;
-  db.mode = 'lan';
-  db.setupDismissed = true;
-  saveDB();
-  renderAll();
-  scheduleLANPoll();
-};
-
-async function setTimerOption(option, value) {
+function setTimerOption(option, value) {
   unlockMobileAudio();
-  const prevMode = currentTimerSnap().mode;
-  if (isUsingLiveLAN()) {
-    const endpoint = option === 'mode' ? 'mode' : 'limit';
-    try {
-      await lanFetch('/api/timer/' + endpoint, { method: 'POST', body: JSON.stringify({ [option]: value }) });
-      await pollLAN();
-      if (option === 'mode' && prevMode !== value) playMobileCue('status');
-    } catch (error) {
-      showToast(error.message);
-    }
-  } else {
-    db.localTimer[option] = value;
-    touchLocalTimer();
-    renderAll();
-    if (option === 'mode' && prevMode !== value) playMobileCue('status');
-  }
+  const prevMode = db.localTimer.mode;
+  db.localTimer[option] = value;
+  touchLocalTimer();
+  renderAll();
+  if (option === 'mode' && prevMode !== value) playMobileCue('status');
 }
 $('mode-up').onclick = () => setTimerOption('mode', 'up');
 $('mode-down').onclick = () => setTimerOption('mode', 'down');
@@ -1889,82 +1497,41 @@ $('preset-custom').onkeydown = (e) => {
   }
 };
 
-$('btn-toggle').onclick = async () => {
+$('btn-toggle').onclick = () => {
   unlockMobileAudio();
-  if (isUsingLiveLAN()) {
-    try {
-      await lanFetch('/api/timer/toggle', { method: 'POST' });
-      await pollLAN();
-      playMobileCue(currentTimerSnap().running ? 'start' : 'pause');
-    } catch (e) { showToast(e.message); }
+  const lt = db.localTimer;
+  if (!lt.key) return showToast('Select a topic or problem first');
+  const nowMs = syncedNowMs();
+  if (lt.startedAt) {
+    lt.elapsedMs = (lt.elapsedMs || 0) + Math.max(0, nowMs - lt.startedAt);
+    lt.startedAt = null;
   } else {
-    const lt = db.localTimer;
-    if (!lt.key) return showToast('Select a topic or problem first');
-    const nowMs = syncedNowMs();
-    if (lt.startedAt) {
-      lt.elapsedMs = (lt.elapsedMs || 0) + Math.max(0, nowMs - lt.startedAt);
-      lt.startedAt = null;
-    } else {
-      lt.startedAt = nowMs;
-      if (lt.kind !== 'topic') {
-        const p = db.snapshot.problems.find((x) => x.key === lt.key);
-        if (p && (!p.status || p.status === 'Todo')) {
-          const nowISO = new Date(nowMs).toISOString();
-          p.status = 'In Progress';
-          p.updatedAt = nowISO;
-          if (isLANOriginCapable()) {
-            db.pendingLanQueue.problemStatuses = (db.pendingLanQueue.problemStatuses || []).filter((x) => x.key !== p.key);
-            db.pendingLanQueue.problemStatuses.push({ key: p.key, status: 'In Progress', solvedAt: '', updatedAt: nowISO });
-          }
-        }
+    lt.startedAt = nowMs;
+    if (lt.kind !== 'topic') {
+      const p = db.snapshot.problems.find((x) => x.key === lt.key);
+      if (p && (!p.status || p.status === 'Todo')) {
+        const nowISO = new Date(nowMs).toISOString();
+        p.status = 'In Progress';
+        p.updatedAt = nowISO;
       }
     }
-    touchLocalTimer(); renderAll();
-    playMobileCue(lt.startedAt ? 'start' : 'pause');
   }
+  touchLocalTimer(); renderAll();
+  playMobileCue(lt.startedAt ? 'start' : 'pause');
 };
 
-$('btn-reset').onclick = async () => {
+$('btn-reset').onclick = () => {
   unlockMobileAudio();
-  const hadTime = currentTimerSnap().running || currentTimerSnap().totalMs > 0;
-  if (isUsingLiveLAN()) {
-    try {
-      await lanFetch('/api/timer/reset', { method: 'POST' });
-      await pollLAN();
-      if (hadTime) playMobileCue('reset');
-    } catch (e) { showToast(e.message); }
-  } else {
-    db.localTimer.elapsedMs = 0; db.localTimer.startedAt = null;
-    touchLocalTimer(); renderAll();
-    if (hadTime) playMobileCue('reset');
-  }
+  const snap = currentTimerSnap();
+  const hadTime = snap.running || snap.totalMs > 0;
+  db.localTimer.elapsedMs = 0; db.localTimer.startedAt = null;
+  touchLocalTimer(); renderAll();
+  if (hadTime) playMobileCue('reset');
 };
 
-async function saveCurrentTimer(markSolved) {
+function saveCurrentTimer(markSolved) {
   unlockMobileAudio();
-  if (isUsingLiveLAN()) {
-    const activeKey = lanState?.timerSnapshot?.key || '';
-    const activeRating = lanState?.timerSnapshot?.problemRating || 0;
-    const prevProb = (lanState?.problems || []).find((x) => x.key === activeKey);
-    const wasSolved = prevProb?.status === 'Solved';
-    try {
-      const res = await lanFetch('/api/timer/save', { method: 'POST', body: JSON.stringify({ markSolved }) });
-      await pollLAN();
-      if (res.markedSolved && !wasSolved && db.celebrationsEnabled !== false) {
-        celebrateSolvedMobile([{
-          key: res.problem?.key || activeKey,
-          name: res.title || res.problem?.name || 'Solved!',
-          rating: res.problem?.rating || activeRating,
-          timeMinutes: res.totalMinutes || 0,
-        }], res.minutesSaved || 0);
-      } else {
-        playMobileCue('save');
-        showToast(res.markedSolved ? `Solved! ${res.title}` : `Saved +${res.minutesSaved}m (${res.title})`);
-      }
-    } catch (e) { showToast(e.message); }
-    return;
-  }
-  const snap = getLocalTimerSnapshot();
+  const snap = currentTimerSnap();
   if (!snap.key) return;
   if (snap.totalMs < 30000 && !(markSolved && snap.kind !== 'topic')) {
     return showToast('Timer needs at least 30s before saving');
@@ -1984,7 +1551,6 @@ async function saveCurrentTimer(markSolved) {
   }
   touchLocalTimer();
   renderAll();
-  if (lanOnline) void pollLAN();
   if (markSolved && snap.kind !== 'topic' && !wasSolved && db.celebrationsEnabled !== false) {
     celebrateSolvedMobile([{
       key: snap.key,
@@ -2001,37 +1567,26 @@ $('btn-save').onclick = () => void saveCurrentTimer(false);
 $('btn-save-solved').onclick = () => void saveCurrentTimer(true);
 
 $('btn-new-topic-toggle').onclick = () => $('new-topic-box').classList.toggle('hidden');
-$('nt-submit').onclick = async () => {
+$('nt-submit').onclick = () => {
   const name = $('nt-name').value.trim();
   if (!name) return;
   const category = $('nt-cat').value.trim() || 'General';
-  if (isUsingLiveLAN()) {
-    try {
-      const t = await lanFetch('/api/topics', { method: 'POST', body: JSON.stringify({ name, category, color: newTopicColor }) });
-      await lanFetch('/api/timer/select', { method: 'POST', body: JSON.stringify({ kind: 'topic', key: t.id }) });
-      $('nt-name').value = ''; $('new-topic-box').classList.add('hidden');
-      await pollLAN();
-      showToast('Created & selected ' + t.name);
-    } catch (e) { showToast(e.message); }
+  const nowISO = new Date().toISOString();
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'custom';
+  const t = {
+    id: `topic:${slug}-${Date.now().toString(36)}`, name, category, color: newTopicColor,
+    totalMinutes: 0, archived: false, createdAt: nowISO, updatedAt: nowISO,
+  };
+  db.snapshot.studyTopics.unshift(t);
+  if (!db.localTimer.startedAt) {
+    db.localTimer.kind = 'topic'; db.localTimer.key = t.id; db.localTimer.elapsedMs = 0;
+    touchLocalTimer();
   } else {
-    const nowISO = new Date().toISOString();
-    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'custom';
-    const t = {
-      id: `topic:${slug}-${Date.now().toString(36)}`, name, category, color: newTopicColor,
-      totalMinutes: 0, archived: false, createdAt: nowISO, updatedAt: nowISO,
-    };
-    db.snapshot.studyTopics.unshift(t);
-    if (isLANOriginCapable()) db.pendingLanQueue.topics.push(t);
-    if (!db.localTimer.startedAt) {
-      db.localTimer.kind = 'topic'; db.localTimer.key = t.id; db.localTimer.elapsedMs = 0;
-      touchLocalTimer();
-    } else {
-      saveDB(); scheduleCloudSync();
-    }
-    $('nt-name').value = ''; $('new-topic-box').classList.add('hidden');
-    renderAll();
-    showToast('Created ' + t.name);
+    saveDB(); scheduleCloudSync();
   }
+  $('nt-name').value = ''; $('new-topic-box').classList.add('hidden');
+  renderAll();
+  showToast('Created ' + t.name);
 };
 
 function syncQuickLogChips() {
@@ -2081,7 +1636,6 @@ $('ql-submit').onclick = () => {
   $('ql-custom').value = '';
   $('quick-log-box').classList.add('hidden');
   renderAll();
-  if (lanOnline) void pollLAN();
   playMobileCue('save');
   showToast(`Logged ${fmtDur(sess.minutes)} on ${sess.title}`);
 };
@@ -2108,18 +1662,6 @@ async function runManualSync() {
   $('hdr-sync-btn').disabled = true;
   $('btn-sync-now').disabled = true;
   try {
-    if (isLANOriginCapable()) {
-      await pollLAN();
-      if (lanOnline) {
-        const res = await lanFetch('/api/sync', { method: 'POST' });
-        await pollLAN();
-        if (res.autoSolvedProblems?.length && db.celebrationsEnabled !== false) {
-          celebrateSolvedMobile(res.autoSolvedProblems, 0);
-        } else {
-          showToast(res.summary || 'PC Synced');
-        }
-      }
-    }
     if (db.cloudToken && db.cloudGistId) {
       await syncCloudNow({ silent: false, pollOnly: false });
     }
@@ -2159,7 +1701,6 @@ $('btn-cloud-disconnect').onclick = () => {
   db.cloudGistId = '';
   db.lastCloudEtag = '';
   db.lastSyncError = '';
-  if (db.mode === 'cloud') db.mode = isLANOriginCapable() ? 'lan' : 'local';
   saveDB();
   renderAll();
   showToast('Cloud Sync disconnected (local data kept)');
@@ -2191,15 +1732,6 @@ $('cfg-celebrations').onchange = (e) => {
 $('btn-test-celebration').onclick = () => {
   unlockMobileAudio();
   celebrateSolvedMobile([{ key: 'preview#C', name: 'Sample Accepted Problem', rating: 1700, timeMinutes: 25 }], 25, true);
-};
-
-$('btn-save-lan').onclick = () => {
-  const tok = $('cfg-lan-token').value.trim().toUpperCase();
-  if (!tok) return;
-  db.lanToken = tok;
-  saveDB();
-  scheduleLANPoll();
-  showToast('Updated LAN token');
 };
 
 $('btn-export-json').onclick = () => {
@@ -2262,18 +1794,14 @@ $('install-btn').onclick = async () => {
 window.addEventListener('online', () => {
   updateConnPill();
   if (db.cloudToken && db.cloudGistId) void syncCloudNow({ silent: true, pollOnly: true });
-  scheduleLANPoll();
 });
 window.addEventListener('offline', () => {
-  lanOnline = false;
-  scheduleLANPoll();
   renderAll();
 });
 document.addEventListener('visibilitychange', () => {
-  scheduleLANPoll();
   if (!document.hidden) {
     renderAll();
-    if (db.cloudToken && db.cloudGistId && !isUsingLiveLAN()) {
+    if (db.cloudToken && db.cloudGistId) {
       void syncCloudNow({ silent: true, pollOnly: true });
     }
   } else {
@@ -2287,13 +1815,10 @@ window.addEventListener('keydown', unlockMobileAudio, { capture: true, passive: 
 
 parseIncomingParams();
 window.addEventListener('hashchange', parseIncomingParams);
-if (window.location.protocol === 'https:') $('setup-lan-pane').classList.add('hidden');
-if (!db.setupDismissed && isLANOriginCapable()) db.setupDismissed = true;
-if (db.setupDismissed && db.mode === 'local') ensureStarterTopicsIfLocalOnly();
+if (db.setupDismissed && !hasCloudSyncConfigured()) ensureStarterTopicsIfLocalOnly();
 renderAll();
-scheduleLANPoll();
 setInterval(() => {
-  if (!document.hidden && db.cloudToken && db.cloudGistId && !isUsingLiveLAN()) {
+  if (!document.hidden && db.cloudToken && db.cloudGistId) {
     void syncCloudNow({ silent: true, pollOnly: true });
   }
 }, 6000);

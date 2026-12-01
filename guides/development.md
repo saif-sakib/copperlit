@@ -10,11 +10,11 @@
 | `desktop/internal/` | SQLite, timer, tracker, sync, and other desktop services |
 | `desktop/frontend/` | Preact and TypeScript desktop interface |
 | `desktop/build/` | App icons and the Linux packaging script |
+| `android/` | Native Android app and Gradle build |
 | `docs/` | Mobile web app served by GitHub Pages |
-| `desktop/internal/remote/pwa/` | Generated copy of the phone app embedded in the desktop |
 | `tests/` | Mobile JavaScript regression tests |
 
-Edit the mobile app in `docs/`. After edits, update the service worker cache version in `docs/sw.js` and run `make sync-pwa` from the repository root. Go embeds the generated copy and GitHub Pages serves the original.
+Edit the mobile web app in `docs/` and update the service worker cache version in `docs/sw.js` when cached files change. The Android launcher artwork in `android/app/src/main/res/` is the source for the desktop and web icons. Run `make sync-app-icon` with Python 3 and `rsvg-convert` to regenerate those assets.
 
 ## Local verification
 
@@ -29,6 +29,10 @@ make build
 `make test` checks the desktop bundle, Go tests, the mobile assets, and mobile sync regressions. `make test-cross` also runs Go vet for Linux and both Windows architectures and builds both Windows executables. Linux release builds use Ubuntu 22.04 to keep the glibc baseline at 2.35.
 
 For a separate frontend change, run `npm ci`, `npm run typecheck`, and `npm run build` in `desktop/frontend/`.
+
+## Android verification
+
+Install Android SDK Platform 36 and use Java 21. Run `make test-android` for unit tests or `make build-android-release` for a locally installable APK. The [Android CI workflow](../.github/workflows/android.yml) runs unit tests, release lint, and bundle packaging for changes in `android/`. Use the [Google Play release guide](play-store-release.md) to build with your upload key.
 
 ## Desktop releases
 

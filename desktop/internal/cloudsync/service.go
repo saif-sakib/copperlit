@@ -889,47 +889,6 @@ func (s *Service) syncGoogleDrive(ctx context.Context, cfg model.Settings, pollO
 	return result, err
 }
 
-// MergeRemoteSnapshot merges an incoming full snapshot (e.g. over LAN/Tailscale)
-// with the local store and returns the converged snapshot plus change counts.
-func (s *Service) MergeRemoteSnapshot(remote model.SyncSnapshot) (model.SyncSnapshot, model.CloudSyncResult, error) {
-	s.syncGate <- struct{}{}
-	defer func() { <-s.syncGate }()
-
-	normalizeSnapshot(&remote)
-	now := s.ServerNow()
-
-	for range 4 {
-		version, err := s.store.ChangeVersion()
-		if err != nil {
-			return model.SyncSnapshot{}, model.CloudSyncResult{}, err
-		}
-		local, cfg, err := s.buildLocalSnapshot(now)
-		if err != nil {
-			return model.SyncSnapshot{}, model.CloudSyncResult{}, err
-		}
-		merged, changes := MergeSnapshots(local, remote, now)
-		update := buildCloudMergeUpdate(cfg, merged, changes)
-		if _, applied, err := s.store.ApplyCloudMerge(version, update); err != nil {
-			return model.SyncSnapshot{}, model.CloudSyncResult{}, err
-		} else if !applied {
-			continue
-		}
-		res := model.CloudSyncResult{
-			PulledProblems:  changes.PulledProblems,
-			PulledTopics:    changes.PulledTopics,
-			PulledSessions:  changes.PulledSessions,
-			DeletedItems:    changes.DeletedItems,
-			TimerUpdated:    changes.AdoptedTimer,
-			SettingsUpdated: changes.AdoptedSettings || changes.AdoptedShuffleSeed,
-			PushedChanges:   !SnapshotsEquivalent(remote, merged),
-			LastSyncAt:      now.UTC().Format(time.RFC3339),
-		}
-		res.Summary = formatSyncSummary(changes, res.PushedChanges)
-		return merged, res, nil
-	}
-	return model.SyncSnapshot{}, model.CloudSyncResult{}, errors.New("local data changed during LAN snapshot merge; please retry")
-}
-
 func buildCloudMergeUpdate(cfg model.Settings, merged SyncSnapshot, changes MergeStats) db.CloudMerge {
 	update := db.CloudMerge{
 		EntitiesChanged: changes.PulledProblems+changes.PulledTopics+changes.PulledSessions+changes.DeletedItems > 0,

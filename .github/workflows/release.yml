@@ -79,7 +79,7 @@ jobs:
           go vet ./...
           go test ./...
 
-      - name: Test the phone app and verify its embedded copy
+      - name: Test the mobile web app
         if: matrix.target == 'linux-amd64'
         run: make test-pwa
 

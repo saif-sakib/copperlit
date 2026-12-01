@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import appIcon from '../../build/appicon.svg';
 import { api, onEvent, restoreDesktopView, saveDesktopView, type DesktopViewState } from './api';
 import { AddProblemModal } from './components/AddProblemModal';
 import { CommandAction, CommandPalette } from './components/CommandPalette';
@@ -16,7 +17,6 @@ import type {
   PlanOrder,
   Problem,
   ProblemStatus,
-  RemoteStatus,
   Settings,
   SolveCelebration as SolveCelebrationData,
   SyncProgress,
@@ -31,7 +31,7 @@ import { formatClock, formatDuration, formatHoursShort, formatRelativeTime, toda
 
 const DashboardView = lazy(() => import('./components/DashboardView').then((module) => ({ default: module.DashboardView })));
 const LogStudyModal = lazy(() => import('./components/LogStudyModal').then((module) => ({ default: module.LogStudyModal })));
-const PhoneRemoteModal = lazy(() => import('./components/PhoneRemoteModal').then((module) => ({ default: module.PhoneRemoteModal })));
+const PhoneSyncModal = lazy(() => import('./components/PhoneSyncModal').then((module) => ({ default: module.PhoneSyncModal })));
 const SettingsView = lazy(() => import('./components/SettingsView').then((module) => ({ default: module.SettingsView })));
 const TimerView = lazy(() => import('./components/TimerView').then((module) => ({ default: module.TimerView })));
 const TodayView = lazy(() => import('./components/TodayView'));
@@ -100,8 +100,7 @@ export function App() {
   const [logStudy, setLogStudy] = useState<{ topicId?: string; problemKey?: string } | null>(null);
   const logStudyOpen = logStudy !== null;
   const [newGoalSignal, setNewGoalSignal] = useState(0);
-  const [remoteOpen, setRemoteOpen] = useState(false);
-  const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
+  const [phoneSyncOpen, setPhoneSyncOpen] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -120,7 +119,7 @@ export function App() {
   const prevTimerSnapRef = useRef<TimerSnapshot | null>(null);
   const localTimerCueUntilRef = useRef(0);
 
-  useWindowProtection(loading || !!selectedProblem || addOpen || logStudyOpen || remoteOpen);
+  useWindowProtection(loading || !!selectedProblem || addOpen || logStudyOpen || phoneSyncOpen);
 
   useEffect(() => {
     if (!loading && !bootError) saveDesktopView({ tab, filters, sidebarCollapsed });
@@ -167,16 +166,6 @@ export function App() {
       window.removeEventListener('pointerdown', unlock, true);
       window.removeEventListener('keydown', unlock, true);
     };
-  }, []);
-
-  const handleRemoteStatusChange = useCallback((next: RemoteStatus) => {
-    setRemoteStatus(next);
-    setSettings((prev) => {
-      if (!prev || (prev.remoteEnabled === next.running && prev.remotePort === next.port)) {
-        return prev;
-      }
-      return { ...prev, remoteEnabled: next.running, remotePort: next.port };
-    });
   }, []);
 
   const handleCloudStatusChange = useCallback((next: CloudSyncStatus) => {
@@ -316,9 +305,8 @@ export function App() {
 
   useEffect(() => {
     if (tab !== 'settings') return;
-    void api.getRemoteStatus().then(handleRemoteStatusChange).catch(() => {});
     void api.getCloudSyncStatus().then(handleCloudStatusChange).catch(() => {});
-  }, [tab, handleRemoteStatusChange, handleCloudStatusChange]);
+  }, [tab, handleCloudStatusChange]);
 
   // Listen to backend Wails events (sync, authoritative timer, tray mutations, mini mode)
   useEffect(() => {
@@ -743,7 +731,7 @@ export function App() {
         : []),
       { id: 'log-study', label: 'Log Study Session', run: () => setLogStudy({}) },
       { id: 'add-goal', label: 'Add Daily Goal (Today)', run: () => { setTab('today'); setNewGoalSignal((n) => n + 1); } },
-      { id: 'phone-remote', label: 'Phone & Cloud Sync (QR Code)', run: () => setRemoteOpen(true) },
+      { id: 'phone-sync', label: 'Phone & Cloud Sync', run: () => setPhoneSyncOpen(true) },
       ...(cloudConnected
         ? [{
             id: 'cloud-sync',
@@ -839,13 +827,13 @@ export function App() {
       if (e.key === 'Escape') {
         if (celebration) setCelebration(null);
         else if (paletteOpen) setPaletteOpen(false);
-        else if (remoteOpen) setRemoteOpen(false);
+        else if (phoneSyncOpen) setPhoneSyncOpen(false);
         else if (logStudyOpen) setLogStudy(null);
         else if (addOpen) setAddOpen(false);
         else if (selectedKey) setSelectedKey(null);
         return;
       }
-      if (paletteOpen || remoteOpen || logStudyOpen || addOpen || selectedKey || miniMode) return;
+      if (paletteOpen || phoneSyncOpen || logStudyOpen || addOpen || selectedKey || miniMode) return;
       if ((e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable]')) return;
       if (tab === 'timer' && e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (!(e.target as HTMLElement)?.closest?.('button, a')) {
@@ -882,7 +870,7 @@ export function App() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [applyZoom, celebration, handleHideToTray, handleSyncNow, handleToggleTimerRun, addOpen, logStudyOpen, miniMode, paletteOpen, remoteOpen, selectedKey, tab, zoom]);
+  }, [applyZoom, celebration, handleHideToTray, handleSyncNow, handleToggleTimerRun, addOpen, logStudyOpen, miniMode, paletteOpen, phoneSyncOpen, selectedKey, tab, zoom]);
 
   if (loading) return <ViewMessage>Loading Copperlit…</ViewMessage>;
   if (!settings) {
@@ -924,13 +912,7 @@ export function App() {
       {/* Left Navigation Rail */}
       <aside class={`sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
         <div class="brand">
-          <svg class="brand-logo" viewBox="0 0 128 128" fill="none">
-            <rect width="128" height="128" rx="28" fill="#1E293B" />
-            <rect x="24" y="64" width="18" height="36" rx="5" fill="#38BDF8" />
-            <rect x="55" y="44" width="18" height="56" rx="5" fill="#818CF8" />
-            <rect x="86" y="24" width="18" height="76" rx="5" fill="#34D399" />
-            <path d="M26 48L56 30L76 39L100 18" stroke="#FBBF24" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
+          <img class="brand-logo" src={appIcon} alt="" />
           {!sidebarCollapsed && (
             <div class="brand-text">
               <div class="brand-title">Copperlit</div>
@@ -1040,15 +1022,9 @@ export function App() {
           </button>
           <button
             class="btn ghost sm"
-            title={
-              (cloudStatus?.connected ?? settings.cloudSyncEnabled)
-                ? `Cloud Sync Active${remoteStatus?.running ? ` · LAN :${remoteStatus.port}` : ''}`
-                : (remoteStatus?.running ?? settings.remoteEnabled)
-                  ? `LAN Remote Active (:${remoteStatus?.port ?? settings.remotePort})`
-                  : 'Phone & Cloud Sync (QR Code)'
-            }
-            style={(cloudStatus?.connected ?? settings.cloudSyncEnabled) || (remoteStatus?.running ?? settings.remoteEnabled) ? { color: 'var(--done-fg)' } : undefined}
-            onClick={() => setRemoteOpen(true)}
+            title={(cloudStatus?.connected ?? settings.cloudSyncEnabled) ? 'Cloud Sync Active' : 'Phone & Cloud Sync'}
+            style={(cloudStatus?.connected ?? settings.cloudSyncEnabled) ? { color: 'var(--done-fg)' } : undefined}
+            onClick={() => setPhoneSyncOpen(true)}
           >
             📱
           </button>
@@ -1213,7 +1189,6 @@ export function App() {
           {tab === 'settings' && (
             <SettingsView
               settings={settings}
-              remoteStatus={remoteStatus}
               cloudStatus={cloudStatus}
               appVersion={appVersion}
               glassPillSupported={glassPillSupported}
@@ -1227,7 +1202,7 @@ export function App() {
                 document.documentElement.setAttribute('data-theme', saved.theme);
                 notifyToast('Settings saved.', 'ok');
               }}
-              onOpenRemote={() => setRemoteOpen(true)}
+              onOpenPhoneSync={() => setPhoneSyncOpen(true)}
               onSyncCloud={handleSyncCloudNow}
               onPreviewCelebration={(soundOn) => {
                 unlockAudioContext();
@@ -1302,14 +1277,11 @@ export function App() {
             onSubmit={handleLogManualSession}
           />
         )}
-        {remoteOpen && (
-          <PhoneRemoteModal
-            open
-            status={remoteStatus}
+        {phoneSyncOpen && (
+          <PhoneSyncModal
             cloudStatus={cloudStatus}
-            onStatusChange={handleRemoteStatusChange}
             onCloudStatusChange={handleCloudStatusChange}
-            onClose={() => setRemoteOpen(false)}
+            onClose={() => setPhoneSyncOpen(false)}
             notifyToast={notifyToast}
           />
         )}

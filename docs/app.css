@@ -336,33 +336,6 @@ nav button.active::before {
   font-size: 12px;
 }
 
-.phone-routine-minimum {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.phone-routine-row > div {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.phone-routine-row small {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted);
-}
-
-.phone-routine-row input,
-.phone-routine-minimum input {
-  flex: 0 0 auto;
-  accent-color: var(--accent);
-}
-
 /* Solve Celebrations */
 .celebrate-canvas {
   position: fixed;

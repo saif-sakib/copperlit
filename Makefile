@@ -1,24 +1,24 @@
-.PHONY: all build build-windows frontend test test-cross test-pwa sync-pwa check-pwa install uninstall clean test-android build-android build-android-release bundle-android-release install-android
+.PHONY: all build build-windows frontend test test-cross test-pwa sync-app-icon sync-pwa check-pwa install uninstall clean test-android build-android build-android-release bundle-android-release install-android
 
 BINARY := desktop/build/bin/copperlit
 WEBKIT_TAG := $(shell pkg-config --exists webkit2gtk-4.1 2>/dev/null && echo ",webkit2_41")
 BUILD_TAGS := desktop,production$(WEBKIT_TAG)
 LDFLAGS := -s -w
-PWA_FILES := index.html app.css sync.js app.js sw.js manifest.webmanifest icon-192.png icon-512.png
 ANDROID_HOME ?= $(HOME)/Android/Sdk
 ANDROID_JAVA_HOME := $(if $(wildcard /usr/lib/jvm/java-21-openjdk/bin/javac),/usr/lib/jvm/java-21-openjdk,$(JAVA_HOME))
 ANDROID_ENV := ANDROID_HOME="$(ANDROID_HOME)" $(if $(ANDROID_JAVA_HOME),JAVA_HOME="$(ANDROID_JAVA_HOME)",)
 
 all: build
 
+sync-app-icon:
+	python3 scripts/render-app-icon.py
+	$(MAKE) sync-pwa
+
 sync-pwa:
-	mkdir -p desktop/internal/remote/pwa
 	cp desktop/build/appicon.png docs/icon.png
-	cp $(addprefix docs/,$(PWA_FILES)) desktop/internal/remote/pwa/
 
 check-pwa:
 	cmp -s desktop/build/appicon.png docs/icon.png
-	for f in $(PWA_FILES); do diff -u "docs/$$f" "desktop/internal/remote/pwa/$$f" || exit; done
 
 frontend:
 	cd desktop/frontend && npm ci && npm run typecheck && npm run build
@@ -71,10 +71,10 @@ build-android:
 	cd android && $(ANDROID_ENV) ./gradlew assembleDebug
 
 build-android-release:
-	cd android && $(ANDROID_ENV) ./gradlew assembleRelease
+	cd android && $(ANDROID_ENV) ./gradlew -PcopperlitSigning=local assembleRelease
 
 bundle-android-release:
-	cd android && $(ANDROID_ENV) ./gradlew bundleRelease
+	cd android && $(ANDROID_ENV) ./gradlew -PcopperlitSigning=upload bundleRelease
 
 install-android: build-android-release
 	"$(ANDROID_HOME)/platform-tools/adb" install -r android/app/build/outputs/apk/release/app-release.apk

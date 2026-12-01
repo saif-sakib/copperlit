@@ -2,454 +2,439 @@ package com.copperlit.app.timer
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.provider.Settings
-import android.text.TextUtils
+import android.util.Log
+import android.view.Display
+import android.view.DisplayCutout
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.TextView
+import androidx.annotation.RequiresApi
+import androidx.appcompat.widget.AppCompatTextView
 import com.copperlit.app.MainActivity
 import com.copperlit.app.data.CopperlitDb
 import com.copperlit.app.model.TimerSnapshot
-import com.copperlit.app.model.parseHexColorOrDefault
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
-/**
- * Floating translucent glass pill rendered via WindowManager overlay beside the front camera cutout
- * (or user-dragged position) while a focus timer is running.
- */
+/** Floating timer anchored to the display rather than the current activity. */
 class GlassPillOverlay(
     context: Context,
     private val db: CopperlitDb,
     private val onToggleTimer: () -> Unit,
 ) {
     private val appContext = context.applicationContext
-    private val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val displayManager = appContext.getSystemService(DisplayManager::class.java)
+    private val display = checkNotNull(displayManager.getDisplay(Display.DEFAULT_DISPLAY))
+    private val displayContext = appContext.createDisplayContext(display)
+    private val windowContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        displayContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+    } else {
+        displayContext
+    }
+    private val wm = windowContext.getSystemService(WindowManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
 
-    private var rootView: LinearLayout? = null
-    private var dotView: View? = null
-    private var clockView: TextView? = null
-    private var subView: TextView? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
-    private var lastPositionKey: String = ""
-    private var lastClickThrough: Boolean = false
-    private var attached = false
+    private var preferences = readPreferences()
+    private var geometry: PillDisplay? = null
+    private var snapshot: TimerSnapshot? = null
+    private var window: PillWindow? = null
+    private var drag: Drag? = null
+    val isVisible: Boolean get() = window != null
 
-    private val density = appContext.resources.displayMetrics.density
-    private fun dp(v: Int): Int = (v * density).toInt()
-
-    private fun openApp() {
-        val intent = Intent(appContext, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
-        runCatching { appContext.startActivity(intent) }
-    }
-
-    private var lastTapUpMs = 0L
-    private val singleTapRunnable = Runnable { openApp() }
-
-    fun update(snap: TimerSnapshot) {
-        val pillEnabled = db.getMeta(META_ENABLED) == "1"
-        val showPaused = db.getMeta(META_WHEN_PAUSED) == "1"
-        val shouldShow = pillEnabled &&
-            snap.key.isNotBlank() &&
-            (snap.running || (showPaused && snap.totalMs > 0L)) &&
-            canDrawOverlays(appContext)
-
-        if (!shouldShow) {
-            hide()
-            return
-        }
-
-        val posPreset = db.getMeta(META_POSITION).ifEmpty { POS_RIGHT_CAMERA }
-        val clickThrough = db.getMeta(META_CLICK_THROUGH) == "1"
-
-        ensureAttached(clickThrough)
-        val view = rootView ?: return
-        val params = layoutParams ?: return
-
-        bindContent(snap, posPreset)
-
-        if (clickThrough != lastClickThrough) {
-            lastClickThrough = clickThrough
-            params.flags = buildWindowFlags(clickThrough)
-        }
-
-        val posKey = "$posPreset|${snap.running}|${snap.overtime}"
-        if (posPreset != POS_CUSTOM && posKey != lastPositionKey) {
-            lastPositionKey = posKey
-            positionView(view, params, posPreset)
-        } else if (posPreset == POS_CUSTOM && lastPositionKey != posKey) {
-            lastPositionKey = posKey
-            positionView(view, params, posPreset)
-        }
-
-        if (attached) {
-            runCatching { wm.updateViewLayout(view, params) }
-                .onFailure {
-                    attached = false
-                    rootView = null
-                    layoutParams = null
-                }
-        }
-    }
-
-    fun repositionForConfigChange() {
-        val view = rootView ?: return
-        val params = layoutParams ?: return
-        if (!attached) return
-        val posPreset = db.getMeta(META_POSITION).ifEmpty { POS_RIGHT_CAMERA }
-        positionView(view, params, posPreset)
-        runCatching { wm.updateViewLayout(view, params) }
-    }
-
-    fun hide() {
-        handler.removeCallbacks(singleTapRunnable)
-        val view = rootView
-        if (attached && view != null) {
-            runCatching { wm.removeViewImmediate(view) }
-        }
-        attached = false
-        rootView = null
-        dotView = null
-        clockView = null
-        subView = null
-        layoutParams = null
-        lastPositionKey = ""
-    }
-
-    private fun buildWindowFlags(clickThrough: Boolean): Int {
-        var f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        if (clickThrough) {
-            f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
-        return f
-    }
-
-    private fun ensureAttached(clickThrough: Boolean) {
-        if (attached && rootView != null && layoutParams != null) return
-        lastClickThrough = clickThrough
-
-        val pill = LinearLayout(appContext).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(9), dp(4), dp(10), dp(4))
-            elevation = dp(6).toFloat()
-        }
-        val dot = View(appContext).apply {
-            val sz = dp(7)
-            layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = dp(6) }
-        }
-        val clock = TextView(appContext).apply {
-            textSize = 12.5f
-            setTextColor(0xFFEEF2F7.toInt())
-            setTypeface(typeface, Typeface.BOLD)
-            fontFeatureSettings = "tnum"
-            maxLines = 1
-        }
-        val sub = TextView(appContext).apply {
-            textSize = 11f
-            setTextColor(0xFF9AA7B8.toInt())
-            maxLines = 1
-            maxWidth = dp(96)
-            ellipsize = TextUtils.TruncateAt.END
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = dp(6) }
-        }
-        pill.addView(dot)
-        pill.addView(clock)
-        pill.addView(sub)
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            buildWindowFlags(clickThrough),
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != display.displayId) return
+            val current = readDisplay()
+            if (current != geometry) {
+                geometry = current
+                snapshot?.let { update(it) }
             }
         }
+    }
 
-        attachTouchHandler(pill, params)
+    init {
+        displayManager.registerDisplayListener(displayListener, handler)
+    }
 
-        rootView = pill
-        dotView = dot
-        clockView = clock
-        subView = sub
-        layoutParams = params
+    private fun dp(value: Int): Int =
+        (value * windowContext.resources.displayMetrics.density).roundToInt()
 
-        val posPreset = db.getMeta(META_POSITION).ifEmpty { POS_RIGHT_CAMERA }
-        lastPositionKey = ""
-        positionView(pill, params, posPreset)
+    fun refreshSettings(snap: TimerSnapshot): Boolean {
+        preferences = readPreferences()
+        return update(snap)
+    }
 
-        attached = runCatching {
-            wm.addView(pill, params)
+    /** Returns whether the overlay is visible. */
+    fun update(snap: TimerSnapshot): Boolean {
+        snapshot = snap
+        if (!shouldShowPill(
+                preferences.enabled,
+                preferences.showPaused,
+                snap.key,
+                snap.running,
+                snap.totalMs,
+                snap.onBreak,
+                canDrawOverlays(appContext),
+            )
+        ) {
+            detach()
+            return false
+        }
+
+        val display = geometry ?: readDisplay().also { geometry = it }
+        val existing = window
+        val pill = existing ?: createWindow()
+        pill.view.bind(snap)
+
+        val layout = LayoutKey(display, snap.visibleClockText.length, preferences.customPosition, drag)
+        val touchChanged = preferences.clickThrough != pill.clickThrough
+        if (touchChanged) {
+            pill.clickThrough = preferences.clickThrough
+            pill.view.isClickable = !pill.clickThrough
+            applyWindowFlags(pill.params)
+        }
+
+        val layoutChanged = pill.layout != layout
+        if (layoutChanged) {
+            layoutPill(pill, layout)
+            pill.layout = layout
+        }
+
+        return try {
+            if (existing == null) {
+                wm.addView(pill.view, pill.params)
+                window = pill
+            } else if (layoutChanged || touchChanged) {
+                wm.updateViewLayout(pill.view, pill.params)
+            }
             true
-        }.getOrElse {
-            rootView = null
-            dotView = null
-            clockView = null
-            subView = null
-            layoutParams = null
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Unable to show Glass Pill", e)
+            detach()
             false
         }
     }
 
-    private fun bindContent(snap: TimerSnapshot, posPreset: String) {
-        val accent = when {
-            snap.overtime -> 0xFFEF4444.toInt()
-            !snap.running -> 0xFFF59E0B.toInt()
-            else -> parseHexColorOrDefault(snap.color, 0xFF38BDF8.toInt())
-        }
-        val fill = 0xDE0C1018.toInt()
-        val border = Color.argb(175, Color.red(accent), Color.green(accent), Color.blue(accent))
-
-        rootView?.background = GradientDrawable().apply {
-            cornerRadius = dp(999).toFloat()
-            setColor(fill)
-            setStroke(dp(1), border)
-        }
-        dotView?.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(accent)
-        }
-        clockView?.text = snap.clockText
-        clockView?.setTextColor(if (snap.overtime) 0xFFFECACA.toInt() else 0xFFEEF2F7.toInt())
-
-        val showSub = posPreset == POS_BELOW_CAMERA || posPreset == POS_CUSTOM
-        subView?.visibility = if (showSub && snap.title.isNotBlank()) View.VISIBLE else View.GONE
-        if (showSub) {
-            subView?.text = snap.title
-        }
+    fun repositionForConfigChange() {
+        geometry = null
+        // Recreate text views to apply changes to display density and font size.
+        detach()
+        snapshot?.let { update(it) }
     }
 
-    private fun positionView(view: View, params: WindowManager.LayoutParams, preset: String) {
-        val uns = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        view.measure(uns, uns)
-        val pillW = view.measuredWidth.coerceAtLeast(dp(64))
-        val pillH = view.measuredHeight.coerceAtLeast(dp(26))
-
-        val (screenW, screenH, cutoutInfo) = readDisplayMetricsAndCutout()
-        val customX = db.getMeta(META_CUSTOM_X).toIntOrNull() ?: -1
-        val customY = db.getMeta(META_CUSTOM_Y).toIntOrNull() ?: -1
-
-        val (x, y) = computePillPosition(
-            preset = preset,
-            screenW = screenW,
-            screenH = screenH,
-            pillW = pillW,
-            pillH = pillH,
-            cutoutLeft = cutoutInfo.left,
-            cutoutTop = cutoutInfo.top,
-            cutoutRight = cutoutInfo.right,
-            cutoutBottom = cutoutInfo.bottom,
-            hasCutout = cutoutInfo.hasCutout,
-            safeInsetTop = cutoutInfo.safeTop,
-            gapPx = dp(6),
-            edgeMarginPx = dp(8),
-            customX = customX,
-            customY = customY,
-        )
-        params.x = x
-        params.y = y
+    fun close() {
+        displayManager.unregisterDisplayListener(displayListener)
+        snapshot = null
+        detach()
     }
 
-    private data class CutoutGeometry(
-        val left: Int,
-        val top: Int,
-        val right: Int,
-        val bottom: Int,
-        val hasCutout: Boolean,
-        val safeTop: Int,
-    )
+    private fun detach() {
+        drag = null
+        val pill = window ?: return
+        window = null
+        runCatching { wm.removeViewImmediate(pill.view) }
+    }
 
-    private fun readDisplayMetricsAndCutout(): Triple<Int, Int, CutoutGeometry> {
-        val statusFallback = run {
-            val resId = appContext.resources.getIdentifier("status_bar_height", "dimen", "android")
-            if (resId > 0) appContext.resources.getDimensionPixelSize(resId) else dp(28)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val wmMetrics = wm.currentWindowMetrics
-            val bounds = wmMetrics.bounds
-            val cutout = wmMetrics.windowInsets.displayCutout
-            val safeTop = cutout?.safeInsetTop?.takeIf { it > 0 } ?: statusFallback
-            val topRect = cutout?.boundingRects
-                ?.filter { it.height() > 0 && it.width() > 0 && it.top <= safeTop + dp(12) }
-                ?.minByOrNull { it.top }
-            val geo = if (topRect != null) {
-                CutoutGeometry(topRect.left, topRect.top, topRect.right, topRect.bottom, true, safeTop)
-            } else {
-                CutoutGeometry(0, 0, 0, 0, false, safeTop)
+    @android.annotation.SuppressLint("RtlHardcoded")
+    private fun createWindow(): PillWindow {
+        val view = PillView(windowContext)
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            0,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            // Saved positions are in physical screen coordinates.
+            gravity = Gravity.TOP or Gravity.LEFT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                setFitInsetsTypes(0)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
-            return Triple(bounds.width(), bounds.height(), geo)
         }
-        val dm = appContext.resources.displayMetrics
-        return Triple(
-            dm.widthPixels,
-            dm.heightPixels,
-            CutoutGeometry(0, 0, 0, 0, false, statusFallback),
+        applyWindowFlags(params)
+        val pill = PillWindow(view, params, preferences.clickThrough)
+        attachTouchHandler(pill)
+        view.isClickable = !pill.clickThrough
+        return pill
+    }
+
+    private fun applyWindowFlags(params: WindowManager.LayoutParams) {
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        params.alpha = 1f
+        if (preferences.clickThrough) {
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val input = appContext.getSystemService(InputManager::class.java)
+                params.alpha = input.maximumObscuringOpacityForTouch
+            }
+        }
+    }
+
+    private fun layoutPill(pill: PillWindow, layout: LayoutKey) {
+        val display = layout.display
+        val edge = dp(8)
+        val view = pill.view
+        val maxWidth = (display.safeArea.width - 2 * edge).coerceAtLeast(1)
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
+        val custom = layout.drag?.let {
+            PillPoint(
+                (it.x - it.anchorX * view.measuredWidth).roundToInt(),
+                (it.y - it.anchorY * view.measuredHeight).roundToInt(),
+            )
+        } ?: layout.customPosition
+        val position = GlassPillLayout.position(
+            display, view.measuredWidth, view.measuredHeight, edge, dp(6), custom,
+        )
+        pill.params.apply {
+            width = view.measuredWidth
+            height = view.measuredHeight
+            x = position.x
+            y = position.y
+        }
+    }
+
+    private fun readDisplay(): PillDisplay {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return readWindowMetrics()
+
+        @Suppress("DEPRECATION")
+        val size = Point().also { display.getRealSize(it) }
+        val statusBar = legacyInset("status_bar_height", dp(32))
+        val navigationBar = legacyInset("navigation_bar_height", dp(24))
+        val legacyArea = PillBounds(0, statusBar, size.x, size.y - navigationBar)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return PillDisplay(legacyArea, null)
+
+        val cutout = display.cutout ?: return PillDisplay(legacyArea, null)
+        return PillDisplay(
+            safeArea = PillBounds(
+                cutout.safeInsetLeft,
+                maxOf(statusBar, cutout.safeInsetTop),
+                size.x - cutout.safeInsetRight,
+                size.y - maxOf(navigationBar, cutout.safeInsetBottom),
+            ),
+            cameraCenterX = cameraCenterX(cutout),
+        )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun readWindowMetrics(): PillDisplay {
+        val metrics = wm.maximumWindowMetrics
+        val bounds = metrics.bounds
+        val windowInsets = metrics.windowInsets
+        val insets = windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+        )
+        val cutout = display.cutout ?: windowInsets.displayCutout
+        return PillDisplay(
+            safeArea = PillBounds(
+                maxOf(insets.left, cutout?.safeInsetLeft ?: 0),
+                maxOf(insets.top, cutout?.safeInsetTop ?: 0),
+                bounds.width() - maxOf(insets.right, cutout?.safeInsetRight ?: 0),
+                bounds.height() - maxOf(insets.bottom, cutout?.safeInsetBottom ?: 0),
+            ),
+            cameraCenterX = cameraCenterX(cutout),
+        )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun cameraCenterX(cutout: DisplayCutout?): Int? = cutout?.boundingRectTop
+        ?.takeUnless { it.isEmpty }
+        ?.centerX()
+
+    @android.annotation.SuppressLint("DiscouragedApi", "InternalInsetResource")
+    private fun legacyInset(name: String, fallback: Int): Int {
+        val resources = windowContext.resources
+        val id = resources.getIdentifier(name, "dimen", "android")
+        return if (id != 0) resources.getDimensionPixelSize(id) else fallback
     }
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
-    private fun attachTouchHandler(view: View, params: WindowManager.LayoutParams) {
-        var startX = 0
-        var startY = 0
-        var touchStartX = 0f
-        var touchStartY = 0f
-        var dragged = false
-        val slopPx = dp(8).toFloat()
+    private fun attachTouchHandler(pill: PillWindow) {
+        val view = pill.view
+        val params = pill.params
+        val slop = ViewConfiguration.get(windowContext).scaledTouchSlop
+        var anchorX = 0f
+        var anchorY = 0f
+        var touchX = 0f
+        var touchY = 0f
+        val taps = GestureDetector(windowContext, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
 
-        view.setOnTouchListener { v, ev ->
-            when (ev.actionMasked) {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean =
+                if (window === pill && !pill.clickThrough) view.performClick() else false
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (window === pill && !pill.clickThrough) onToggleTimer()
+                return true
+            }
+        }).apply { setIsLongpressEnabled(false) }
+
+        view.setOnClickListener {
+            val intent = Intent(appContext, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
+            runCatching { appContext.startActivity(intent) }
+        }
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = params.x
-                    startY = params.y
-                    touchStartX = ev.rawX
-                    touchStartY = ev.rawY
-                    dragged = false
-                    true
+                    anchorX = (event.x / view.width).coerceIn(0f, 1f)
+                    anchorY = (event.y / view.height).coerceIn(0f, 1f)
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    taps.onTouchEvent(event)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = ev.rawX - touchStartX
-                    val dy = ev.rawY - touchStartY
-                    if (!dragged && (abs(dx) > slopPx || abs(dy) > slopPx)) {
-                        dragged = true
-                        handler.removeCallbacks(singleTapRunnable)
-                    }
-                    if (dragged) {
-                        val (screenW, screenH, _) = readDisplayMetricsAndCutout()
-                        val maxX = (screenW - v.width - dp(4)).coerceAtLeast(0)
-                        val maxY = (screenH - v.height - dp(4)).coerceAtLeast(0)
-                        params.x = (startX + dx.toInt()).coerceIn(dp(4), maxX)
-                        params.y = (startY + dy.toInt()).coerceIn(0, maxY)
-                        runCatching { wm.updateViewLayout(v, params) }
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (dragged) {
-                        db.setMeta(META_POSITION, POS_CUSTOM)
-                        db.setMeta(META_CUSTOM_X, params.x.toString())
-                        db.setMeta(META_CUSTOM_Y, params.y.toString())
-                    } else {
-                        val now = SystemClock.uptimeMillis()
-                        if (now - lastTapUpMs <= 280L) {
-                            handler.removeCallbacks(singleTapRunnable)
-                            lastTapUpMs = 0L
-                            onToggleTimer()
-                        } else {
-                            lastTapUpMs = now
-                            handler.postDelayed(singleTapRunnable, 280L)
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+                    if (drag != null || abs(dx) > slop || abs(dy) > slop) {
+                        if (drag == null) {
+                            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                            taps.onTouchEvent(cancel)
+                            cancel.recycle()
                         }
+                        drag = Drag(event.rawX, event.rawY, anchorX, anchorY)
+                        snapshot?.let { update(it) }
+                    } else {
+                        taps.onTouchEvent(event)
                     }
-                    true
                 }
-                MotionEvent.ACTION_CANCEL -> {
-                    handler.removeCallbacks(singleTapRunnable)
-                    true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (drag == null) {
+                        taps.onTouchEvent(event)
+                    } else {
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            val position = PillPoint(params.x, params.y)
+                            db.updateMeta(
+                                META_CUSTOM_X to position.x.toString(),
+                                META_CUSTOM_Y to position.y.toString(),
+                            )
+                            preferences = preferences.copy(customPosition = position)
+                        }
+                        drag = null
+                        snapshot?.let { update(it) }
+                    }
                 }
-                else -> false
+                else -> taps.onTouchEvent(event)
             }
+            true
         }
     }
 
+    private fun readPreferences() = Preferences(
+        enabled = db.getMeta(META_ENABLED) == "1",
+        showPaused = db.getMeta(META_WHEN_PAUSED) != "0",
+        clickThrough = db.getMeta(META_CLICK_THROUGH) == "1",
+        customPosition = db.getMeta(META_CUSTOM_X).toIntOrNull()?.let { x ->
+            db.getMeta(META_CUSTOM_Y).toIntOrNull()?.let { y -> PillPoint(x, y) }
+        },
+    )
+
+    private data class Preferences(
+        val enabled: Boolean,
+        val showPaused: Boolean,
+        val clickThrough: Boolean,
+        val customPosition: PillPoint?,
+    )
+
+    private data class LayoutKey(
+        val display: PillDisplay,
+        val clockLength: Int,
+        val customPosition: PillPoint?,
+        val drag: Drag?,
+    )
+
+    private data class Drag(val x: Float, val y: Float, val anchorX: Float, val anchorY: Float)
+
+    private class PillWindow(
+        val view: PillView,
+        val params: WindowManager.LayoutParams,
+        var clickThrough: Boolean,
+        var layout: LayoutKey? = null,
+    )
+
     companion object {
+        private const val TAG = "GlassPill"
         const val META_ENABLED = "pill_enabled"
-        const val META_POSITION = "pill_position"
         const val META_CUSTOM_X = "pill_pos_x"
         const val META_CUSTOM_Y = "pill_pos_y"
         const val META_CLICK_THROUGH = "pill_click_through"
         const val META_WHEN_PAUSED = "pill_when_paused"
 
-        const val POS_RIGHT_CAMERA = "right_camera"
-        const val POS_LEFT_CAMERA = "left_camera"
-        const val POS_BELOW_CAMERA = "below_camera"
-        const val POS_CUSTOM = "custom"
-
         fun canDrawOverlays(context: Context): Boolean = Settings.canDrawOverlays(context)
 
-        /**
-         * Pure coordinate calculator shared with JVM unit tests.
-         */
-        fun computePillPosition(
-            preset: String,
-            screenW: Int,
-            screenH: Int,
-            pillW: Int,
-            pillH: Int,
-            cutoutLeft: Int,
-            cutoutTop: Int,
-            cutoutRight: Int,
-            cutoutBottom: Int,
-            hasCutout: Boolean,
-            safeInsetTop: Int,
-            gapPx: Int,
-            edgeMarginPx: Int,
-            customX: Int,
-            customY: Int,
-        ): Pair<Int, Int> {
-            val maxX = (screenW - pillW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-            val maxY = (screenH - pillH - edgeMarginPx).coerceAtLeast(0)
+        internal fun shouldShowPill(
+            enabled: Boolean,
+            showPaused: Boolean,
+            key: String,
+            running: Boolean,
+            totalMs: Long,
+            onBreak: Boolean,
+            canDrawOverlays: Boolean,
+        ): Boolean = enabled && canDrawOverlays &&
+            (onBreak || (key.isNotBlank() && (running || (showPaused && totalMs > 0L))))
+    }
 
-            if (preset == POS_CUSTOM && customX >= 0 && customY >= 0) {
-                return customX.coerceIn(edgeMarginPx, maxX) to customY.coerceIn(0, maxY)
+    private class PillView(context: Context) : AppCompatTextView(context) {
+        private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+        init {
+            textSize = 13f
+            typeface = Typeface.create("monospace", Typeface.BOLD)
+            textDirection = View.TEXT_DIRECTION_LTR
+            gravity = Gravity.CENTER
+            maxLines = 1
+            isEmojiCompatEnabled = false
+            includeFontPadding = false
+            minimumHeight = dp(32)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            elevation = dp(4).toFloat()
+            background = GradientDrawable().apply {
+                cornerRadius = dp(48).toFloat()
+                setColor(0xF017292B.toInt())
             }
+        }
 
-            val belowY = (safeInsetTop + gapPx).coerceIn(gapPx, maxY)
-            val centeredX = ((screenW - pillW) / 2).coerceIn(edgeMarginPx, maxX)
-            if (preset == POS_BELOW_CAMERA) {
-                return centeredX to belowY
+        fun bind(snap: TimerSnapshot) {
+            val clock = snap.visibleClockText
+            if (text != clock) text = clock
+            setTextColor(
+                when {
+                    snap.onBreak -> 0xFFFFCA92.toInt()
+                    snap.overtime -> 0xFFFFB4AC.toInt()
+                    !snap.running -> 0xFFD0DEDB.toInt()
+                    else -> 0xFFF4F8F7.toInt()
+                },
+            )
+            val label = when {
+                snap.onBreak -> "Break"
+                !snap.running -> "Paused"
+                snap.overtime -> "Overtime"
+                else -> "Focus"
             }
-
-            if (!hasCutout) {
-                val topY = ((safeInsetTop - pillH) / 2).coerceIn(gapPx / 2, maxY)
-                return when (preset) {
-                    POS_LEFT_CAMERA -> edgeMarginPx to topY
-                    else -> maxX to topY
-                }
-            }
-
-            val cutoutMidY = (cutoutTop + cutoutBottom) / 2
-            val centeredY = (cutoutMidY - pillH / 2).coerceIn(gapPx / 2, maxY)
-            val rightCandidate = cutoutRight + gapPx
-            val leftCandidate = cutoutLeft - gapPx - pillW
-            val fitsRight = rightCandidate + pillW + edgeMarginPx <= screenW
-            val fitsLeft = leftCandidate >= edgeMarginPx
-
-            return when (preset) {
-                POS_LEFT_CAMERA -> when {
-                    fitsLeft -> leftCandidate to centeredY
-                    fitsRight -> rightCandidate to centeredY
-                    else -> centeredX to belowY
-                }
-                else -> when {
-                    fitsRight -> rightCandidate to centeredY
-                    fitsLeft -> leftCandidate to centeredY
-                    else -> centeredX to belowY
-                }
-            }
+            contentDescription = "$label, $clock"
         }
     }
 }

@@ -4,9 +4,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import com.copperlit.app.cf.ProblemPlanner
 import com.copperlit.app.model.*
 import com.copperlit.app.sync.SyncMerge
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -17,7 +21,17 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.max
 
-class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", null, 2) {
+internal data class AppliedSnapshot(val snapshot: SyncSnapshot, val stats: MergeStats, val changed: Boolean)
+
+class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", null, 3) {
+
+    companion object {
+        private val remoteTimerUpdates = MutableSharedFlow<Unit>(
+            extraBufferCapacity = 1,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+        internal val timerUpdatedBySync = remoteTimerUpdates.asSharedFlow()
+    }
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -90,6 +104,7 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
             """.trimIndent(),
         )
         db.execSQL("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);")
+        createBreaksTable(db)
 
         val now = TimeFmt.formatUtc(System.currentTimeMillis())
         val starters = listOf(
@@ -128,6 +143,68 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
                 db.execSQL("ALTER TABLE problems ADD COLUMN deadline_auto INTEGER NOT NULL DEFAULT 0;")
             }
         }
+        if (oldVersion < 3) {
+            createBreaksTable(db)
+            db.delete("meta", "k IN ('lan_url', 'lan_token', 'lan_auto_sync', 'pill_position', 'pill_center_v2')", null)
+        }
+    }
+
+    private fun createBreaksTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS focus_breaks (
+                id INTEGER PRIMARY KEY,
+                started_at_ms INTEGER NOT NULL,
+                ended_at_ms INTEGER,
+                resume_revision INTEGER,
+                resume_device TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS focus_break_end ON focus_breaks(ended_at_ms)")
+    }
+
+    @Synchronized
+    internal fun activeBreak(): ActiveBreak? {
+        readableDatabase.rawQuery(
+            "SELECT id, started_at_ms, resume_revision, resume_device FROM focus_breaks WHERE ended_at_ms IS NULL LIMIT 1",
+            null,
+        ).use { row ->
+            if (!row.moveToFirst()) return null
+            return ActiveBreak(row.getLong(0), row.getLong(1), if (row.isNull(2)) null else row.getLong(2), row.getString(3))
+        }
+    }
+
+    @Synchronized
+    internal fun startBreak(nowMs: Long, studyToResume: TimerState?): ActiveBreak {
+        val values = ContentValues().apply {
+            put("started_at_ms", nowMs)
+            put("resume_revision", studyToResume?.rev)
+            put("resume_device", studyToResume?.updatedBy.orEmpty())
+        }
+        val id = writableDatabase.insertOrThrow("focus_breaks", null, values)
+        return ActiveBreak(id, nowMs, studyToResume?.rev, studyToResume?.updatedBy.orEmpty())
+    }
+
+    @Synchronized
+    internal fun finishBreak(active: ActiveBreak, nowMs: Long) {
+        val values = ContentValues().apply { put("ended_at_ms", maxOf(active.startedAtMs, nowMs)) }
+        writableDatabase.update("focus_breaks", values, "id = ? AND ended_at_ms IS NULL", arrayOf(active.id.toString()))
+    }
+
+    @Synchronized
+    internal fun completedBreaks(day: BreakDay): BreakTotals {
+        readableDatabase.rawQuery(
+            """
+            SELECT COUNT(*), COALESCE(SUM(MIN(ended_at_ms, CAST(? AS INTEGER)) - MAX(started_at_ms, CAST(? AS INTEGER))), 0)
+            FROM focus_breaks
+            WHERE ended_at_ms > ? AND started_at_ms < ?
+            """.trimIndent(),
+            arrayOf(day.endMs.toString(), day.startMs.toString(), day.startMs.toString(), day.endMs.toString()),
+        ).use { row ->
+            row.moveToFirst()
+            return BreakTotals(row.getInt(0), row.getLong(1))
+        }
     }
 
     @Synchronized
@@ -150,6 +227,17 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
     fun deleteMeta(key: String) {
         writableDatabase.delete("meta", "k = ?", arrayOf(key))
     }
+
+    @Synchronized
+    internal fun updateMeta(vararg entries: Pair<String, String?>) = inTransaction {
+        for ((key, value) in entries) {
+            if (value == null) deleteMeta(key) else setMeta(key, value)
+        }
+    }
+
+    @Synchronized
+    internal fun <T> inTransaction(block: () -> T): T =
+        writableDatabase.transaction(exclusive = false) { block() }
 
     @Synchronized
     fun ensureDeviceId(): String {
@@ -299,6 +387,7 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
         db.beginTransaction()
         try {
             db.delete("study_topics", "id = ?", arrayOf(id))
+            clearTimerTarget(KIND_TOPIC, id)
             val tomb = ContentValues().apply {
                 put("entity_type", "topic")
                 put("entity_key", id)
@@ -545,6 +634,7 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
         db.beginTransaction()
         try {
             db.delete("problems", "key = ?", arrayOf(key))
+            clearTimerTarget(KIND_PROBLEM, key)
             val tomb = ContentValues().apply {
                 put("entity_type", "problem")
                 put("entity_key", key)
@@ -555,6 +645,11 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
         } finally {
             db.endTransaction()
         }
+    }
+
+    private fun clearTimerTarget(kind: String, key: String) {
+        val timer = getTimerState()
+        if (timer?.kind == kind && timer.key == key) saveTimerState(null)
     }
 
     @Synchronized
@@ -864,8 +959,20 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
             ),
         )
 
-    @Synchronized
-    fun applyMergedSnapshot(merged: SyncSnapshot) {
+    internal fun mergeRemoteSnapshot(remote: SyncSnapshot, nowMs: Long = System.currentTimeMillis()): AppliedSnapshot {
+        // The network request may finish after the user edits data on the phone.
+        val result = inTransaction {
+            val local = buildLocalSnapshot(nowMs)
+            val (merged, stats) = SyncMerge.mergeSnapshots(local, remote, nowMs)
+            val changed = !SyncMerge.snapshotsEquivalent(local, merged)
+            if (changed) writeMergedSnapshot(merged)
+            AppliedSnapshot(merged, stats, changed)
+        }
+        if (result.stats.adoptedTimer) remoteTimerUpdates.tryEmit(Unit)
+        return result
+    }
+
+    private fun writeMergedSnapshot(merged: SyncSnapshot) {
         val db = writableDatabase
         val existingAutoMap = HashMap<String, Pair<String, Boolean>>()
         db.rawQuery("SELECT key, deadline, deadline_auto FROM problems", null).use { c ->
@@ -873,81 +980,75 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
                 existingAutoMap[c.getString(0)] = c.getString(1) to (c.getInt(2) != 0)
             }
         }
-        db.beginTransaction()
-        try {
-            db.delete("problems", null, null)
-            for (p in merged.problems) {
-                val prev = existingAutoMap[p.key]
-                val preserveAuto = prev != null && prev.second && prev.first == p.deadline
-                val cv = ContentValues().apply {
-                    put("key", p.key)
-                    put("contest_id", p.contestId)
-                    put("idx", p.index)
-                    put("name", p.name)
-                    put("rating", p.rating)
-                    put("contest_name", p.contestName)
-                    put("contest_date", p.contestDate)
-                    put("deadline", p.deadline)
-                    put("deadline_auto", if (preserveAuto || p.deadlineAuto) 1 else 0)
-                    put("status", p.status)
-                    put("solved_at", p.solvedAt)
-                    put("time_minutes", p.timeMinutes)
-                    put("source", p.source)
-                    put("tags_json", JSONArray(p.tags).toString())
-                    put("notes", p.notes)
-                    put("created_at", p.createdAt)
-                    put("updated_at", p.updatedAt)
-                }
-                db.insertWithOnConflict("problems", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        db.delete("problems", null, null)
+        for (p in merged.problems) {
+            val prev = existingAutoMap[p.key]
+            val preserveAuto = prev != null && prev.second && prev.first == p.deadline
+            val cv = ContentValues().apply {
+                put("key", p.key)
+                put("contest_id", p.contestId)
+                put("idx", p.index)
+                put("name", p.name)
+                put("rating", p.rating)
+                put("contest_name", p.contestName)
+                put("contest_date", p.contestDate)
+                put("deadline", p.deadline)
+                put("deadline_auto", if (preserveAuto || p.deadlineAuto) 1 else 0)
+                put("status", p.status)
+                put("solved_at", p.solvedAt)
+                put("time_minutes", p.timeMinutes)
+                put("source", p.source)
+                put("tags_json", JSONArray(p.tags).toString())
+                put("notes", p.notes)
+                put("created_at", p.createdAt)
+                put("updated_at", p.updatedAt)
             }
-
-            db.delete("study_topics", null, null)
-            for (t in merged.studyTopics) {
-                val cv = ContentValues().apply {
-                    put("id", t.id)
-                    put("name", t.name)
-                    put("category", t.category)
-                    put("color", t.color)
-                    put("total_minutes", t.totalMinutes)
-                    put("archived", if (t.archived) 1 else 0)
-                    put("created_at", t.createdAt)
-                    put("updated_at", t.updatedAt)
-                }
-                db.insertWithOnConflict("study_topics", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            }
-
-            db.delete("study_sessions", null, null)
-            for (s in merged.studySessions) {
-                val key = SyncMerge.sessionMergeKey(s)
-                val cv = ContentValues().apply {
-                    put("client_id", key)
-                    put("kind", s.kind)
-                    put("ref_key", s.refKey)
-                    put("title", s.title)
-                    put("category", s.category)
-                    put("color", s.color)
-                    put("study_date", s.studyDate)
-                    put("minutes", s.minutes)
-                    put("notes", s.notes)
-                    put("created_at", s.createdAt)
-                }
-                db.insertWithOnConflict("study_sessions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            }
-
-            db.delete("sync_tombstones", null, null)
-            for (tb in merged.tombstones) {
-                val cv = ContentValues().apply {
-                    put("entity_type", tb.entityType)
-                    put("entity_key", tb.entityKey)
-                    put("deleted_at", tb.deletedAt)
-                }
-                db.insertWithOnConflict("sync_tombstones", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            }
-
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            db.insertWithOnConflict("problems", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
+
+        db.delete("study_topics", null, null)
+        for (t in merged.studyTopics) {
+            val cv = ContentValues().apply {
+                put("id", t.id)
+                put("name", t.name)
+                put("category", t.category)
+                put("color", t.color)
+                put("total_minutes", t.totalMinutes)
+                put("archived", if (t.archived) 1 else 0)
+                put("created_at", t.createdAt)
+                put("updated_at", t.updatedAt)
+            }
+            db.insertWithOnConflict("study_topics", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+
+        db.delete("study_sessions", null, null)
+        for (s in merged.studySessions) {
+            val key = SyncMerge.sessionMergeKey(s)
+            val cv = ContentValues().apply {
+                put("client_id", key)
+                put("kind", s.kind)
+                put("ref_key", s.refKey)
+                put("title", s.title)
+                put("category", s.category)
+                put("color", s.color)
+                put("study_date", s.studyDate)
+                put("minutes", s.minutes)
+                put("notes", s.notes)
+                put("created_at", s.createdAt)
+            }
+            db.insertWithOnConflict("study_sessions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+
+        db.delete("sync_tombstones", null, null)
+        for (tb in merged.tombstones) {
+            val cv = ContentValues().apply {
+                put("entity_type", tb.entityType)
+                put("entity_key", tb.entityKey)
+                put("deleted_at", tb.deletedAt)
+            }
+            db.insertWithOnConflict("sync_tombstones", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+
         merged.settings?.let { saveSettings(it, preserveTimestamp = true) }
         saveTimerState(merged.timerState)
     }
@@ -1129,7 +1230,7 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
 
     @Synchronized
     fun importProblemsCsv(raw: String, nowMs: Long = System.currentTimeMillis()): Int {
-        val rows = parseCsvRows(raw)
+        val rows = parseCsvRows(raw.removePrefix("\uFEFF"))
         if (rows.isEmpty()) return 0
         val colIdx = HashMap<String, Int>()
         rows.first().forEachIndexed { idx, h ->
@@ -1237,6 +1338,7 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
             }
             i++
         }
+        require(!inQuotes) { "The CSV contains an unfinished quoted field." }
         if (cur.isNotEmpty() || curRow.isNotEmpty()) {
             curRow.add(cur.toString())
             if (curRow.any { it.isNotEmpty() }) rows.add(curRow.toList())

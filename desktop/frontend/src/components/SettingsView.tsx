@@ -1,30 +1,28 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { useWindowProtection } from '../hooks/useWindowProtection';
 import { api } from '../api';
-import type { CloudSyncStatus, GlassPillPosition, PlanMode, PlanOrder, RemoteStatus, Settings, TrayClickAction } from '../types';
+import type { CloudSyncStatus, GlassPillPosition, PlanMode, PlanOrder, Settings, TrayClickAction } from '../types';
 
 export function SettingsView({
   settings,
-  remoteStatus,
   cloudStatus,
   appVersion,
   glassPillSupported = true,
   onPreviewZoom,
   onSave,
-  onOpenRemote,
+  onOpenPhoneSync,
   onSyncCloud,
   onPreviewCelebration,
   onPreviewOvertimeSound,
   notifyToast,
 }: {
   settings: Settings;
-  remoteStatus: RemoteStatus | null;
   cloudStatus: CloudSyncStatus | null;
   appVersion: string;
   glassPillSupported?: boolean;
   onPreviewZoom: (z: number) => void;
   onSave: (next: Settings) => Promise<void>;
-  onOpenRemote: () => void;
+  onOpenPhoneSync: () => void;
   onSyncCloud: () => Promise<void>;
   onPreviewCelebration: (soundEnabled: boolean) => void;
   onPreviewOvertimeSound: () => void;
@@ -484,11 +482,8 @@ export function SettingsView({
                     ? (cloudStatus.provider === 'gdrive' ? '☁ Google Drive' : '☁ GitHub Gist')
                     : '☁ Cloud Off'}
                 </span>
-                <span class={`timer-badge ${remoteStatus?.running ? 'running' : 'idle'}`}>
-                  {remoteStatus?.running ? `● LAN :${remoteStatus.port}` : '○ LAN Off'}
-                </span>
               </div>
-              <div class="field-help">Offline mobile app, Google Drive or GitHub Gist cloud sync, and live LAN or Tailscale controls.</div>
+              <div class="field-help">Google Drive sync for Android and GitHub Gist sync for the mobile web app.</div>
             </div>
             <div style={{ display: 'flex', gap: '0.4rem' }}>
               {cloudStatus?.connected && (
@@ -496,8 +491,8 @@ export function SettingsView({
                   ↻ Sync Cloud
                 </button>
               )}
-              <button type="button" class="btn sm" onClick={onOpenRemote}>
-                📱 Configure &amp; QR Code
+              <button type="button" class="btn sm" onClick={onOpenPhoneSync}>
+                📱 Configure Sync
               </button>
             </div>
           </div>

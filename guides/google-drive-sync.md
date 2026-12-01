@@ -35,7 +35,7 @@ Copperlit syncs your problems, study topics, sessions, timer state, and portable
 
 ## 3. Connect Copperlit Android
 
-1. Open **Sync → Google Drive Sync**.
+1. Open **Settings → Google Drive Sync**.
 2. On registered/Play Store builds, simply tap **Sign in with Google Drive** (1-tap native Google Play authorization — no manual Client ID needed).
 3. If testing a local unsigned debug build without a registered SHA-1 Android client, expand **Advanced: Custom OAuth**, paste the **Desktop OAuth Client ID** from the same GCP project, and tap **Sign in with Custom Client ID**.
 

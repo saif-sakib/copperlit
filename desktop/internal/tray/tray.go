@@ -25,6 +25,7 @@ type Controller struct {
 	ready    bool
 	stopOnce sync.Once
 	stopCh   chan struct{}
+	idleIcon []byte
 
 	lastSnap        model.TimerSnapshot
 	lastPulse       bool
@@ -33,9 +34,6 @@ type Controller struct {
 	lastTooltip     string
 	lastStatusLabel string
 	lastPlayLabel   string
-	lastHasProblem  bool
-	lastHasTime     bool
-	lastCanSolve    bool
 	pillEnabled     bool
 	lastPillLabel   string
 	initialized     bool
@@ -49,10 +47,11 @@ type Controller struct {
 	mQuit      *systray.MenuItem
 }
 
-func NewController(cb Callbacks) *Controller {
+func NewController(cb Callbacks, appIcon []byte) *Controller {
 	return &Controller{
-		cb:     cb,
-		stopCh: make(chan struct{}),
+		cb:       cb,
+		stopCh:   make(chan struct{}),
+		idleIcon: platformAppIcon(appIcon),
 	}
 }
 
@@ -99,20 +98,11 @@ func (c *Controller) onReady() {
 	default:
 	}
 
-	c.mu.Lock()
-	snap := c.lastSnap
-	pulse := c.lastPulse
-	c.mu.Unlock()
-
-	systray.SetIcon(RenderIcon(snap, pulse))
-	systray.SetTitle("")
-	systray.SetTooltip("Copperlit")
-
 	mStatus := systray.AddMenuItem("Copperlit · Ready", "Current watch status")
 	mStatus.Disable()
 	systray.AddSeparator()
 	mPlayPause := systray.AddMenuItem("▶ Start Timer", "Start, pause, or resume the timer")
-	mSave := systray.AddMenuItem("Save Time", "Save elapsed minutes to current task")
+	mSave := systray.AddMenuItem("Save Time", "Save study time after at least 30 seconds")
 	mSolve := systray.AddMenuItem("Save & Mark Solved", "Save elapsed time and mark problem Solved")
 	mReset := systray.AddMenuItem("⏹ Reset Timer", "Reset active stopwatch/countdown")
 	var mPill *systray.MenuItem
@@ -140,6 +130,7 @@ func (c *Controller) onReady() {
 	c.mQuit = mQuit
 	c.ready = true
 	c.initialized = false
+	snap, pulse := c.lastSnap, c.lastPulse
 	c.mu.Unlock()
 
 	c.Update(snap, pulse)
@@ -234,12 +225,10 @@ func (c *Controller) SetPillEnabled(enabled bool) {
 
 func (c *Controller) Update(snap model.TimerSnapshot, pulse bool) {
 	title, tooltip, statusLine, playLabel := formatTrayText(snap)
-	hasProblem := snap.Key != ""
-	hasTime := snap.TotalMs > 0
-	hasActiveTime := hasProblem && hasTime
-	canSolve := hasProblem && snap.Kind != model.TimerKindTopic
+	actions := availableTimerActions(snap)
 
 	c.mu.Lock()
+	previous := c.lastSnap
 	c.lastSnap = snap
 	c.lastPulse = pulse
 	if !c.ready {
@@ -272,10 +261,11 @@ func (c *Controller) Update(snap model.TimerSnapshot, pulse bool) {
 		c.lastTooltip = tooltip
 	}
 
-	// Only push mStatus changes on Linux/macOS when stopped/paused/idle or on first init so
-	// running ticks do NOT spam DBusMenu LayoutUpdated while user clicks menu items.
-	// On Windows, TrayOpenedCh does not fire and Win32 HMENU updates safely in-memory.
-	needStatus := firstInit || ((!snap.Running || runtime.GOOS == "windows") && statusLine != c.lastStatusLabel)
+	// Refresh the running clock on menu open or when the timer changes state.
+	// On Windows, TrayOpenedCh does not fire and Win32 HMENU updates in memory.
+	changedState := snap.Running != previous.Running || snap.Overtime != previous.Overtime ||
+		snap.Kind != previous.Kind || snap.Key != previous.Key
+	needStatus := firstInit || ((!snap.Running || changedState || runtime.GOOS == "windows") && statusLine != c.lastStatusLabel)
 	if needStatus {
 		c.lastStatusLabel = statusLine
 	}
@@ -285,21 +275,7 @@ func (c *Controller) Update(snap model.TimerSnapshot, pulse bool) {
 		c.lastPlayLabel = playLabel
 	}
 
-	needHasProblem := firstInit || hasProblem != c.lastHasProblem
-	if needHasProblem {
-		c.lastHasProblem = hasProblem
-	}
-
-	needHasTime := firstInit || hasActiveTime != c.lastHasTime
-	if needHasTime {
-		c.lastHasTime = hasActiveTime
-	}
-
-	needCanSolve := firstInit || canSolve != c.lastCanSolve
-	if needCanSolve {
-		c.lastCanSolve = canSolve
-	}
-
+	previousActions := availableTimerActions(previous)
 	pillLabel := pillMenuTitle(c.pillEnabled)
 	needPill := (firstInit || pillLabel != c.lastPillLabel) && c.mPill != nil
 	if needPill {
@@ -315,7 +291,11 @@ func (c *Controller) Update(snap model.TimerSnapshot, pulse bool) {
 	c.mu.Unlock()
 
 	if needIcon {
-		systray.SetIcon(RenderIcon(snap, pulse))
+		icon := c.idleIcon
+		if snap.Running || snap.ElapsedMs > 0 || len(icon) == 0 {
+			icon = RenderIcon(snap, pulse)
+		}
+		systray.SetIcon(icon)
 	}
 	if needTitle {
 		systray.SetTitle(title)
@@ -329,31 +309,47 @@ func (c *Controller) Update(snap model.TimerSnapshot, pulse bool) {
 	if needPill && mPill != nil {
 		mPill.SetTitle(pillLabel)
 	}
-	if needHasProblem {
-		if hasProblem {
-			mPlayPause.Enable()
-		} else {
-			mPlayPause.Disable()
-		}
+	if firstInit || actions.toggle != previousActions.toggle {
+		setMenuEnabled(mPlayPause, actions.toggle)
 	}
-	if needCanSolve {
-		if canSolve {
-			mSolve.Enable()
-		} else {
-			mSolve.Disable()
-		}
+	if firstInit || actions.solve != previousActions.solve {
+		setMenuEnabled(mSolve, actions.solve)
 	}
 	if needPlayLabel {
 		mPlayPause.SetTitle(playLabel)
 	}
-	if needHasTime {
-		if hasActiveTime {
-			mSave.Enable()
-			mReset.Enable()
-		} else {
-			mSave.Disable()
-			mReset.Disable()
-		}
+	if firstInit || actions.save != previousActions.save {
+		setMenuEnabled(mSave, actions.save)
+	}
+	if firstInit || actions.reset != previousActions.reset {
+		setMenuEnabled(mReset, actions.reset)
+	}
+}
+
+type timerActions struct {
+	toggle bool
+	save   bool
+	solve  bool
+	reset  bool
+}
+
+func availableTimerActions(snap model.TimerSnapshot) timerActions {
+	if snap.Key == "" {
+		return timerActions{}
+	}
+	return timerActions{
+		toggle: true,
+		save:   snap.TotalMs >= model.MinTimerSaveMs,
+		solve:  snap.Kind == model.TimerKindProblem,
+		reset:  snap.Running || snap.TotalMs > 0,
+	}
+}
+
+func setMenuEnabled(item *systray.MenuItem, enabled bool) {
+	if enabled {
+		item.Enable()
+	} else {
+		item.Disable()
 	}
 }
 

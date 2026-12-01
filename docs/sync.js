@@ -225,12 +225,20 @@ function mergeStudySessions(primary, secondary, tombstones) {
   return Array.from(sessions.values());
 }
 
-function mergeLANSessionHistory(snapshot, state) {
-  const tombstones = mergeTombstones(snapshot.tombstones, state.sessionTombstones);
-  return {
-    studySessions: mergeStudySessions(state.stats?.recentSessions, snapshot.studySessions, tombstones),
-    tombstones: Array.from(tombstones.values()),
-  };
+function clearLegacyLanSettings(db) {
+  if (db.mode === 'lan' || db.lanToken) {
+    db.setupDismissed = true;
+    if (!db.cloudToken || !db.cloudGistId) {
+      db.lastSyncAt = '';
+      db.lastSyncSummary = '';
+      db.lastSyncError = '';
+    }
+  }
+  // Offline edits were written to the local snapshot before being queued for the PC.
+  delete db.mode;
+  delete db.lanToken;
+  delete db.lanTimerPending;
+  delete db.pendingLanQueue;
 }
 
 function mergeSnapshots(localSnap, remoteSnap, deviceId) {
@@ -399,6 +407,6 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizeSnapshot,
     snapshotBodySig,
     mergeSnapshots,
-    mergeLANSessionHistory,
+    clearLegacyLanSettings,
   };
 }

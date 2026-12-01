@@ -187,24 +187,6 @@ func (s *Store) UpsertStudyTopic(t model.StudyTopic) error {
 	return s.ClearTombstone("topic", t.ID)
 }
 
-func (s *Store) ApplyOfflineStudyTopic(t model.StudyTopic) (bool, error) {
-	category, color := normalizeTopicMeta(t.Category, t.Color)
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	res, err := s.db.Exec(`
-INSERT INTO study_topics (id, name, category, color, total_minutes, archived, created_at, updated_at)
-SELECT ?, ?, ?, ?, 0, ?, COALESCE(NULLIF(?, ''), ?), COALESCE(NULLIF(?, ''), ?)
-WHERE NOT EXISTS (SELECT 1 FROM sync_tombstones WHERE entity_type = 'topic' AND entity_key = ?)
-ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category,
-	color = excluded.color, archived = excluded.archived, updated_at = excluded.updated_at
-WHERE julianday(excluded.updated_at) > julianday(study_topics.updated_at)`,
-		t.ID, strings.TrimSpace(t.Name), category, color, boolToInt(t.Archived), t.CreatedAt, now, t.UpdatedAt, now, t.ID)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
-}
-
 func (s *Store) AddStudyTopicTime(id string, addMinutes int) (model.StudyTopic, error) {
 	return addStudyTopicTime(s.db, id, addMinutes)
 }

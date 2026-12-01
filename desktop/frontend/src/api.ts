@@ -7,7 +7,6 @@ import type {
   PlanOrder,
   Problem,
   ProblemStatus,
-  RemoteStatus,
   RoutineCheckIn,
   RoutineDay,
   RoutineGoal,
@@ -83,9 +82,6 @@ interface WailsApp {
   ListRecentStudySessions(limit: number): Promise<StudySession[]>;
   GetSettings(): Promise<Settings>;
   SaveSettings(cfg: Settings): Promise<Settings>;
-  GetRemoteStatus(): Promise<RemoteStatus>;
-  SetRemoteConfig(enabled: boolean, port: number): Promise<RemoteStatus>;
-  RegenerateRemoteToken(): Promise<RemoteStatus>;
   GetCloudSyncStatus(): Promise<CloudSyncStatus>;
   ConnectCloudSync(token: string, gistId: string, pwaUrl: string): Promise<CloudSyncStatus>;
   ConnectGoogleDrive(clientID: string, clientSecret: string): Promise<CloudSyncStatus>;
@@ -196,9 +192,6 @@ export const api = {
   listRecentStudySessions: (limit: number) => backend().ListRecentStudySessions(limit),
   getSettings: () => backend().GetSettings(),
   saveSettings: (cfg: Settings) => backend().SaveSettings(cfg),
-  getRemoteStatus: () => backend().GetRemoteStatus(),
-  setRemoteConfig: (enabled: boolean, port: number) => backend().SetRemoteConfig(enabled, port),
-  regenerateRemoteToken: () => backend().RegenerateRemoteToken(),
   getCloudSyncStatus: () => backend().GetCloudSyncStatus(),
   connectCloudSync: (token: string, gistId: string, pwaUrl: string) =>
     backend().ConnectCloudSync(token, gistId, pwaUrl),

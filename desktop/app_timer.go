@@ -91,12 +91,19 @@ func (a *App) timerLoop() {
 		case <-a.timerWake:
 			updateTicker()
 		case <-tick:
+			a.timerMu.Lock()
 			fired, isReminder, overtimeMin, snap := a.timerEngine.CheckOvertimeAlert(a.syncedNow())
 			if !snap.Running {
+				a.timerMu.Unlock()
 				updateTicker()
 				continue
 			}
 			pulse = !pulse
+			a.trayCtrl.Update(snap, pulse)
+			if a.pillCtrl != nil {
+				a.pillCtrl.Update(snap, pulse)
+			}
+			a.timerMu.Unlock()
 			if fired {
 				cfg, err := a.store.GetSettings()
 				title := "Timer Finished"
@@ -119,10 +126,6 @@ func (a *App) timerLoop() {
 					nativePlayed = notify.PlaySound(notify.SoundOvertime)
 				}
 				a.emitUI("timer:overtime", snap, nativePlayed, overtimeMin)
-			}
-			a.trayCtrl.Update(snap, pulse)
-			if a.pillCtrl != nil {
-				a.pillCtrl.Update(snap, pulse)
 			}
 		}
 	}
@@ -334,13 +337,10 @@ func (a *App) LogManualStudySession(
 	if kind != model.TimerKindProblem || strings.TrimSpace(refKey) == "" {
 		kind = model.TimerKindTopic
 	}
-	return a.LogRemoteStudySession(model.StudySession{
+	session := model.StudySession{
 		Kind: kind, RefKey: refKey, Title: title, Category: category, Color: color,
 		StudyDate: studyDate, Minutes: minutes, Notes: notes,
-	})
-}
-
-func (a *App) LogRemoteStudySession(session model.StudySession) (model.StudySession, error) {
+	}
 	sess, inserted, err := a.store.RecordStudySession(session)
 	if inserted {
 		a.emitDataRefresh()

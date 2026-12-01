@@ -9,34 +9,40 @@ val localProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
-fun configValue(key: String): String {
-    val raw = System.getenv(key) ?: localProps.getProperty(key, "")
-    return raw.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+fun localValue(key: String): String = System.getenv(key) ?: localProps.getProperty(key, "")
+
+fun configValue(key: String): String = localValue(key).trim().replace("\\", "\\\\").replace("\"", "\\\"")
+
+val signingMode = providers.gradleProperty("copperlitSigning").orNull
+val keystorePath = localValue("COPPERLIT_KEYSTORE_FILE")
+require(signingMode != "upload" || keystorePath.isNotBlank()) {
+    "Set COPPERLIT_KEYSTORE_FILE and the upload key credentials to build a Play release bundle."
 }
 
 android {
     namespace = "com.copperlit.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.copperlit.app"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        targetSdk = 36
+        versionCode = localValue("COPPERLIT_ANDROID_VERSION_CODE").trim().ifEmpty { "1" }.toInt()
+        versionName = localValue("COPPERLIT_ANDROID_VERSION_NAME").trim().ifEmpty { "1.0.0" }
 
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${configValue("COPPERLIT_GOOGLE_CLIENT_ID")}\"")
         buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"${configValue("COPPERLIT_GOOGLE_CLIENT_SECRET")}\"")
     }
 
-    val keystorePath = System.getenv("COPPERLIT_KEYSTORE_FILE") ?: localProps.getProperty("COPPERLIT_KEYSTORE_FILE", "")
     signingConfigs {
-        if (keystorePath.isNotBlank() && file(keystorePath).exists()) {
+        if (keystorePath.isNotBlank()) {
+            val keystore = file(keystorePath)
+            require(keystore.isFile) { "COPPERLIT_KEYSTORE_FILE must point to the upload keystore." }
             create("release") {
-                storeFile = file(keystorePath)
-                storePassword = System.getenv("COPPERLIT_KEYSTORE_PASS") ?: localProps.getProperty("COPPERLIT_KEYSTORE_PASS", "")
-                keyAlias = System.getenv("COPPERLIT_KEY_ALIAS") ?: localProps.getProperty("COPPERLIT_KEY_ALIAS", "copperlit")
-                keyPassword = System.getenv("COPPERLIT_KEY_PASS") ?: localProps.getProperty("COPPERLIT_KEY_PASS", "")
+                storeFile = keystore
+                storePassword = localValue("COPPERLIT_KEYSTORE_PASS")
+                keyAlias = localValue("COPPERLIT_KEY_ALIAS").ifEmpty { "copperlit" }
+                keyPassword = localValue("COPPERLIT_KEY_PASS")
             }
         }
     }
@@ -46,7 +52,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.findByName("debug").takeIf { signingMode == "local" }
         }
     }
 

@@ -40,18 +40,15 @@
     <p>When you enter a Codeforces handle and tap Sync (or add a problem by Codeforces ID), Copperlit connects directly from your device to <code>https://codeforces.com/api/...</code> to fetch public contest lists, problem metadata, and your public submission verdicts.</p>
 
     <h2>3. Optional Google Drive Sync (<code>drive.appdata</code>)</h2>
-    <p>If you choose to sign in with Google Drive, Copperlit requests only the non-sensitive <code>https://www.googleapis.com/auth/drive.appdata</code> scope. Your encrypted-in-transit backup (<code>copperlit-sync.json</code>) is written strictly inside your own private Google Drive App Data folder. Copperlit cannot view, read, or modify any of your personal Drive files, and no third party or developer server ever receives your OAuth tokens or sync data.</p>
+    <p>When you connect Google Drive, Copperlit sends your sync data directly to Google over HTTPS. The <code>drive.appdata</code> scope limits Copperlit's access to its own hidden folder, where it stores <code>copperlit-sync.json</code>. Google handles sign-in and stores the backup in your account.</p>
 
-    <h2>4. Optional LAN / Tailscale Desktop Sync</h2>
-    <p>If you manually configure a Desktop PC IP/URL and 12-character pairing token, Copperlit communicates directly between your phone and your own computer over your local network or private mesh VPN.</p>
+    <h2>4. Foreground Focus Timer and Glass Pill</h2>
+    <p>Android runs the active timer in a user-initiated <code>specialUse</code> foreground service. The app uses one background timer notification, with a separate dismissible alert when a countdown ends. With Android's "Display over other apps" permission, the optional Glass Pill draws the clock on a small surface over other apps. Drawing the clock requires only Copperlit's timer state.</p>
 
-    <h2>5. Foreground Focus Timer, Lock Screen &amp; Optional Floating Glass Pill</h2>
-    <p>While an active study timer or countdown is running, Android displays a live public notification chronometer on the notification shade and lock screen using a user-initiated <code>specialUse</code> foreground service so timing stays accurate and alerts fire on time. If you optionally grant Android's "Display over other apps" permission and enable the Glass Pill, Copperlit renders a compact local timer pill near your camera cutout; screen contents are never read, captured, or transmitted.</p>
+    <h2>5. Deleting Your Data</h2>
+    <p>You can disconnect sync from Copperlit's Settings. To remove a synced backup, use <strong>Manage apps</strong> in Google Drive settings and delete Copperlit's hidden app data. For local data, delete items in Copperlit or clear the app's storage. <a href="https://support.google.com/drive/answer/6374270">Google Drive storage help</a></p>
 
-    <h2>6. Deleting Your Data</h2>
-    <p>You can disconnect Google Drive at any time from the Sync tab, export/delete local items directly in the app, or clear app storage/uninstall Copperlit. You can also revoke Copperlit access at any time from your Google Account security settings.</p>
-
-    <h2>7. Contact</h2>
+    <h2>6. Contact</h2>
     <p>For privacy questions or bug reports, open an issue in the <a href="https://github.com/Saif-Sakib/copperlit">Copperlit GitHub repository</a>.</p>
   </main>
 </body>

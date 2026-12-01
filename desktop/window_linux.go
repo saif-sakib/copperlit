@@ -68,7 +68,7 @@ func runPlatformDesktop(windowProcess bool) error {
 	if err != nil {
 		return err
 	}
-	app := NewApp(store, appIconPNG)
+	app := NewApp(store)
 	defer app.shutdown(nil)
 	window := &linuxWindow{app: app, done: make(chan error, 1)}
 	app.window = window

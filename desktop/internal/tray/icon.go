@@ -14,6 +14,17 @@ import (
 
 const iconSize = 48
 
+func platformAppIcon(pngData []byte) []byte {
+	if runtime.GOOS != "windows" {
+		return pngData
+	}
+	dimensions, err := png.DecodeConfig(bytes.NewReader(pngData))
+	if err != nil || dimensions.Width > 256 || dimensions.Height > 256 {
+		return nil
+	}
+	return wrapPNGAsICO(pngData, dimensions.Width, dimensions.Height)
+}
+
 // RenderIcon renders a Pomodorolm-style dynamic circular progress ring icon
 // with smooth 4x4 supersampled anti-aliasing. Returns PNG on Linux/macOS and
 // ICO-wrapped PNG on Windows.

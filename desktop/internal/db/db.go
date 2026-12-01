@@ -178,8 +178,6 @@ CREATE TABLE IF NOT EXISTS settings (
 	tray_click_action TEXT NOT NULL DEFAULT 'toggle_window',
 	glass_pill_enabled INTEGER NOT NULL DEFAULT 0,
 	glass_pill_position TEXT NOT NULL DEFAULT 'top_center',
-	remote_enabled INTEGER NOT NULL DEFAULT 0,
-	remote_port INTEGER NOT NULL DEFAULT 18421,
 	cloud_sync_enabled INTEGER NOT NULL DEFAULT 0,
 	cloud_provider TEXT NOT NULL DEFAULT '',
 	cloud_gist_id TEXT NOT NULL DEFAULT '',
@@ -297,15 +295,14 @@ CREATE TABLE IF NOT EXISTS routine_minimum_days (
 			return fmt.Errorf("migrate glass_pill_position: %w", err)
 		}
 	}
-	if !s.hasColumn("settings", "remote_enabled") {
-		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN remote_enabled INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return fmt.Errorf("migrate remote_enabled: %w", err)
+	// Disable the old listener if this database is opened by an older build.
+	if s.hasColumn("settings", "remote_enabled") {
+		if _, err := s.db.Exec(`UPDATE settings SET remote_enabled = 0 WHERE remote_enabled != 0`); err != nil {
+			return fmt.Errorf("retire LAN settings: %w", err)
 		}
 	}
-	if !s.hasColumn("settings", "remote_port") {
-		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN remote_port INTEGER NOT NULL DEFAULT 18421`); err != nil {
-			return fmt.Errorf("migrate remote_port: %w", err)
-		}
+	if _, err := s.db.Exec(`DELETE FROM meta WHERE k = 'remote_token'`); err != nil {
+		return fmt.Errorf("retire LAN pairing token: %w", err)
 	}
 	if !s.hasColumn("settings", "cloud_sync_enabled") {
 		if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN cloud_sync_enabled INTEGER NOT NULL DEFAULT 0`); err != nil {
@@ -359,15 +356,15 @@ INSERT OR IGNORE INTO settings (
 	goal_day, goal_week, goal_study_min, plan_mode, plan_order, auto_solve, import_tried,
 	tried_min_rating, hide_solved, theme,
 	auto_sync_on_launch, auto_sync_minutes, notifications_enabled, sound_enabled, celebrations_enabled,
-	minimize_to_tray, tray_click_action, glass_pill_enabled, glass_pill_position, remote_enabled, remote_port,
+	minimize_to_tray, tray_click_action, glass_pill_enabled, glass_pill_position,
 	cloud_sync_enabled, cloud_provider, cloud_gist_id, cloud_drive_file_id, google_client_id, google_client_secret, cloud_pwa_url, ui_zoom
-) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		def.Handle, def.TrackFrom, def.Indices, def.IncludeContests, def.ExcludeContests,
 		def.GoalDay, def.GoalWeek, def.GoalStudyMin, def.PlanMode, def.PlanOrder, boolToInt(def.AutoSolve),
 		boolToInt(def.ImportTried), def.TriedMinRating,
 		boolToInt(def.HideSolved), def.Theme, boolToInt(def.AutoSyncOnLaunch),
 		def.AutoSyncMinutes, boolToInt(def.NotificationsEnabled), boolToInt(def.SoundEnabled), boolToInt(def.CelebrationsEnabled),
-		boolToInt(def.MinimizeToTray), def.TrayClickAction, boolToInt(def.GlassPillEnabled), def.GlassPillPosition, boolToInt(def.RemoteEnabled), def.RemotePort,
+		boolToInt(def.MinimizeToTray), def.TrayClickAction, boolToInt(def.GlassPillEnabled), def.GlassPillPosition,
 		boolToInt(def.CloudSyncEnabled), def.CloudProvider, def.CloudGistID, def.CloudDriveFileID, def.GoogleClientID, def.GoogleClientSecret, def.CloudPWAURL, def.UIZoom,
 	)
 	if err != nil {

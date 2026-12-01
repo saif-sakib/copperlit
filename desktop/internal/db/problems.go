@@ -283,22 +283,6 @@ UPDATE problems SET time_minutes = time_minutes + ?,
 		max(0, addMinutes), markSolved, markSolved, now.Format(time.RFC3339), now.UTC().Format(time.RFC3339Nano), key))
 }
 
-func (s *Store) ApplyOfflineProblemStatus(key, status, solvedAt, updatedAt string) (bool, error) {
-	now := time.Now()
-	result, err := s.db.Exec(`
-UPDATE problems SET status = ?,
-	solved_at = CASE WHEN ? = 'Solved' THEN COALESCE(NULLIF(?, ''), NULLIF(solved_at, ''), ?) ELSE '' END,
-	updated_at = COALESCE(NULLIF(?, ''), ?)
-WHERE key = ? AND (? = '' OR updated_at = '' OR julianday(?) > julianday(updated_at))`,
-		status, status, solvedAt, now.Format(time.RFC3339), updatedAt, now.UTC().Format(time.RFC3339Nano),
-		key, updatedAt, updatedAt)
-	if err != nil {
-		return false, err
-	}
-	n, err := result.RowsAffected()
-	return n > 0, err
-}
-
 func (s *Store) DeleteProblem(key string) error {
 	tx, err := s.db.Begin()
 	if err != nil {

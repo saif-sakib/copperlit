@@ -48,7 +48,6 @@ func (a *App) SetRoutineMinimumDay(date string, enabled bool) error {
 }
 
 func (a *App) emitRoutineChange() {
-	a.routineRevision.Add(1)
 	a.emitUI("routine:changed")
 }
 

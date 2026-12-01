@@ -21,6 +21,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
@@ -40,12 +41,9 @@ import com.copperlit.app.cf.CodeforcesSyncService
 import com.copperlit.app.cf.ProblemPlanner
 import com.copperlit.app.data.CopperlitDb
 import com.copperlit.app.model.*
-import com.copperlit.app.sync.BackgroundSyncJobService
 import com.copperlit.app.sync.CloudSyncManager
 import com.copperlit.app.sync.InstantSyncCoordinator
-import com.copperlit.app.sync.LanClient
 import com.copperlit.app.sync.PlayAuthOutcome
-import com.copperlit.app.sync.SyncMerge
 import com.copperlit.app.timer.GlassPillOverlay
 import com.copperlit.app.timer.TimerService
 import com.copperlit.app.ui.Dialogs
@@ -53,7 +51,6 @@ import com.copperlit.app.ui.FocusAmbientActivity
 import com.copperlit.app.ui.ProblemAdapter
 import com.copperlit.app.ui.SettingsTabView
 import com.copperlit.app.ui.SevenDayChartView
-import com.copperlit.app.ui.SyncTabView
 import com.copperlit.app.ui.TimerRingView
 import com.copperlit.app.ui.UiHelpers
 import kotlinx.coroutines.Dispatchers
@@ -65,15 +62,16 @@ import java.nio.charset.StandardCharsets
 import java.time.LocalDate
 import java.util.UUID
 
-class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView.Callbacks {
+private const val META_ASKED_COUNTDOWN_NOTIFICATIONS = "asked_countdown_notifications"
 
-    private enum class Tab { TIMER, TODAY, QUEUE, SYNC, SETTINGS }
+class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
+
+    private enum class Tab { TIMER, TODAY, QUEUE, SETTINGS }
     private enum class QueueFilter { PENDING, DUE, SOLVED, ALL }
 
     private lateinit var db: CopperlitDb
     private lateinit var cfSync: CodeforcesSyncService
     private lateinit var cloudSync: CloudSyncManager
-    private lateinit var lanClient: LanClient
     private lateinit var syncCoordinator: InstantSyncCoordinator
 
     private var timerService: TimerService? = null
@@ -90,9 +88,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
     private var queueQuery = ""
     private var cfSyncBusy = false
     private var launchCfChecked = false
-    private var lanLastStatus = ""
 
-    private var pendingStartAfterPermission = false
     private var pendingOverlayEnable = false
     private var pendingDeleteSessionId: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -114,7 +110,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
     private lateinit var timerBankedPill: TextView
     private lateinit var modeUpBtn: TextView
     private lateinit var modeDownBtn: TextView
-    private lateinit var countdownPresetRow: LinearLayout
+    private lateinit var countdownPresetRow: HorizontalScrollView
     private val presetBtns = HashMap<Int, TextView>()
     private lateinit var customPresetBtn: TextView
     private lateinit var timerRing: TimerRingView
@@ -122,6 +118,8 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
     private lateinit var timerStateHint: TextView
     private lateinit var timerToggleBtn: TextView
     private lateinit var timerResetBtn: TextView
+    private lateinit var takeBreakBtn: TextView
+    private lateinit var breakTotalsText: TextView
     private lateinit var timerSaveBtn: TextView
     private lateinit var timerSaveSolvedBtn: TextView
     private lateinit var timerPillBtn: TextView
@@ -156,23 +154,17 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
     private lateinit var problemAdapter: ProblemAdapter
 
     // Dedicated Sync & Settings Tabs
-    private lateinit var syncTabView: SyncTabView
     private lateinit var settingsTabView: SettingsTabView
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { _ ->
-        if (pendingStartAfterPermission) {
-            pendingStartAfterPermission = false
-            timerService?.toggle()
-        }
-    }
+    ) { _ -> }
 
     private val googleConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
         if (result.resultCode != RESULT_OK) {
-            syncTabView.setDriveStatusLine("Google sign-in cancelled")
+            settingsTabView.setDriveStatusLine("Google sign-in cancelled")
             UiHelpers.toast(this, "Google sign-in cancelled")
             return@registerForActivityResult
         }
@@ -184,14 +176,13 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
                 cloudSync.completePlayServicesConnect(tok)
             }
             if (outcome.isSuccess) {
-                BackgroundSyncJobService.schedulePeriodic(applicationContext)
                 timerService?.reloadFromDb()
-                syncCoordinator.refreshBadge(syncing = false)
+                syncCoordinator.refreshConnection()
                 refreshAllDataViews()
                 UiHelpers.toast(this@MainActivity, "Google Drive connected")
             } else {
                 val msg = outcome.exceptionOrNull()?.message ?: "Google Drive authorization failed"
-                syncTabView.setDriveStatusLine(msg)
+                settingsTabView.setDriveStatusLine(msg)
                 UiHelpers.toast(this@MainActivity, msg)
             }
         }
@@ -232,10 +223,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
                 }
                 withContext(Dispatchers.IO) {
                     val remote = SyncJson.decodeSnapshot(raw)
-                    val local = db.buildLocalSnapshot()
-                    val (merged, stats) = SyncMerge.mergeSnapshots(local, remote, cloudSync.syncedNowMs())
-                    db.applyMergedSnapshot(merged)
-                    stats
+                    db.mergeRemoteSnapshot(remote, cloudSync.syncedNowMs()).stats
                 }
             }
             if (res.isSuccess) {
@@ -287,6 +275,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
                 withContext(Dispatchers.IO) { db.importProblemsCsv(raw) }
             }
             if (res.isSuccess) {
+                timerService?.reloadFromDb()
                 refreshAllDataViews()
                 syncCoordinator.notifyLocalChange(fast = false)
                 UiHelpers.toast(this@MainActivity, "Imported ${res.getOrThrow()} CSV rows")
@@ -300,7 +289,6 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val svc = (service as? TimerService.LocalBinder)?.getService() ?: return
             timerService = svc
-            serviceBound = true
             svc.refreshOverlaySettings()
             serviceObserverJob?.cancel()
             eventsObserverJob?.cancel()
@@ -321,20 +309,24 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
                             refreshQueueList()
                             syncCoordinator.notifyLocalChange(fast = false)
                         }
-                        ev == "overtime" -> UiHelpers.toast(this@MainActivity, "Countdown finished — counting overtime")
                     }
                 }
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            serviceBound = false
             timerService = null
+            serviceObserverJob?.cancel()
+            eventsObserverJob?.cancel()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.let {
+            activeTab = Tab.entries.getOrElse(it.getInt("tab")) { Tab.TIMER }
+            pendingOverlayEnable = it.getBoolean("pendingOverlayEnable")
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
@@ -344,11 +336,9 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         db = CopperlitDb(applicationContext)
         cfSync = CodeforcesSyncService(db)
         cloudSync = CloudSyncManager(applicationContext, db)
-        lanClient = LanClient(db)
         syncCoordinator = InstantSyncCoordinator(
             context = applicationContext,
             cloudSync = cloudSync,
-            lanClient = lanClient,
             onRemoteApplied = { timerUpdated ->
                 if (timerUpdated) {
                     timerService?.reloadFromDb()
@@ -361,26 +351,28 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         badgeObserverJob = lifecycleScope.launch {
             syncCoordinator.badge.collectLatest { st ->
                 refreshSyncBadge(st.label, st.colorRes)
-                if (activeTab == Tab.SYNC) refreshSyncViews()
+                if (activeTab == Tab.SETTINGS) refreshSyncViews()
             }
         }
 
-        selectTab(Tab.TIMER)
+        selectTab(activeTab)
         refreshAllDataViews()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", activeTab.ordinal)
+        outState.putBoolean("pendingOverlayEnable", pendingOverlayEnable)
     }
 
     override fun onStart() {
         super.onStart()
-        if (pendingOverlayEnable && GlassPillOverlay.canDrawOverlays(this)) {
+        if (pendingOverlayEnable) {
             pendingOverlayEnable = false
-            db.setMeta(GlassPillOverlay.META_ENABLED, "1")
-            timerService?.refreshOverlaySettings()
-            UiHelpers.toast(this, "Glass Pill enabled beside front camera")
-        } else if (pendingOverlayEnable) {
-            pendingOverlayEnable = false
+            if (GlassPillOverlay.canDrawOverlays(this)) db.setMeta(GlassPillOverlay.META_ENABLED, "1")
         }
         val intent = Intent(this, TimerService::class.java)
-        bindService(intent, serviceConn, Context.BIND_AUTO_CREATE)
+        serviceBound = bindService(intent, serviceConn, Context.BIND_AUTO_CREATE)
         refreshAllDataViews()
         syncCoordinator.startForegroundSync(lifecycleScope)
         maybeAutoSyncCodeforcesOnLaunch()
@@ -392,9 +384,11 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         serviceObserverJob?.cancel()
         eventsObserverJob?.cancel()
         if (serviceBound) {
+            timerService?.keepPausedPillInBackground()
             unbindService(serviceConn)
             serviceBound = false
         }
+        timerService = null
     }
 
     override fun onDestroy() {
@@ -437,11 +431,8 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
             vPadDp = 5,
         ).apply {
             setOnClickListener {
-                when {
-                    lanClient.isConfigured() && syncCoordinator.badge.value.lanOnline -> runLanSyncManual()
-                    cloudSync.getStatus().isConnected -> runDriveSyncManual()
-                    else -> selectTab(Tab.SYNC)
-                }
+                selectTab(Tab.SETTINGS)
+                settingsTabView.scrollTo(0, 0)
             }
         }
         header.addView(brandDot)
@@ -456,12 +447,10 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         contentHost = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        syncTabView = SyncTabView(this, this)
         settingsTabView = SettingsTabView(this, this)
         tabContainers[Tab.TIMER] = buildTimerTab()
         tabContainers[Tab.TODAY] = buildTodayTab()
         tabContainers[Tab.QUEUE] = buildQueueTab()
-        tabContainers[Tab.SYNC] = syncTabView
         tabContainers[Tab.SETTINGS] = settingsTabView
         tabContainers.values.forEach {
             it.visibility = View.GONE
@@ -484,7 +473,6 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
             Tab.TIMER to "Timer",
             Tab.TODAY to "Today",
             Tab.QUEUE to "Queue",
-            Tab.SYNC to "Sync",
             Tab.SETTINGS to "Settings",
         ).forEach { (tab, label) ->
             val btn = TextView(this).apply {
@@ -505,10 +493,11 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val topSys = insets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())
-            val botSys = insets.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.ime())
-            header.setPadding(headerH + topSys.left, headerV + topSys.top, headerH + topSys.right, headerV)
-            bottomNav.setPadding(navH + botSys.left, navV, navH + botSys.right, navV + botSys.bottom)
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            header.setPadding(headerH + bars.left, headerV + bars.top, headerH + bars.right, headerV)
+            contentHost.setPadding(bars.left, 0, bars.right, 0)
+            bottomNav.setPadding(navH + bars.left, navV, navH + bars.right, navV + maxOf(bars.bottom, ime.bottom))
             insets
         }
 
@@ -534,8 +523,10 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         when (tab) {
             Tab.TODAY -> refreshTodayViews()
             Tab.QUEUE -> refreshQueueList()
-            Tab.SYNC -> refreshSyncViews()
-            Tab.SETTINGS -> refreshSettingsViews()
+            Tab.SETTINGS -> {
+                refreshSyncViews()
+                refreshSettingsViews()
+            }
             Tab.TIMER -> refreshTimerTopics()
         }
     }
@@ -623,32 +614,44 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         modeRow.addView(modeUpBtn)
         modeRow.addView(modeDownBtn)
 
-        countdownPresetRow = LinearLayout(this).apply {
+        val presets = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+        }
+        countdownPresetRow = HorizontalScrollView(this).apply {
+            isFillViewport = true
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = UiHelpers.dp(this@MainActivity, 10) }
+            addView(presets, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         listOf(15, 25, 30, 45, 60).forEach { m ->
             val btn = UiHelpers.makeButton(this, "${m}m", R.drawable.bg_btn_secondary, compact = true) {
                 timerService?.setLimitMinutes(m)
             }.apply {
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
                     marginEnd = UiHelpers.dp(this@MainActivity, 5)
                 }
             }
             presetBtns[m] = btn
-            countdownPresetRow.addView(btn)
+            presets.addView(btn)
         }
         customPresetBtn = UiHelpers.makeButton(this, "Custom", R.drawable.bg_btn_secondary, compact = true) {
             Dialogs.showCustomMinutesDialog(this, latestTimer.limitMin) { mins ->
                 timerService?.setLimitMinutes(mins)
             }
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f) }
-        countdownPresetRow.addView(customPresetBtn)
+        }.apply {
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        presets.addView(customPresetBtn)
 
         val ringSize = UiHelpers.dp(this, 224)
         val ringFrame = FrameLayout(this).apply {
@@ -687,11 +690,23 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
                 marginEnd = UiHelpers.dp(this@MainActivity, 8)
             }
         }
+        takeBreakBtn = UiHelpers.makeButton(this, "Take break", R.drawable.bg_btn_secondary) {
+            timerService?.startBreak()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply {
+                marginEnd = UiHelpers.dp(this@MainActivity, 8)
+            }
+        }
         timerResetBtn = UiHelpers.makeButton(this, "Reset", R.drawable.bg_btn_secondary) {
             timerService?.reset()
         }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
         primaryControls.addView(timerToggleBtn)
+        primaryControls.addView(takeBreakBtn)
         primaryControls.addView(timerResetBtn)
+        breakTotalsText = UiHelpers.makeLabel(this, "", sizeSp = 12f, colorRes = R.color.ink_secondary).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, UiHelpers.dp(this@MainActivity, 8), 0, 0)
+        }
 
         val saveControls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -718,6 +733,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         timerCard.addView(countdownPresetRow)
         timerCard.addView(ringFrame)
         timerCard.addView(primaryControls)
+        timerCard.addView(breakTotalsText)
         timerCard.addView(saveControls)
 
         val topicsCard = UiHelpers.makeCard(this, padDp = 14)
@@ -755,18 +771,26 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
 
     private fun handleToggleTimer() {
         val svc = timerService ?: return
-        if (!latestTimer.running && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                pendingStartAfterPermission = true
-                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                return
-            }
+        val snap = svc.snapshot.value
+        if (snap.onBreak) {
+            svc.toggle()
+            return
+        }
+        if (snap.key.isBlank()) {
+            UiHelpers.toast(this, "Select a study topic or problem first.")
+            return
         }
         svc.toggle()
+        if (!snap.running && snap.mode == "down") requestCountdownNotifications()
+    }
+
+    private fun requestCountdownNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) return
+        if (db.getMeta(META_ASKED_COUNTDOWN_NOTIFICATIONS) == "1") return
+        db.setMeta(META_ASKED_COUNTDOWN_NOTIFICATIONS, "1")
+        notifPermissionLauncher.launch(permission)
     }
 
     private fun saveTimerSession(markSolved: Boolean) {
@@ -818,34 +842,46 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         timerBankedPill.text = "Total ${TimeFmt.formatDuration(snap.bankedMinutes)}"
 
         val isDown = snap.mode == "down"
+        val overtime = snap.overtime && !snap.onBreak
+        modeUpBtn.isEnabled = !snap.onBreak
+        modeDownBtn.isEnabled = !snap.onBreak
         styleModeChip(modeUpBtn, !isDown)
         styleModeChip(modeDownBtn, isDown)
-        countdownPresetRow.visibility = if (isDown) View.VISIBLE else View.GONE
+        countdownPresetRow.visibility = if (isDown && !snap.onBreak) View.VISIBLE else View.GONE
         presetBtns.forEach { (mins, btn) -> UiHelpers.styleChip(this, btn, snap.limitMin == mins) }
         UiHelpers.styleChip(this, customPresetBtn, !presetBtns.containsKey(snap.limitMin))
 
-        timerClockText.text = snap.clockText
+        timerClockText.text = snap.visibleClockText
         timerStateHint.text = when {
+            snap.onBreak -> "ON BREAK"
+            !snap.running && snap.totalMs > 0L -> "PAUSED"
             snap.overtime -> "OVERTIME"
             snap.running && isDown -> "COUNTDOWN · ${snap.limitMin}m"
             snap.running -> "FOCUSING"
-            snap.totalMs > 0L -> "PAUSED"
             else -> if (isDown) "${snap.limitMin}m COUNTDOWN" else "STOPWATCH"
         }
         timerStateHint.setTextColor(
-            UiHelpers.c(this, if (snap.overtime) R.color.red else if (snap.running) R.color.accent else R.color.ink_muted),
+            UiHelpers.c(this, when {
+                snap.onBreak -> R.color.copper
+                overtime -> R.color.red
+                snap.running -> R.color.accent
+                else -> R.color.ink_muted
+            }),
         )
 
-        val ringFrac = if (isDown) {
+        val ringFrac = if (snap.onBreak) {
+            0f
+        } else if (isDown) {
             snap.progress
         } else if (snap.totalMs > 0L) {
             ((snap.totalMs % 3_600_000L).toFloat() / 3_600_000f).coerceAtLeast(0.03f)
         } else {
             0f
         }
-        timerRing.setState(ringFrac, accentInt, snap.overtime)
+        timerRing.setState(ringFrac, accentInt, overtime)
 
         timerToggleBtn.text = when {
+            snap.onBreak -> "End break"
             snap.running -> "Pause"
             snap.totalMs > 0L -> "Resume"
             else -> "Start Focus"
@@ -853,7 +889,12 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         timerToggleBtn.setBackgroundResource(
             if (snap.running) R.drawable.bg_btn_danger else R.drawable.bg_btn_primary,
         )
-        timerResetBtn.alpha = if (snap.totalMs > 0L || snap.running) 1f else 0.55f
+        takeBreakBtn.visibility = if (snap.onBreak) View.GONE else View.VISIBLE
+        val count = snap.breaksToday.count
+        val breaks = if (count == 1) "1 break" else "$count breaks"
+        val breakSummary = "Today · $breaks · ${TimeFmt.formatClock(snap.breaksToday.durationMs)}"
+        if (breakTotalsText.text != breakSummary) breakTotalsText.text = breakSummary
+        timerResetBtn.alpha = if (snap.totalMs > 0L || snap.running || snap.onBreak) 1f else 0.55f
         timerSaveBtn.alpha = if (snap.totalMs >= 30_000L) 1f else 0.55f
 
         val targetKey = "${snap.kind}:${snap.key}"
@@ -1480,7 +1521,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         }
         queueEmptyText = UiHelpers.makeLabel(
             this,
-            "No Codeforces problems match this filter.\nTap ↻ Sync CF, + Add, or connect Sync to pull problems.",
+            "No Codeforces problems match this filter.\nTap ↻ Sync CF or + Add, or connect Google Drive in Settings.",
             sizeSp = 13f,
             colorRes = R.color.ink_muted,
         ).apply {
@@ -1587,11 +1628,11 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
     }
 
     // -------------------------------------------------------------------------
-    // SyncTabView.Callbacks & Cloud/LAN Actions
+    // Google Drive
     // -------------------------------------------------------------------------
 
     override fun onSignInGooglePlay() {
-        syncTabView.setDriveStatusLine("Starting Google sign-in…")
+        settingsTabView.setDriveStatusLine("Starting Google sign-in…")
         lifecycleScope.launch {
             val res = runCatching {
                 when (val outcome = cloudSync.beginPlayServicesConnect(this@MainActivity)) {
@@ -1604,12 +1645,11 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
             }
             if (res.isFailure) {
                 val msg = res.exceptionOrNull()?.message ?: "Google Play sign-in unavailable on this build/device (use Custom OAuth below for unsigned dev builds)."
-                syncTabView.setDriveStatusLine(msg)
+                settingsTabView.setDriveStatusLine(msg)
                 UiHelpers.toast(this@MainActivity, "Play Auth failed — check SHA-1 or use Custom OAuth")
             } else if (res.getOrNull() != null) {
-                BackgroundSyncJobService.schedulePeriodic(applicationContext)
                 timerService?.reloadFromDb()
-                syncCoordinator.refreshBadge(syncing = false)
+                syncCoordinator.refreshConnection()
                 refreshAllDataViews()
                 UiHelpers.toast(this@MainActivity, "Google Drive connected")
             }
@@ -1617,20 +1657,19 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
     }
 
     override fun onSignInGoogleCustom(clientId: String, clientSecret: String) {
-        syncTabView.setDriveStatusLine("Opening browser sign-in…")
+        settingsTabView.setDriveStatusLine("Opening browser sign-in…")
         lifecycleScope.launch {
             val res = runCatching {
                 cloudSync.connectGoogleDriveCustomOAuth(this@MainActivity, clientId, clientSecret)
             }
             if (res.isSuccess) {
-                BackgroundSyncJobService.schedulePeriodic(applicationContext)
                 timerService?.reloadFromDb()
-                syncCoordinator.refreshBadge(syncing = false)
+                syncCoordinator.refreshConnection()
                 refreshAllDataViews()
                 UiHelpers.toast(this@MainActivity, "Google Drive connected")
             } else {
                 val msg = res.exceptionOrNull()?.message ?: "Custom OAuth failed"
-                syncTabView.setDriveStatusLine(msg)
+                settingsTabView.setDriveStatusLine(msg)
                 UiHelpers.toast(this@MainActivity, msg)
             }
         }
@@ -1639,60 +1678,26 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
     override fun onSyncDriveNow() = runDriveSyncManual()
 
     override fun onDisconnectDrive() {
-        cloudSync.disconnectGoogleDrive()
-        syncCoordinator.refreshBadge(syncing = false)
-        refreshSyncViews()
-        UiHelpers.toast(this, "Disconnected Google Drive")
-    }
-
-    override fun onSaveAndSyncLan(url: String, token: String) {
-        lanClient.saveConfig(url, token)
-        runLanSyncManual()
-    }
-
-    override fun onToggleLanAutoSync(enabled: Boolean) {
-        lanClient.setAutoSyncEnabled(enabled)
-        syncCoordinator.refreshBadge(syncing = false)
-    }
-
-    override fun onClearLan() {
-        lanClient.clearConfig()
-        lanLastStatus = "Cleared LAN config"
-        syncCoordinator.refreshBadge(syncing = false)
-        refreshSyncViews()
+        lifecycleScope.launch {
+            cloudSync.disconnectGoogleDrive()
+            syncCoordinator.refreshConnection()
+            refreshSyncViews()
+            UiHelpers.toast(this@MainActivity, "Disconnected Google Drive")
+        }
     }
 
     private fun runDriveSyncManual() {
-        syncTabView.setDriveStatusLine("Syncing with Google Drive…")
+        settingsTabView.setDriveStatusLine("Syncing with Google Drive…")
         lifecycleScope.launch {
             val res = runCatching { syncCoordinator.syncDriveNow(pollOnly = false) }
             if (res.isSuccess) {
                 val out = res.getOrThrow()
-                syncTabView.setDriveStatusLine(out.summary)
+                settingsTabView.setDriveStatusLine(out.summary)
                 UiHelpers.toast(this@MainActivity, out.summary)
             } else {
                 val msg = res.exceptionOrNull()?.message ?: "Google Drive sync failed"
-                syncTabView.setDriveStatusLine(msg)
+                settingsTabView.setDriveStatusLine(msg)
                 UiHelpers.toast(this@MainActivity, msg)
-            }
-        }
-    }
-
-    private fun runLanSyncManual() {
-        lanLastStatus = "Syncing with PC…"
-        syncTabView.setLanStatusLine(lanLastStatus)
-        lifecycleScope.launch {
-            val res = runCatching { syncCoordinator.syncLanNow() }
-            if (res.isSuccess) {
-                val out = res.getOrThrow()
-                lanLastStatus = out.summary
-                syncTabView.setLanStatusLine(out.summary)
-                UiHelpers.toast(this@MainActivity, out.summary)
-            } else {
-                val err = res.exceptionOrNull()?.message ?: "LAN sync failed"
-                lanLastStatus = err
-                syncTabView.setLanStatusLine(err)
-                UiHelpers.toast(this@MainActivity, err)
             }
         }
     }
@@ -1772,8 +1777,6 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
             if (!opened) {
                 pendingOverlayEnable = false
                 UiHelpers.toast(this, "Enable Display over other apps in Android Settings")
-            } else {
-                UiHelpers.toast(this, "Allow Display over other apps for Copperlit")
             }
             refreshSettingsViews()
             refreshTimerPillButton()
@@ -1785,18 +1788,23 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         refreshSettingsViews()
     }
 
-    override fun onSetPillPosition(position: String) {
-        db.setMeta(GlassPillOverlay.META_POSITION, position)
+    override fun onResetPillPosition() {
+        db.updateMeta(
+            GlassPillOverlay.META_CUSTOM_X to null,
+            GlassPillOverlay.META_CUSTOM_Y to null,
+        )
         timerService?.refreshOverlaySettings()
+        UiHelpers.toast(this, "Glass Pill reset below the camera")
     }
 
-    override fun onResetPillPosition() {
-        db.deleteMeta(GlassPillOverlay.META_CUSTOM_X)
-        db.deleteMeta(GlassPillOverlay.META_CUSTOM_Y)
-        db.setMeta(GlassPillOverlay.META_POSITION, GlassPillOverlay.POS_RIGHT_CAMERA)
-        timerService?.refreshOverlaySettings()
-        refreshSettingsViews()
-        UiHelpers.toast(this, "Reset pill position beside camera")
+    override fun onOpenTimerNotificationSettings() {
+        val settings = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+            putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, TimerService.CH_TIMER_BACKGROUND)
+        }
+        runCatching { startActivity(settings) }.onFailure {
+            UiHelpers.toast(this, "Open Copperlit's notification settings in Android")
+        }
     }
 
     override fun onTogglePillClickThrough(enabled: Boolean) {
@@ -1849,14 +1857,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
     }
 
     private fun refreshSyncViews() {
-        syncTabView.bind(
-            drive = cloudSync.getStatus(),
-            lanUrl = lanClient.getUrl(),
-            lanToken = lanClient.getToken(),
-            lanOnline = syncCoordinator.badge.value.lanOnline,
-            lanAuto = lanClient.getAutoSyncEnabled(),
-            lanLastStatus = lanLastStatus,
-        )
+        settingsTabView.bindDrive(cloudSync.getStatus())
     }
 
     private fun refreshSettingsViews() {
@@ -1869,9 +1870,8 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
             cfBusy = cfSyncBusy,
             pillEnabled = db.getMeta(GlassPillOverlay.META_ENABLED) == "1",
             overlayGranted = GlassPillOverlay.canDrawOverlays(this),
-            pillPosition = db.getMeta(GlassPillOverlay.META_POSITION).ifEmpty { GlassPillOverlay.POS_RIGHT_CAMERA },
             pillClickThrough = db.getMeta(GlassPillOverlay.META_CLICK_THROUGH) == "1",
-            pillWhenPaused = db.getMeta(GlassPillOverlay.META_WHEN_PAUSED) == "1",
+            pillWhenPaused = db.getMeta(GlassPillOverlay.META_WHEN_PAUSED) != "0",
         )
     }
 

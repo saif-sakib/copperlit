@@ -19,7 +19,6 @@ import (
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/notify"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/pill"
-	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/remote"
 	syncsvc "github.com/Saif-Sakib/upsolve_tracker/desktop/internal/sync"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/timer"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/tray"
@@ -36,8 +35,6 @@ type App struct {
 	timerWake        chan struct{}
 	trayCtrl         *tray.Controller
 	pillCtrl         *pill.Controller
-	remoteSrv        *remote.Server
-	remoteConfigMu   sync.Mutex
 	cloudSync        *cloudsync.Service
 	cloudDebounceMu  sync.Mutex
 	cloudDebounceTmr *time.Timer
@@ -50,15 +47,13 @@ type App struct {
 	windowWake       chan struct{}
 	minimizeToTray   atomic.Bool
 	dataRevision     atomic.Uint64
-	routineRevision  atomic.Uint64
 	cfSyncInFlight   atomic.Bool
-	remoteEpoch      string
 	stopAuto         chan struct{}
 	stopOnce         sync.Once
 	quitOnce         sync.Once
 }
 
-func NewApp(store *db.Store, appIconPNG []byte) *App {
+func NewApp(store *db.Store) *App {
 	cf := codeforces.NewClient()
 	eng := timer.NewEngine()
 
@@ -72,11 +67,9 @@ func NewApp(store *db.Store, appIconPNG []byte) *App {
 		cloudSync:   cloudsync.NewService(store, store.DataDir()),
 		pillCtrl:    pill.NewController(),
 		stopAuto:    make(chan struct{}),
-		remoteEpoch: time.Now().UTC().Format(time.RFC3339Nano),
 	}
 
 	app.restoreInitialTimer()
-	app.remoteSrv = remote.NewServer(app, appIconPNG)
 
 	var onTogglePill func()
 	if app.pillCtrl != nil && app.pillCtrl.Supported() {
@@ -90,7 +83,7 @@ func NewApp(store *db.Store, appIconPNG []byte) *App {
 		OnSaveSolved:  func() { _, _ = app.TimerSaveCurrent(true) },
 		OnResetTimer:  func() { _ = app.TimerReset() },
 		OnQuit:        app.QuitApp,
-	})
+	}, appIconPNG)
 
 	return app
 }
@@ -125,18 +118,16 @@ func (a *App) listenActivation(activate <-chan struct{}) {
 }
 
 func (a *App) startCore() {
-	a.trayCtrl.Start()
+	a.ensureDefaultTimerSelection()
 	if cfg, err := a.store.GetSettings(); err == nil {
 		a.setMinimizeToTray(cfg.MinimizeToTray)
 		a.applyGlassPillSettings(cfg)
-		if cfg.RemoteEnabled {
-			_ = a.applyRemoteSettings(cfg)
-		}
 	}
 	if a.pillCtrl != nil {
 		a.pillCtrl.Start()
 	}
 	a.refreshTray(false)
+	a.trayCtrl.Start()
 	go a.timerLoop()
 	go a.minimizeWatcher()
 	go a.cloudPollLoop()
@@ -190,9 +181,6 @@ func (a *App) shutdown(ctx context.Context) {
 	a.stopOnce.Do(func() { close(a.stopAuto) })
 	a.flushPendingCloudSync()
 	a.stopCloudDebounce()
-	if a.remoteSrv != nil {
-		a.remoteSrv.Stop()
-	}
 	if a.pillCtrl != nil {
 		a.pillCtrl.Stop()
 	}
@@ -309,9 +297,6 @@ func (a *App) QuitApp() {
 		a.flushPendingCloudSync()
 		a.stopOnce.Do(func() { close(a.stopAuto) })
 		a.stopCloudDebounce()
-		if a.remoteSrv != nil {
-			a.remoteSrv.Stop()
-		}
 		if a.pillCtrl != nil {
 			a.pillCtrl.Stop()
 		}
@@ -401,6 +386,8 @@ func (a *App) ToggleGlassPill() (bool, error) {
 }
 
 func (a *App) refreshTray(pulse bool) {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
 	snap := a.timerEngine.Snapshot(a.syncedNow())
 	a.trayCtrl.Update(snap, pulse)
 	if a.pillCtrl != nil {

@@ -246,11 +246,10 @@ func (e *Engine) minutesForSaveLocked(now time.Time, allowZero bool) (int, error
 		return 0, errors.New("nothing loaded in timer")
 	}
 	total := e.totalMsLocked(now)
-	minutes := int(math.Round(float64(total) / 60000.0))
-	if !allowZero && minutes == 0 {
+	if !allowZero && total < model.MinTimerSaveMs {
 		return 0, fmt.Errorf("less than 30 seconds elapsed (%s) — keep timing or Reset", FormatClock(total))
 	}
-	return minutes, nil
+	return int(math.Round(float64(total) / 60000.0)), nil
 }
 
 func (e *Engine) Running() bool {

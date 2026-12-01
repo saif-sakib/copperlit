@@ -8,7 +8,9 @@ import android.content.ComponentName
 import android.content.Context
 import com.copperlit.app.data.CopperlitDb
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -19,29 +21,33 @@ import java.util.concurrent.TimeUnit
  */
 class BackgroundSyncJobService : JobService() {
 
-    private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val jobs = mutableMapOf<Int, Job>()
 
     override fun onStartJob(params: JobParameters?): Boolean {
-        jobScope.launch {
-            var reschedule = false
-            val db = CopperlitDb(applicationContext)
-            try {
+        params ?: return false
+        val job = jobScope.launch(start = CoroutineStart.LAZY) {
+            val reschedule = CopperlitDb(applicationContext).use { db ->
                 val mgr = CloudSyncManager(applicationContext, db)
-                if (mgr.getStatus().isConnected) {
-                    runCatching { mgr.syncGoogleDrive(pollOnly = false) }
-                        .onFailure { reschedule = true }
-                }
-            } finally {
-                db.close()
+                mgr.getStatus().isConnected && runCatching { mgr.syncGoogleDrive(pollOnly = false) }.isFailure
+            }
+            if (jobs[params.jobId] === coroutineContext[Job]) {
+                jobs.remove(params.jobId)
                 jobFinished(params, reschedule)
             }
         }
+        jobs.put(params.jobId, job)?.cancel()
+        job.start()
         return true
     }
 
-    override fun onStopJob(params: JobParameters?): Boolean = true
+    override fun onStopJob(params: JobParameters?): Boolean {
+        params?.let { jobs.remove(it.jobId)?.cancel() }
+        return true
+    }
 
     override fun onDestroy() {
+        jobs.clear()
         jobScope.cancel()
         super.onDestroy()
     }

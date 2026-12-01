@@ -208,7 +208,7 @@ func runDesktopInProcess(activate <-chan struct{}) error {
 		return err
 	}
 
-	app := NewApp(store, appIconPNG)
+	app := NewApp(store)
 	opts.Bind = []any{app}
 	opts.OnStartup = func(ctx context.Context) {
 		app.startup(ctx)

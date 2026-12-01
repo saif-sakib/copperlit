@@ -3,12 +3,16 @@ package com.copperlit.app.sync
 import android.content.Context
 import com.copperlit.app.data.CopperlitDb
 import com.copperlit.app.model.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 
 data class CloudSyncOutcome(
     val notModified: Boolean = false,
+    val changed: Boolean = false,
     val pulledProblems: Int = 0,
     val pulledTopics: Int = 0,
     val pulledSessions: Int = 0,
@@ -28,7 +32,9 @@ class CloudSyncManager(
         val raw = serverDateMs - System.currentTimeMillis()
         if (kotlin.math.abs(raw) >= 1500L) clockOffsetMs.set(raw) else clockOffsetMs.set(0L)
     }
-    private val syncMutex = Mutex()
+    private companion object {
+        val syncMutex = Mutex()
+    }
 
     fun syncedNowMs(): Long = System.currentTimeMillis() + clockOffsetMs.get()
 
@@ -99,17 +105,21 @@ class CloudSyncManager(
         return auth.load()
     }
 
-    fun disconnectGoogleDrive() {
+    suspend fun disconnectGoogleDrive() = syncMutex.withLock {
         auth.clearSessionKeepClient()
     }
 
-    suspend fun syncGoogleDrive(pollOnly: Boolean = false): CloudSyncOutcome = syncMutex.withLock {
+    suspend fun syncGoogleDrive(pollOnly: Boolean = false): CloudSyncOutcome = withContext(Dispatchers.IO) {
+        syncMutex.withLock { syncDrive(pollOnly) }
+    }
+
+    private suspend fun syncDrive(pollOnly: Boolean): CloudSyncOutcome {
         var cur = auth.load()
         if (!cur.isConnected) {
             throw IllegalStateException("Google Drive is not connected.")
         }
 
-        try {
+        return try {
             cur = ensureValidToken(cur, force = false)
 
             suspend fun <T> withRetry(block: suspend (String) -> T): T {
@@ -150,7 +160,7 @@ class CloudSyncManager(
             }
 
             if (fetchRes.notModified) {
-                return@withLock CloudSyncOutcome(notModified = true, summary = "Up to date")
+                return CloudSyncOutcome(notModified = true, summary = "Up to date")
             }
 
             val remoteEmpty = fetchRes.content.isNullOrBlank()
@@ -161,9 +171,7 @@ class CloudSyncManager(
             }
 
             val nowMs = syncedNowMs()
-            val local = db.buildLocalSnapshot(nowMs)
-            val (merged, changes) = SyncMerge.mergeSnapshots(local, remote, nowMs)
-            db.applyMergedSnapshot(merged)
+            val (merged, changes, changed) = db.mergeRemoteSnapshot(remote, nowMs)
 
             var pushed = false
             var finalChecksum = fetchRes.checksum
@@ -194,6 +202,7 @@ class CloudSyncManager(
             )
             CloudSyncOutcome(
                 notModified = false,
+                changed = changed,
                 pulledProblems = changes.pulledProblems,
                 pulledTopics = changes.pulledTopics,
                 pulledSessions = changes.pulledSessions,
@@ -202,6 +211,8 @@ class CloudSyncManager(
                 pushedChanges = pushed,
                 summary = summary,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             auth.save(cur.copy(lastError = e.message ?: "Google Drive sync failed"))
             throw e

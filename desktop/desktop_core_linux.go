@@ -87,7 +87,6 @@ func (c *desktopCore) Call(request DesktopCall, result *json.RawMessage) error {
 }
 
 // Only the calls used by the trusted desktop client cross the inherited socket.
-// The LAN API keeps its existing routes and authentication.
 func desktopMethods(a *App) map[string]any {
 	return map[string]any{
 		"GetBootstrap":            a.GetBootstrap,
@@ -122,9 +121,6 @@ func desktopMethods(a *App) map[string]any {
 		"ListRecentStudySessions": a.ListRecentStudySessions,
 		"GetSettings":             a.GetSettings,
 		"SaveSettings":            a.SaveSettings,
-		"GetRemoteStatus":         a.GetRemoteStatus,
-		"SetRemoteConfig":         a.SetRemoteConfig,
-		"RegenerateRemoteToken":   a.RegenerateRemoteToken,
 		"GetCloudSyncStatus":      a.GetCloudSyncStatus,
 		"ConnectCloudSync":        a.ConnectCloudSync,
 		"DisconnectCloudSync":     a.DisconnectCloudSync,

@@ -64,7 +64,6 @@ class FocusAmbientActivity : AppCompatActivity() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val svc = (service as? TimerService.LocalBinder)?.getService() ?: return
             timerService = svc
-            serviceBound = true
             observerJob?.cancel()
             observerJob = lifecycleScope.launch {
                 svc.snapshot.collectLatest { snap -> render(snap) }
@@ -72,8 +71,8 @@ class FocusAmbientActivity : AppCompatActivity() {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            serviceBound = false
             timerService = null
+            observerJob?.cancel()
         }
     }
 
@@ -99,7 +98,7 @@ class FocusAmbientActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        bindService(Intent(this, TimerService::class.java), conn, Context.BIND_AUTO_CREATE)
+        serviceBound = bindService(Intent(this, TimerService::class.java), conn, Context.BIND_AUTO_CREATE)
         startPixelDrift()
     }
 
@@ -108,9 +107,11 @@ class FocusAmbientActivity : AppCompatActivity() {
         driftJob?.cancel()
         observerJob?.cancel()
         if (serviceBound) {
+            timerService?.keepPausedPillInBackground()
             unbindService(conn)
             serviceBound = false
         }
+        timerService = null
     }
 
     private fun applyBrightness() {
@@ -302,8 +303,10 @@ class FocusAmbientActivity : AppCompatActivity() {
     }
 
     private fun render(snap: TimerSnapshot) {
+        val overtime = snap.overtime && !snap.onBreak
         val accent = when {
-            snap.overtime -> UiHelpers.c(this, R.color.red)
+            snap.onBreak -> UiHelpers.c(this, R.color.copper)
+            overtime -> UiHelpers.c(this, R.color.red)
             snap.kind == KIND_PROBLEM && snap.problemRating > 0 -> ratingColorInt(snap.problemRating)
             else -> parseHexColorOrDefault(snap.color, UiHelpers.c(this, R.color.accent))
         }
@@ -317,29 +320,33 @@ class FocusAmbientActivity : AppCompatActivity() {
         }
         pillDot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(if (snap.overtime) UiHelpers.c(this@FocusAmbientActivity, R.color.red) else accent)
+            setColor(accent)
         }
         pillLabel.text = when {
-            snap.overtime -> "OVERTIME"
+            snap.onBreak -> "ON BREAK"
+            !snap.running && snap.totalMs > 0L -> "PAUSED"
+            overtime -> "OVERTIME"
             snap.running && snap.mode == "down" -> "COUNTDOWN · ${snap.limitMin}m"
             snap.running -> "FOCUSING"
-            snap.totalMs > 0L -> "PAUSED"
             else -> "READY"
         }
 
-        val frac = if (snap.mode == "down") {
+        val frac = if (snap.onBreak) {
+            0f
+        } else if (snap.mode == "down") {
             snap.progress
         } else if (snap.totalMs > 0L) {
             ((snap.totalMs % 3_600_000L).toFloat() / 3_600_000f).coerceAtLeast(0.03f)
         } else {
             0f
         }
-        timerRing.setState(frac, accent, snap.overtime)
-        clockText.text = snap.clockText
-        clockText.setTextColor(if (snap.overtime) 0xFFFCA5A5.toInt() else 0xFFE2E8F0.toInt())
+        timerRing.setState(frac, accent, overtime)
+        clockText.text = snap.visibleClockText
+        clockText.setTextColor(if (overtime) 0xFFFCA5A5.toInt() else 0xFFE2E8F0.toInt())
         titleText.text = snap.title
         subText.text = snap.category.ifEmpty { "Lock-Screen Focus View" }
         toggleBtn.text = when {
+            snap.onBreak -> "End break"
             snap.running -> "Pause"
             snap.totalMs > 0L -> "Resume"
             else -> "Start"

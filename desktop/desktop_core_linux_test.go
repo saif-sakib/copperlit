@@ -18,7 +18,7 @@ func TestDesktopWindowCallsShareCoreState(t *testing.T) {
 	}
 	defer store.Close()
 
-	app := NewApp(store, nil)
+	app := NewApp(store)
 	core := &desktopCore{app: app, methods: desktopMethods(app)}
 	server := rpc.NewServer()
 	if err := server.RegisterName("Core", core); err != nil {

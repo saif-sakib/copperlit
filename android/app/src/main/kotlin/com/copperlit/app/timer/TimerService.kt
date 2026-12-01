@@ -12,8 +12,8 @@ import android.content.res.Configuration
 import android.media.RingtoneManager
 import android.os.Binder
 import android.os.Build
-import android.os.Bundle
 import android.os.IBinder
+import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.time.ZoneId
 
 class TimerService : Service() {
 
@@ -50,6 +51,11 @@ class TimerService : Service() {
     private var timerState: TimerState = TimerState()
     private var tickJob: Job? = null
     private var overtimeAlerted = false
+    private var started = false
+    private var foregroundActive = false
+    private var activeBreak: ActiveBreak? = null
+    private var breakDay: BreakDay? = null
+    private var completedBreaks = BreakTotals()
 
     private val _snapshot = MutableStateFlow(TimerSnapshot())
     val snapshot = _snapshot.asStateFlow()
@@ -59,7 +65,10 @@ class TimerService : Service() {
 
     companion object {
         private const val CH_TIMER_LEGACY = "copperlit_timer"
-        private const val CH_TIMER = "copperlit_timer_live_v2"
+        private const val CH_TIMER_LIVE_LEGACY = "copperlit_timer_live_v2"
+        // Retain the channel ID so existing mute choices carry over.
+        const val CH_TIMER_BACKGROUND = "copperlit_pill_background"
+        private const val CH_TIMER_EVENTS_LEGACY = "copperlit_timer_events"
         private const val CH_ALARM = "copperlit_alarm"
         private const val NOTIF_ID_TIMER = 1001
         private const val NOTIF_ID_ALARM = 1002
@@ -70,10 +79,10 @@ class TimerService : Service() {
          * Computes wall-clock Notification `when` base for native Lock Screen / AOD Chronometer.
          */
         fun computeChronometerBase(snap: TimerSnapshot, wallNowMs: Long): Long =
-            if (snap.mode == "down" && !snap.overtime) {
-                wallNowMs + snap.displayMs.coerceAtLeast(0L)
-            } else {
-                wallNowMs - snap.displayMs.coerceAtLeast(0L)
+            when {
+                snap.breakElapsedMs != null -> wallNowMs - snap.breakElapsedMs
+                snap.mode == "down" && !snap.overtime -> wallNowMs + snap.displayMs.coerceAtLeast(0L)
+                else -> wallNowMs - snap.displayMs.coerceAtLeast(0L)
             }
     }
 
@@ -81,19 +90,39 @@ class TimerService : Service() {
         super.onCreate()
         db = CopperlitDb(applicationContext)
         notifMgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        glassPill = GlassPillOverlay(applicationContext, db) { toggle() }
+        glassPill = GlassPillOverlay(applicationContext, db, ::toggle)
         ensureChannels()
         restoreFromDb()
+        scope.launch {
+            CopperlitDb.timerUpdatedBySync.collect { restoreFromDb() }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
+    fun keepPausedPillInBackground() {
+        // While the app screen is open, the paused overlay can use the bound service.
+        if (glassPill.isVisible && !foregroundActive) {
+            syncForeground(
+                _snapshot.value,
+                keepPausedPill = true,
+                now = System.currentTimeMillis(),
+                refreshNotification = false,
+            )
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        started = true
         when (intent?.action) {
             ACTION_TOGGLE -> toggle()
             ACTION_SAVE -> runCatching { saveCurrent(markSolved = false) }.onFailure { err ->
                 Toast.makeText(applicationContext, err.message ?: "Unable to save session", Toast.LENGTH_SHORT).show()
             }
+        }
+        if (!foregroundActive) {
+            started = false
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -105,7 +134,7 @@ class TimerService : Service() {
 
     override fun onDestroy() {
         tickJob?.cancel()
-        glassPill.hide()
+        glassPill.close()
         scope.cancel()
         db.close()
         super.onDestroy()
@@ -116,177 +145,205 @@ class TimerService : Service() {
     }
 
     fun refreshOverlaySettings() {
-        glassPill.update(computeSnapshot(timerState))
+        val snap = _snapshot.value
+        val keepPausedPill = glassPill.refreshSettings(snap) && foregroundActive
+        syncForeground(snap, keepPausedPill, System.currentTimeMillis(), refreshNotification = false)
     }
 
     private fun restoreFromDb() {
-        val saved = db.getTimerState()
-        timerState = if (saved != null && saved.key.isNotBlank()) {
-            saved
-        } else {
-            val topics = db.listStudyTopics()
-            val probs = db.listProblems()
-            val defaultTopic = topics.firstOrNull()
-            val defaultProb = probs.firstOrNull { it.status == STATUS_DOING || it.status == STATUS_TODO }
-            when {
-                defaultTopic != null -> TimerState(kind = KIND_TOPIC, key = defaultTopic.id)
-                defaultProb != null -> TimerState(kind = KIND_PROBLEM, key = defaultProb.key)
-                else -> TimerState()
+        val now = System.currentTimeMillis()
+        val (restoredTimer, restoredBreak) = db.inTransaction {
+            val study = db.getTimerState()?.takeIf(::targetExists) ?: defaultTimer()
+            val currentBreak = db.activeBreak()
+            // A study timer started on another device takes over from a local break.
+            if (currentBreak != null && study.startedAt != null) {
+                db.finishBreak(currentBreak, now)
+                study to null
+            } else {
+                study to currentBreak
             }
         }
-        val snap = computeSnapshot(timerState)
-        overtimeAlerted = snap.overtime
-        if (timerState.startedAt != null) {
-            promoteForeground(snap)
-        } else {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        }
-        publish(updateForeground = false)
+        timerState = restoredTimer
+        activeBreak = restoredBreak
+        breakDay = null
+        overtimeAlerted = computeSnapshot(timerState).overtime
+        publish()
     }
 
-    fun selectTarget(kind: String, key: String) {
-        if (timerState.kind == kind && timerState.key == key) return
-        require(timerState.startedAt == null && timerState.elapsedMs == 0L) {
+    private fun targetExists(st: TimerState): Boolean = when {
+        st.key.isBlank() -> false
+        st.kind == KIND_TOPIC -> db.getTopic(st.key)?.archived == false
+        else -> db.getProblem(st.key) != null
+    }
+
+    private fun defaultTimer(): TimerState {
+        val topic = db.listStudyTopics().firstOrNull()
+        if (topic != null) return TimerState(kind = KIND_TOPIC, key = topic.id)
+        val problem = db.listProblems().firstOrNull { it.status == STATUS_DOING || it.status == STATUS_TODO }
+        return if (problem != null) TimerState(kind = KIND_PROBLEM, key = problem.key) else TimerState()
+    }
+
+    private fun timerForEdit(): TimerState = db.getTimerState()?.takeIf(::targetExists)
+        ?: if (timerState.key.isBlank() || (timerState.rev == 0L && targetExists(timerState))) timerState else defaultTimer()
+
+    fun selectTarget(kind: String, key: String) = changeTimer { current, _ ->
+        if (current.kind == kind && current.key == key) return@changeTimer current
+        require(current.startedAt == null && current.elapsedMs == 0L) {
             "Pause and reset or save current timer first."
         }
-        timerState = timerState.copy(
-            kind = kind,
-            key = key,
-            elapsedMs = 0L,
-            startedAt = null,
-            rev = timerState.rev + 1L,
-            updatedAt = TimeFmt.formatUtc(System.currentTimeMillis()),
-            updatedBy = db.ensureDeviceId(),
-        )
-        overtimeAlerted = false
-        db.saveTimerState(timerState)
-        publish(updateForeground = false)
-        _events.tryEmit("changed")
+        current.copy(kind = kind, key = key).also {
+            require(targetExists(it)) { "This study target is no longer available." }
+        }
     }
 
     fun toggle() {
-        if (timerState.key.isBlank()) return
-        val now = System.currentTimeMillis()
-        val running = timerState.startedAt != null
-        timerState = if (running) {
-            val total = currentTotalMs(timerState, now)
-            timerState.copy(
-                elapsedMs = total,
-                startedAt = null,
-                rev = timerState.rev + 1L,
-                updatedAt = TimeFmt.formatUtc(now),
-                updatedBy = db.ensureDeviceId(),
-            )
-        } else {
-            timerState.copy(
-                startedAt = now,
-                rev = timerState.rev + 1L,
-                updatedAt = TimeFmt.formatUtc(now),
-                updatedBy = db.ensureDeviceId(),
-            )
+        if (activeBreak != null) {
+            endBreak()
+            return
         }
-        db.saveTimerState(timerState)
-        overtimeAlerted = computeSnapshot(timerState, now).overtime
-        if (timerState.startedAt != null) {
-            ensureTicker()
-            promoteForeground(computeSnapshot(timerState, now))
-        } else {
-            tickJob?.cancel()
-            stopForeground(STOP_FOREGROUND_REMOVE)
+        changeTimer { current, now ->
+            if (current.key.isBlank()) return@changeTimer current
+            if (current.startedAt == null) {
+                current.copy(startedAt = now)
+            } else {
+                current.copy(elapsedMs = currentTotalMs(current, now), startedAt = null)
+            }
         }
-        publish(updateForeground = timerState.startedAt != null)
-        _events.tryEmit("changed")
     }
 
     fun reset() {
-        val now = System.currentTimeMillis()
-        overtimeAlerted = false
-        tickJob?.cancel()
-        timerState = timerState.copy(
-            elapsedMs = 0L,
-            startedAt = null,
-            rev = timerState.rev + 1L,
-            updatedAt = TimeFmt.formatUtc(now),
-            updatedBy = db.ensureDeviceId(),
-        )
-        db.saveTimerState(timerState)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        publish(updateForeground = false)
-        _events.tryEmit("changed")
-    }
-
-    fun setMode(mode: String) {
-        val clean = if (mode == "down") "down" else "up"
-        if (timerState.mode == clean) return
-        val now = System.currentTimeMillis()
-        timerState = timerState.copy(
-            mode = clean,
-            rev = timerState.rev + 1L,
-            updatedAt = TimeFmt.formatUtc(now),
-            updatedBy = db.ensureDeviceId(),
-        )
-        overtimeAlerted = computeSnapshot(timerState, now).overtime
-        db.saveTimerState(timerState)
-        publish(updateForeground = timerState.startedAt != null)
-        _events.tryEmit("changed")
-    }
-
-    fun setLimitMinutes(limitMin: Int) {
-        val clean = limitMin.coerceIn(1, 300)
-        if (timerState.limitMin == clean) return
-        val now = System.currentTimeMillis()
-        timerState = timerState.copy(
-            limitMin = clean,
-            rev = timerState.rev + 1L,
-            updatedAt = TimeFmt.formatUtc(now),
-            updatedBy = db.ensureDeviceId(),
-        )
-        overtimeAlerted = computeSnapshot(timerState, now).overtime
-        db.saveTimerState(timerState)
-        publish(updateForeground = timerState.startedAt != null)
-        _events.tryEmit("changed")
-    }
-
-    fun saveCurrent(markSolved: Boolean): String {
-        val snap = computeSnapshot(timerState)
-        if (snap.key.isBlank()) throw IllegalStateException("Select a study topic or problem first.")
-        val totalMs = snap.totalMs
-        if (!markSolved && totalMs < 30_000L) {
-            throw IllegalStateException("Timer must run for at least 30 seconds before saving.")
+        changeTimer(finishBreak = true) { current, _ ->
+            current.copy(elapsedMs = 0L, startedAt = null)
         }
-        val mins = if (totalMs >= 30_000L) ((totalMs + 29_999L) / 60_000L).toInt().coerceAtLeast(1) else 0
-        val now = System.currentTimeMillis()
-        db.recordStudySession(
-            kindRaw = snap.kind,
-            refKey = snap.key,
-            title = snap.title,
-            category = snap.category.ifEmpty { if (snap.kind == KIND_PROBLEM) "Codeforces" else "General" },
-            color = snap.color,
-            studyDate = TimeFmt.todayLocalIso(now),
-            minutes = mins,
-            notes = "",
-            markSolved = markSolved && snap.kind == KIND_PROBLEM,
-            nowMs = now,
-        )
-        tickJob?.cancel()
-        overtimeAlerted = false
+    }
 
-        timerState = timerState.copy(
-            elapsedMs = 0L,
-            startedAt = null,
-            rev = timerState.rev + 1L,
-            updatedAt = TimeFmt.formatUtc(now),
-            updatedBy = db.ensureDeviceId(),
-        )
-        if (markSolved && snap.kind == KIND_PROBLEM) {
-            val nextProb = db.listProblems().firstOrNull { it.key != snap.key && (it.status == STATUS_DOING || it.status == STATUS_TODO) }
-            if (nextProb != null) {
-                timerState = timerState.copy(kind = KIND_PROBLEM, key = nextProb.key)
+    fun setMode(mode: String) = changeTimer { current, _ ->
+        current.copy(mode = if (mode == "down") "down" else "up")
+    }
+
+    fun setLimitMinutes(limitMin: Int) = changeTimer { current, _ ->
+        current.copy(limitMin = limitMin.coerceIn(1, 300))
+    }
+
+    fun startBreak() {
+        if (activeBreak != null) return
+        val now = System.currentTimeMillis()
+        val (paused, currentBreak) = db.inTransaction {
+            val current = timerForEdit()
+            val pausedStudy = if (current.startedAt != null) {
+                storeTimerChange(current, current.copy(elapsedMs = currentTotalMs(current, now), startedAt = null), now)
+            } else {
+                current
+            }
+            pausedStudy to db.startBreak(now, pausedStudy.takeIf { current.startedAt != null })
+        }
+        timerState = paused
+        activeBreak = currentBreak
+        publish()
+        if (currentBreak.resumeRevision != null) _events.tryEmit("changed")
+    }
+
+    private fun endBreak() {
+        val currentBreak = activeBreak ?: return
+        val now = System.currentTimeMillis()
+        val (next, resumed) = db.inTransaction {
+            val current = timerForEdit()
+            db.finishBreak(currentBreak, now)
+            if (currentBreak.canResume(current)) {
+                storeTimerChange(current, current.copy(startedAt = now), now) to true
+            } else {
+                current to false
             }
         }
-        db.saveTimerState(timerState)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        publish(updateForeground = false)
+        activeBreak = null
+        breakDay = null
+        timerState = next
+        overtimeAlerted = computeSnapshot(next, now).overtime
+        publish()
+        if (resumed) _events.tryEmit("changed")
+    }
+
+    private fun changeTimer(finishBreak: Boolean = false, transform: (TimerState, Long) -> TimerState) {
+        val now = System.currentTimeMillis()
+        val endedBreak = activeBreak?.takeIf { finishBreak }
+        val (next, changed) = db.inTransaction {
+            endedBreak?.let { db.finishBreak(it, now) }
+            val current = timerForEdit()
+            val updated = transform(current, now)
+            if (updated == current) {
+                current to false
+            } else {
+                storeTimerChange(current, updated, now) to true
+            }
+        }
+        if (!changed && next == timerState && endedBreak == null) return
+        if (endedBreak != null) {
+            activeBreak = null
+            breakDay = null
+        }
+        timerState = next
+        overtimeAlerted = computeSnapshot(next, now).overtime
+        publish()
+        if (changed) _events.tryEmit("changed")
+    }
+
+    private fun storeTimerChange(current: TimerState, updated: TimerState, now: Long): TimerState =
+        updated.copy(
+            rev = current.rev + 1,
+            updatedAt = TimeFmt.formatUtc(now),
+            updatedBy = db.ensureDeviceId(),
+        ).also(db::saveTimerState)
+
+    fun saveCurrent(markSolved: Boolean): String {
+        val now = System.currentTimeMillis()
+        val (nextState, mins) = db.inTransaction {
+            val current = timerForEdit()
+            val snap = computeSnapshot(current, now)
+            check(snap.key.isNotBlank()) { "Select a study topic or problem first." }
+            check(markSolved || snap.totalMs >= 30_000L) {
+                "Timer must run for at least 30 seconds before saving."
+            }
+            val minutes = if (snap.totalMs >= 30_000L) {
+                val boundedMs = snap.totalMs.coerceAtMost(Int.MAX_VALUE * 60_000L)
+                ((boundedMs + 29_999L) / 60_000L).toInt().coerceAtLeast(1)
+            } else {
+                0
+            }
+            val solveProblem = markSolved && snap.kind == KIND_PROBLEM
+            db.recordStudySession(
+                kindRaw = snap.kind,
+                refKey = snap.key,
+                title = snap.title,
+                category = snap.category.ifEmpty { if (snap.kind == KIND_PROBLEM) "Codeforces" else "General" },
+                color = snap.color,
+                studyDate = TimeFmt.todayLocalIso(now),
+                minutes = minutes,
+                markSolved = solveProblem,
+                nowMs = now,
+            )
+
+            val nextKey = if (solveProblem) {
+                db.listProblems().firstOrNull {
+                    it.key != snap.key && (it.status == STATUS_DOING || it.status == STATUS_TODO)
+                }?.key
+            } else {
+                null
+            }
+            val next = storeTimerChange(
+                current,
+                current.copy(key = nextKey ?: current.key, elapsedMs = 0L, startedAt = null),
+                now,
+            )
+            activeBreak?.let { db.finishBreak(it, now) }
+            next to minutes
+        }
+        timerState = nextState
+        if (activeBreak != null) {
+            activeBreak = null
+            breakDay = null
+        }
+        overtimeAlerted = false
+        publish()
         _events.tryEmit("saved:$mins:$markSolved")
         return if (markSolved) {
             if (mins > 0) "Marked Solved + ${TimeFmt.formatDuration(mins)} saved" else "Marked Solved"
@@ -298,38 +355,60 @@ class TimerService : Service() {
     private fun ensureTicker() {
         if (tickJob?.isActive == true) return
         tickJob = scope.launch {
-            while (isActive && timerState.startedAt != null) {
+            while (isActive && (timerState.startedAt != null || activeBreak != null)) {
+                delay(1000L)
                 val now = System.currentTimeMillis()
                 val snap = computeSnapshot(timerState, now)
                 _snapshot.value = snap
-                glassPill.update(snap)
-                if (snap.overtime && !overtimeAlerted) {
+                val keepPausedPill = glassPill.update(snap) && foregroundActive
+                val reachedLimit = snap.running && !snap.onBreak && snap.overtime && !overtimeAlerted
+                if (reachedLimit) {
                     overtimeAlerted = true
-                    triggerOvertimeAlarm(snap)
-                    notifMgr.notify(NOTIF_ID_TIMER, buildOngoingNotification(snap, now))
-                    _events.tryEmit("overtime")
+                    showCountdownAlert(snap)
                 }
-                delay(1000L)
+                syncForeground(snap, keepPausedPill, now, refreshNotification = reachedLimit)
             }
         }
     }
 
-    private fun publish(updateForeground: Boolean) {
+    private fun publish() {
         val now = System.currentTimeMillis()
         val snap = computeSnapshot(timerState, now)
         _snapshot.value = snap
-        glassPill.update(snap)
-        if (timerState.startedAt != null) {
+        val keepPausedPill = glassPill.update(snap) && foregroundActive
+        if (snap.running || snap.onBreak) {
             ensureTicker()
-            if (updateForeground) {
-                notifMgr.notify(NOTIF_ID_TIMER, buildOngoingNotification(snap, now))
+        } else {
+            tickJob?.cancel()
+            tickJob = null
+        }
+        syncForeground(snap, keepPausedPill, now, refreshNotification = true)
+    }
+
+    private fun syncForeground(snap: TimerSnapshot, keepPausedPill: Boolean, now: Long, refreshNotification: Boolean) {
+        if (!snap.running && !snap.onBreak && !keepPausedPill) {
+            if (foregroundActive || started) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                foregroundActive = false
+                started = false
+                stopSelf()
             }
+            return
+        }
+
+        if (foregroundActive && !refreshNotification) return
+        val notification = buildTimerNotification(snap, now)
+        if (foregroundActive) {
+            notifMgr.notify(NOTIF_ID_TIMER, notification)
+        } else {
+            foregroundActive = promoteForeground(notification)
         }
     }
 
     private fun currentTotalMs(st: TimerState, nowMs: Long = System.currentTimeMillis()): Long {
         val runMs = st.startedAt?.let { (nowMs - it).coerceAtLeast(0L) } ?: 0L
-        return st.elapsedMs.coerceAtLeast(0L) + runMs
+        val elapsed = st.elapsedMs.coerceAtLeast(0L)
+        return elapsed + runMs.coerceAtMost(Long.MAX_VALUE - elapsed)
     }
 
     private fun computeSnapshot(st: TimerState, nowMs: Long = System.currentTimeMillis()): TimerSnapshot {
@@ -384,7 +463,8 @@ class TimerService : Service() {
             displayMs = totalMs
             progress = ((totalMs % 3_600_000L).toDouble() / 3_600_000.0).toFloat().coerceIn(0f, 1f)
         }
-        val clock = (if (overtime) "+" else "") + TimeFmt.formatClock(displayMs)
+        val clockMs = if (st.mode == "down" && !overtime) displayMs + 999L else displayMs
+        val clock = (if (overtime) "+" else "") + TimeFmt.formatClock(clockMs)
         return TimerSnapshot(
             kind = st.kind,
             key = st.key,
@@ -402,62 +482,82 @@ class TimerService : Service() {
             progress = progress,
             clockText = clock,
             bankedMinutes = banked,
+            breakElapsedMs = activeBreak?.let { (nowMs - it.startedAtMs).coerceAtLeast(0L) },
+            breaksToday = breakTotals(nowMs),
         )
     }
 
-    private fun promoteForeground(snap: TimerSnapshot) {
-        val startIntent = Intent(applicationContext, TimerService::class.java)
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                applicationContext.startForegroundService(startIntent)
-            } else {
-                applicationContext.startService(startIntent)
+    private fun breakTotals(now: Long): BreakTotals {
+        val zone = ZoneId.systemDefault()
+        val previous = breakDay
+        val day = if (previous != null && previous.zone == zone && now in previous.startMs until previous.endMs) {
+            previous
+        } else {
+            BreakDay.at(now, zone).also {
+                completedBreaks = db.completedBreaks(it)
+                breakDay = it
             }
         }
+        return day.includeActive(completedBreaks, activeBreak?.startedAtMs, now)
+    }
+
+    private fun promoteForeground(notification: Notification): Boolean {
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
             0
         }
-        runCatching {
+        return try {
+            // The service starts from an activity, a notification action, or a visible overlay.
+            if (!started) {
+                startService(Intent(this, TimerService::class.java))
+                started = true
+            }
             ServiceCompat.startForeground(
                 this,
                 NOTIF_ID_TIMER,
-                buildOngoingNotification(snap, System.currentTimeMillis()),
+                notification,
                 fgsType,
             )
+            true
+        } catch (e: RuntimeException) {
+            Log.w("TimerService", "Unable to keep focus timer running in the background", e)
+            false
         }
     }
 
     private fun ensureChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { notifMgr.deleteNotificationChannel(CH_TIMER_LEGACY) }
-            notifMgr.createNotificationChannel(
-                NotificationChannel(CH_TIMER, "Live Focus Timer (Lock Screen)", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    description = "Shows the live stopwatch or countdown on lock screen and status shade without sound"
-                    setSound(null, null)
-                    enableVibration(false)
-                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                    setShowBadge(false)
-                },
-            )
-            notifMgr.createNotificationChannel(
-                NotificationChannel(CH_ALARM, "Countdown Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "Alerts when a focus countdown reaches zero"
-                    enableVibration(true)
-                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                },
-            )
-        }
+        runCatching { notifMgr.deleteNotificationChannel(CH_TIMER_LEGACY) }
+        runCatching { notifMgr.deleteNotificationChannel(CH_TIMER_EVENTS_LEGACY) }
+        runCatching { notifMgr.deleteNotificationChannel(CH_TIMER_LIVE_LEGACY) }
+        notifMgr.createNotificationChannels(listOf(
+            silentChannel(CH_TIMER_BACKGROUND, "Background timer", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Timer controls while Copperlit runs in the background."
+            },
+            NotificationChannel(CH_ALARM, "Countdown Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Alerts when a focus countdown reaches zero"
+                enableVibration(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            },
+        ))
     }
 
-    private fun buildOngoingNotification(snap: TimerSnapshot, wallNowMs: Long): Notification {
-        val openPending = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+    private fun silentChannel(id: String, name: String, importance: Int): NotificationChannel =
+        NotificationChannel(id, name, importance).apply {
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setShowBadge(false)
+        }
+
+    private fun openAppPending(): PendingIntent = PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun buildTimerNotification(snap: TimerSnapshot, wallNowMs: Long): Notification {
         val togglePending = PendingIntent.getService(
             this,
             1,
@@ -478,56 +578,60 @@ class TimerService : Service() {
         )
 
         val modeLabel = when {
+            snap.onBreak -> "On break"
+            !snap.running -> "Paused · ${snap.clockText}"
             snap.overtime -> "Overtime"
             snap.mode == "down" -> "Countdown · ${snap.limitMin}m"
             else -> "Focusing"
         }
         val subText = if (snap.category.isNotBlank()) "${snap.title} · ${snap.category}" else snap.title
-        val liveExtras = Bundle().apply {
-            putBoolean("android.requestPromotedOngoing", true)
-            putCharSequence("android.shortCriticalText", snap.clockText)
+        val contentText = when {
+            snap.onBreak -> "Tap End break to return to your timer"
+            !snap.running -> "Paused · Tap Resume or open Copperlit"
+            snap.overtime -> "Elapsed past limit · Tap AOD for dim lock screen"
+            else -> subText
         }
+        val toggleLabel = when {
+            snap.onBreak -> "End break"
+            snap.running -> "Pause"
+            else -> "Resume"
+        }
+        val ticking = snap.running || snap.onBreak
 
-        return NotificationCompat.Builder(this, CH_TIMER)
+        return NotificationCompat.Builder(this, CH_TIMER_BACKGROUND)
             .setSmallIcon(R.drawable.ic_stat_timer)
             .setContentTitle("$modeLabel — ${snap.title}")
-            .setContentText(if (snap.overtime) "Elapsed past limit · Tap AOD for dim lock screen" else subText)
+            .setContentText(contentText)
             .setSubText(snap.category.ifEmpty { "Copperlit Focus" })
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setLocalOnly(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setShowWhen(true)
-            .setUsesChronometer(snap.running)
-            .setChronometerCountDown(snap.mode == "down" && !snap.overtime)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+            .setShowWhen(ticking)
+            .setUsesChronometer(ticking)
+            .setChronometerCountDown(snap.mode == "down" && !snap.overtime && !snap.onBreak)
             .setWhen(computeChronometerBase(snap, wallNowMs))
-            .addExtras(liveExtras)
-            .setContentIntent(openPending)
-            .addAction(0, if (snap.running) "Pause" else "Resume", togglePending)
+            .setContentIntent(openAppPending())
+            .addAction(0, toggleLabel, togglePending)
             .addAction(0, "Save", savePending)
             .addAction(0, "AOD", aodPending)
             .build()
     }
 
-    private fun triggerOvertimeAlarm(snap: TimerSnapshot) {
-        val openPending = PendingIntent.getActivity(
-            this,
-            10,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val soundEnabled = db.getMeta("sound_enabled") != "0"
+    private fun showCountdownAlert(snap: TimerSnapshot) {
         val builder = NotificationCompat.Builder(this, CH_ALARM)
             .setSmallIcon(R.drawable.ic_stat_timer)
-            .setContentTitle("Time's up!")
-            .setContentText("${snap.title} — now counting overtime")
+            .setContentTitle("Focus time is up")
+            .setContentText("${snap.title} · Overtime started")
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(openPending)
-        if (soundEnabled) {
+            .setContentIntent(openAppPending())
+        if (db.getMeta("sound_enabled") != "0") {
             builder.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
         } else {
             builder.setSilent(true)

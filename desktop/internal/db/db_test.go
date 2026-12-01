@@ -95,6 +95,47 @@ func TestUpgradeMigratesOldHostedPhoneURL(t *testing.T) {
 	}
 }
 
+func TestUpgradeRetiresLegacyLANSettings(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := model.DefaultSettings()
+	cfg.CloudSyncEnabled = true
+	cfg.CloudProvider = model.CloudProviderGoogleDrive
+	cfg.CloudDriveFileID = "drive-file"
+	if _, err := store.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`ALTER TABLE settings ADD COLUMN remote_enabled INTEGER NOT NULL DEFAULT 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetMeta("remote_token", "legacy-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	var enabled int
+	if err := store.db.QueryRow(`SELECT remote_enabled FROM settings WHERE id = 1`).Scan(&enabled); err != nil || enabled != 0 {
+		t.Fatalf("legacy listener enabled: %d, error: %v", enabled, err)
+	}
+	if token, err := store.GetMeta("remote_token"); err != nil || token != "" {
+		t.Fatalf("legacy pairing token still present or unreadable, error: %v", err)
+	}
+	got, err := store.GetSettings()
+	if err != nil || !got.CloudSyncEnabled || got.CloudProvider != cfg.CloudProvider || got.CloudDriveFileID != cfg.CloudDriveFileID {
+		t.Fatalf("Google Drive sync settings changed: %+v, error: %v", got, err)
+	}
+}
+
 func TestStoreCRUDAndTimerState(t *testing.T) {
 	dir := t.TempDir()
 	store, err := Open(dir)
@@ -119,12 +160,10 @@ func TestStoreCRUDAndTimerState(t *testing.T) {
 	cfg.TrayClickAction = model.TrayClickToggleTimer
 	cfg.GlassPillEnabled = true
 	cfg.GlassPillPosition = model.PillPosTopRight
-	cfg.RemoteEnabled = true
-	cfg.RemotePort = 19000
 	savedCfg, err := store.SaveSettings(cfg)
 	if err != nil || savedCfg.Handle != "tourist" || savedCfg.GoalDay != 3 || savedCfg.UIZoom != 1.3 ||
 		savedCfg.TrayClickAction != model.TrayClickToggleTimer || !savedCfg.GlassPillEnabled ||
-		savedCfg.GlassPillPosition != model.PillPosTopRight || !savedCfg.RemoteEnabled || savedCfg.RemotePort != 19000 {
+		savedCfg.GlassPillPosition != model.PillPosTopRight {
 		t.Fatalf("SaveSettings failed: %+v, err=%v", savedCfg, err)
 	}
 	reloadedCfg, err := store.GetSettings()

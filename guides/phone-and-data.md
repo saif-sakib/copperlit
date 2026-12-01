@@ -14,16 +14,11 @@ To add an icon, use **Add to Home Screen** in Copperlit for instructions, or use
 | --- | --- |
 | Native Android App + Google Drive Sync (Recommended) | Offline-first Kotlin Android app paired with your private Google Drive App Data folder (`copperlit-sync.json`). Zero backend, automatic bi-directional merge with Desktop. See the [Google Drive Sync guide](google-drive-sync.md). |
 | Local storage (offline-only) | Runs the focus timer and saves problems and study sessions locally in the Android app or mobile web browser without any account. |
-| LAN Live PC Remote | Controls the timer and syncs problems, topics, and sessions over trusted Wi-Fi or Tailscale with the Desktop app (`TCP 18421`). Works in both the Android **Sync** tab and the mobile web PWA. |
 | GitHub Gist sync (Web PWA + Desktop) | Syncs via a secret GitHub Gist when using the hosted mobile web PWA (`docs/`) alongside Desktop. |
 
 ### Native Android app & Google Drive sync
 
-Build and install the native Android APK from `android/` with `make build-android-release` or `make install-android`, then follow the [Google Drive Sync guide](google-drive-sync.md) to sign in with your own Google account on Desktop and Android.
-
-### LAN or Tailscale remote
-
-Enable **LAN Live PC Remote** in the desktop app under **Settings → Phone & Cloud Sync**, then scan its QR code or enter the PC URL and 12-character pairing token in the Android **Sync** tab. Use a trusted Wi-Fi network or Tailscale. The remote uses HTTP and is off by default. If your firewall blocks it, permit TCP port `18421` from your local network, or use the port you selected in Copperlit.
+Build and install the native Android APK from `android/` with `make build-android-release` or `make install-android`, then open Google Drive Sync in Copperlit’s Settings and follow the [Google Drive Sync guide](google-drive-sync.md) to sign in with your own Google account on Desktop and Android.
 
 ### GitHub Gist cloud sync (Web PWA)
 

@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Google Drive Sync setup](google-drive-sync.md)
 
-Copperlit Android is completely standalone: it embeds its own SQLite database, full Codeforces sync, upsolve deadline planner, timer foreground service, Play Services `AuthorizationClient` (`drive.appdata`), and Play Store Edge-to-Edge UI (`targetSdk = 35`).
+Copperlit Android includes a local SQLite database, Codeforces tracking, a focus timer, and optional Google Drive sync. Install Android SDK Platform 36 and Java 21 for the build. [Google Play target API requirements](https://support.google.com/googleplay/android-developer/answer/11926878)
 
 ---
 
@@ -50,15 +50,15 @@ To ensure Google Play users can 1-tap sign in AND automatically share the exact 
 
 ## 3. Build the Signed Android App Bundle (`.aab`)
 
+Set `COPPERLIT_ANDROID_VERSION_CODE` to an integer higher than the last uploaded build and `COPPERLIT_ANDROID_VERSION_NAME` to the displayed version. Both accept environment variables or `android/local.properties`. The defaults are `1` and `1.0.0`.
+
 ```bash
 make bundle-android-release
 ```
 
-Output bundle:
+This target requires your upload keystore. It writes `android/app/build/outputs/bundle/release/app-release.aab`. [Play App Signing](https://developer.android.com/studio/publish/app-signing)
 
-- `android/app/build/outputs/bundle/release/app-release.aab`
-
-For local APK testing over USB:
+Use the local APK for USB testing. It uses the Android debug key when no release key is configured.
 
 ```bash
 make install-android
@@ -74,6 +74,6 @@ make install-android
    - Codeforces handle & study sync data stay on-device or in the user's own Google Drive (`drive.appdata`, optional & user-initiated).
 3. **App Content → Foreground Service Permissions (`specialUse`)**:
    - Declare `specialUse` for the user-initiated study stopwatch and countdown timer (`TimerService`).
-   - Attach a short screen-recording clip starting the focus timer and showing the live lock-screen chronometer, AOD Focus View, and completion alarm.
+   - Record the user starting the timer, opening another app with the Glass Pill visible, and pausing or ending the timer. Include the countdown alert. [Foreground service declarations](https://support.google.com/googleplay/android-developer/answer/13392821)
 4. **Optional Floating Glass Pill Overlay (`SYSTEM_ALERT_WINDOW`)**:
    - Disabled by default and only requested when the user explicitly toggles **Glass Pill** on. Disclosed in `docs/privacy.html` as a user-initiated productivity timer overlay with zero screen capture or data transmission.
