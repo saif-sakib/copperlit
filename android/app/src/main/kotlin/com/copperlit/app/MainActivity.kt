@@ -15,61 +15,81 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.text.Editable
-import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.copperlit.app.cf.CodeforcesSyncService
+import com.copperlit.app.cf.ProblemPlanner
 import com.copperlit.app.data.CopperlitDb
 import com.copperlit.app.model.*
+import com.copperlit.app.sync.BackgroundSyncJobService
 import com.copperlit.app.sync.CloudSyncManager
-import com.copperlit.app.sync.GoogleAuth
+import com.copperlit.app.sync.InstantSyncCoordinator
 import com.copperlit.app.sync.LanClient
+import com.copperlit.app.sync.PlayAuthOutcome
 import com.copperlit.app.sync.SyncMerge
 import com.copperlit.app.timer.TimerService
+import com.copperlit.app.ui.Dialogs
 import com.copperlit.app.ui.ProblemAdapter
+import com.copperlit.app.ui.SettingsTabView
 import com.copperlit.app.ui.SevenDayChartView
+import com.copperlit.app.ui.SyncTabView
 import com.copperlit.app.ui.TimerRingView
 import com.copperlit.app.ui.UiHelpers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
+import java.time.LocalDate
+import java.util.UUID
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView.Callbacks {
 
-    private enum class Tab { TIMER, TODAY, QUEUE, SYNC }
-    private enum class QueueFilter { PENDING, ALL, SOLVED }
+    private enum class Tab { TIMER, TODAY, QUEUE, SYNC, SETTINGS }
+    private enum class QueueFilter { PENDING, DUE, SOLVED, ALL }
 
     private lateinit var db: CopperlitDb
+    private lateinit var cfSync: CodeforcesSyncService
     private lateinit var cloudSync: CloudSyncManager
     private lateinit var lanClient: LanClient
+    private lateinit var syncCoordinator: InstantSyncCoordinator
 
     private var timerService: TimerService? = null
     private var serviceBound = false
-    private var serviceObserverJob: kotlinx.coroutines.Job? = null
-    private var eventsObserverJob: kotlinx.coroutines.Job? = null
+    private var serviceObserverJob: Job? = null
+    private var eventsObserverJob: Job? = null
+    private var badgeObserverJob: Job? = null
     private var latestTimer = TimerSnapshot()
     private var lastRenderedTargetKey = ""
 
     private var activeTab = Tab.TIMER
     private var queueFilter = QueueFilter.PENDING
+    private var queueSort = SORT_PRIORITY
     private var queueQuery = ""
-    private var lastAutoSyncAtMs = 0L
-    private var cloudSyncBusy = false
+    private var cfSyncBusy = false
+    private var launchCfChecked = false
+    private var lanLastStatus = ""
+
     private var pendingStartAfterPermission = false
     private var pendingDeleteSessionId: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -78,13 +98,13 @@ class MainActivity : AppCompatActivity() {
         refreshTodayViews()
     }
 
-    // Top bar & tab chrome
+    // Header & Bottom Nav
     private lateinit var headerSyncBadge: TextView
     private lateinit var contentHost: FrameLayout
     private val tabContainers = HashMap<Tab, View>()
     private val navButtons = HashMap<Tab, TextView>()
 
-    // Timer tab views
+    // Timer Tab
     private lateinit var timerKindBadge: TextView
     private lateinit var timerTargetTitle: TextView
     private lateinit var timerTargetMeta: TextView
@@ -103,41 +123,37 @@ class MainActivity : AppCompatActivity() {
     private lateinit var timerSaveSolvedBtn: TextView
     private lateinit var topicsListContainer: LinearLayout
 
-    // Today tab views
+    // Today Tab
     private lateinit var todayStudiedVal: TextView
     private lateinit var todayGoalSub: TextView
     private lateinit var todayGoalFill: View
     private lateinit var todayGoalTrack: LinearLayout
-    private lateinit var todayStreakVal: TextView
-    private lateinit var todayStreakSub: TextView
+    private lateinit var todaySolvedVal: TextView
+    private lateinit var todaySolvedSub: TextView
+    private lateinit var todaySolvedFill: View
+    private lateinit var todaySolvedTrack: LinearLayout
+    private lateinit var todayStudyStreakVal: TextView
+    private lateinit var todayStudyStreakSub: TextView
+    private lateinit var todaySolveStreakVal: TextView
+    private lateinit var todaySolveStreakSub: TextView
     private lateinit var breakdownContainer: LinearLayout
     private lateinit var sevenDayChart: SevenDayChartView
     private lateinit var sessionsContainer: LinearLayout
 
-    // Queue tab views
+    // Queue Tab
+    private lateinit var queueQuickSetupCard: LinearLayout
+    private lateinit var queueQuickHandleInput: EditText
+    private lateinit var queueSyncCfBtn: TextView
     private lateinit var queueCountBadge: TextView
+    private lateinit var queueSortBtn: TextView
     private val queueFilterBtns = HashMap<QueueFilter, TextView>()
     private lateinit var queueRecycler: RecyclerView
     private lateinit var queueEmptyText: TextView
     private lateinit var problemAdapter: ProblemAdapter
 
-    // Sync tab views
-    private lateinit var driveStatusBadge: TextView
-    private lateinit var driveAccountText: TextView
-    private lateinit var driveSummaryText: TextView
-    private lateinit var driveSyncNowBtn: TextView
-    private lateinit var driveConnectBtn: TextView
-    private lateinit var driveDisconnectBtn: TextView
-    private lateinit var driveOauthToggleBtn: TextView
-    private lateinit var driveOauthFieldsBox: LinearLayout
-    private lateinit var clientIdInput: android.widget.EditText
-    private lateinit var clientSecretInput: android.widget.EditText
-    private var showOauthFields = false
-    private lateinit var lanUrlInput: android.widget.EditText
-    private lateinit var lanTokenInput: android.widget.EditText
-    private lateinit var lanStatusText: TextView
-    private lateinit var goalMinutesText: TextView
-    private lateinit var soundSwitch: Switch
+    // Dedicated Sync & Settings Tabs
+    private lateinit var syncTabView: SyncTabView
+    private lateinit var settingsTabView: SettingsTabView
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -148,6 +164,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val googleConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        if (result.resultCode != RESULT_OK) {
+            syncTabView.setDriveStatusLine("Google sign-in cancelled")
+            UiHelpers.toast(this, "Google sign-in cancelled")
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch {
+            val outcome = runCatching {
+                val tok = withContext(Dispatchers.IO) {
+                    cloudSync.extractPlayServicesToken(this@MainActivity, result.data)
+                }
+                cloudSync.completePlayServicesConnect(tok)
+            }
+            if (outcome.isSuccess) {
+                BackgroundSyncJobService.schedulePeriodic(applicationContext)
+                timerService?.reloadFromDb()
+                syncCoordinator.refreshBadge(syncing = false)
+                refreshAllDataViews()
+                UiHelpers.toast(this@MainActivity, "Google Drive connected")
+            } else {
+                val msg = outcome.exceptionOrNull()?.message ?: "Google Drive authorization failed"
+                syncTabView.setDriveStatusLine(msg)
+                UiHelpers.toast(this@MainActivity, msg)
+            }
+        }
+    }
+
     private val exportJsonLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -155,8 +200,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val res = runCatching {
                 val json = withContext(Dispatchers.IO) {
-                    val snap = db.buildLocalSnapshot()
-                    SyncJson.encodeSnapshot(snap)
+                    SyncJson.encodeSnapshot(db.buildLocalSnapshot(cloudSync.syncedNowMs()))
                 }
                 withContext(Dispatchers.IO) {
                     contentResolver.openOutputStream(uri)?.use { out ->
@@ -164,11 +208,11 @@ class MainActivity : AppCompatActivity() {
                     } ?: error("Unable to open output file")
                 }
             }
-            if (res.isSuccess) {
-                UiHelpers.toast(this@MainActivity, "Exported Copperlit backup JSON")
-            } else {
-                UiHelpers.toast(this@MainActivity, "Export failed: ${res.exceptionOrNull()?.message}")
-            }
+            UiHelpers.toast(
+                this@MainActivity,
+                if (res.isSuccess) "Exported Copperlit backup JSON"
+                else "Export failed: ${res.exceptionOrNull()?.message}",
+            )
         }
     }
 
@@ -194,12 +238,56 @@ class MainActivity : AppCompatActivity() {
                 val stats = res.getOrThrow()
                 timerService?.reloadFromDb()
                 refreshAllDataViews()
+                syncCoordinator.notifyLocalChange(fast = false)
                 UiHelpers.toast(
                     this@MainActivity,
                     "Imported +${stats.pulledProblems} problems, +${stats.pulledSessions} sessions",
                 )
             } else {
                 UiHelpers.toast(this@MainActivity, "Import failed: ${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    private val exportCsvLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val res = runCatching {
+                val csv = withContext(Dispatchers.IO) { db.exportProblemsCsv() }
+                withContext(Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(csv.toByteArray(StandardCharsets.UTF_8))
+                    } ?: error("Unable to open CSV file")
+                }
+            }
+            UiHelpers.toast(
+                this@MainActivity,
+                if (res.isSuccess) "Exported problems CSV"
+                else "CSV export failed: ${res.exceptionOrNull()?.message}",
+            )
+        }
+    }
+
+    private val importCsvLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val res = runCatching {
+                val raw = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                        ?: error("Unable to read CSV file")
+                }
+                withContext(Dispatchers.IO) { db.importProblemsCsv(raw) }
+            }
+            if (res.isSuccess) {
+                refreshAllDataViews()
+                syncCoordinator.notifyLocalChange(fast = false)
+                UiHelpers.toast(this@MainActivity, "Imported ${res.getOrThrow()} CSV rows")
+            } else {
+                UiHelpers.toast(this@MainActivity, "CSV import failed: ${res.exceptionOrNull()?.message}")
             }
         }
     }
@@ -220,13 +308,15 @@ class MainActivity : AppCompatActivity() {
             }
             eventsObserverJob = lifecycleScope.launch {
                 svc.events.collect { ev ->
-                    if (ev.startsWith("saved:")) {
-                        refreshTodayViews()
-                        refreshTimerTopics()
-                        refreshQueueList()
-                        triggerDriveAutoSync(force = true)
-                    } else if (ev == "overtime") {
-                        UiHelpers.toast(this@MainActivity, "Countdown finished — counting overtime")
+                    when {
+                        ev == "changed" -> syncCoordinator.notifyLocalChange(fast = true)
+                        ev.startsWith("saved:") -> {
+                            refreshTodayViews()
+                            refreshTimerTopics()
+                            refreshQueueList()
+                            syncCoordinator.notifyLocalChange(fast = false)
+                        }
+                        ev == "overtime" -> UiHelpers.toast(this@MainActivity, "Countdown finished — counting overtime")
                     }
                 }
             }
@@ -240,13 +330,36 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         db = CopperlitDb(applicationContext)
+        cfSync = CodeforcesSyncService(db)
         cloudSync = CloudSyncManager(applicationContext, db)
         lanClient = LanClient(db)
-
-        showOauthFields = !GoogleAuth.hasBuiltinCredentials() && !cloudSync.getStatus().isConnected
+        syncCoordinator = InstantSyncCoordinator(
+            context = applicationContext,
+            cloudSync = cloudSync,
+            lanClient = lanClient,
+            onRemoteApplied = { timerUpdated ->
+                if (timerUpdated) {
+                    timerService?.reloadFromDb()
+                }
+                refreshAllDataViews()
+            },
+        )
 
         setContentView(buildRootView())
+        badgeObserverJob = lifecycleScope.launch {
+            syncCoordinator.badge.collectLatest { st ->
+                refreshSyncBadge(st.label, st.colorRes)
+                if (activeTab == Tab.SYNC) refreshSyncViews()
+            }
+        }
+
         selectTab(Tab.TIMER)
         refreshAllDataViews()
     }
@@ -256,11 +369,13 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, TimerService::class.java)
         bindService(intent, serviceConn, Context.BIND_AUTO_CREATE)
         refreshAllDataViews()
-        triggerDriveAutoSync(force = false)
+        syncCoordinator.startForegroundSync(lifecycleScope)
+        maybeAutoSyncCodeforcesOnLaunch()
     }
 
     override fun onStop() {
         super.onStop()
+        syncCoordinator.stopForegroundSync()
         serviceObserverJob?.cancel()
         eventsObserverJob?.cancel()
         if (serviceBound) {
@@ -271,6 +386,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(clearDeleteConfirm)
+        badgeObserverJob?.cancel()
         db.close()
         super.onDestroy()
     }
@@ -285,14 +401,13 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Top header bar
+        val headerH = UiHelpers.dp(this, 14)
+        val headerV = UiHelpers.dp(this, 10)
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(UiHelpers.c(this@MainActivity, R.color.surface))
-            val h = UiHelpers.dp(this@MainActivity, 14)
-            val v = UiHelpers.dp(this@MainActivity, 10)
-            setPadding(h, v, h, v)
+            setPadding(headerH, headerV, headerH, headerV)
         }
         val brandDot = UiHelpers.makeDot(this, UiHelpers.c(this, R.color.copper), sizeDp = 11)
         val brandTitle = UiHelpers.makeLabel(this, "Copperlit", sizeSp = 17f, bold = true).apply {
@@ -309,10 +424,10 @@ class MainActivity : AppCompatActivity() {
             vPadDp = 5,
         ).apply {
             setOnClickListener {
-                if (cloudSync.getStatus().isConnected) {
-                    runDriveSync(pollOnly = false)
-                } else {
-                    selectTab(Tab.SYNC)
+                when {
+                    lanClient.isConfigured() && syncCoordinator.badge.value.lanOnline -> runLanSyncManual()
+                    cloudSync.getStatus().isConnected -> runDriveSyncManual()
+                    else -> selectTab(Tab.SYNC)
                 }
             }
         }
@@ -328,10 +443,13 @@ class MainActivity : AppCompatActivity() {
         contentHost = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
+        syncTabView = SyncTabView(this, this)
+        settingsTabView = SettingsTabView(this, this)
         tabContainers[Tab.TIMER] = buildTimerTab()
         tabContainers[Tab.TODAY] = buildTodayTab()
         tabContainers[Tab.QUEUE] = buildQueueTab()
-        tabContainers[Tab.SYNC] = buildSyncTab()
+        tabContainers[Tab.SYNC] = syncTabView
+        tabContainers[Tab.SETTINGS] = settingsTabView
         tabContainers.values.forEach {
             it.visibility = View.GONE
             contentHost.addView(it)
@@ -342,33 +460,43 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(UiHelpers.c(this@MainActivity, R.color.border))
         }
 
+        val navH = UiHelpers.dp(this, 6)
+        val navV = UiHelpers.dp(this, 8)
         val bottomNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(UiHelpers.c(this@MainActivity, R.color.surface))
-            val vPad = UiHelpers.dp(this@MainActivity, 8)
-            setPadding(UiHelpers.dp(this@MainActivity, 6), vPad, UiHelpers.dp(this@MainActivity, 6), vPad)
+            setPadding(navH, navV, navH, navV)
         }
         listOf(
             Tab.TIMER to "Timer",
             Tab.TODAY to "Today",
             Tab.QUEUE to "Queue",
             Tab.SYNC to "Sync",
+            Tab.SETTINGS to "Settings",
         ).forEach { (tab, label) ->
             val btn = TextView(this).apply {
                 text = label
                 gravity = Gravity.CENTER
-                textSize = 13f
+                textSize = 12f
                 setTypeface(typeface, Typeface.BOLD)
-                val p = UiHelpers.dp(this@MainActivity, 10)
+                val p = UiHelpers.dp(this@MainActivity, 9)
                 setPadding(0, p, 0, p)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = UiHelpers.dp(this@MainActivity, 3)
-                    marginEnd = UiHelpers.dp(this@MainActivity, 3)
+                    marginStart = UiHelpers.dp(this@MainActivity, 2)
+                    marginEnd = UiHelpers.dp(this@MainActivity, 2)
                 }
                 setOnClickListener { selectTab(tab) }
             }
             navButtons[tab] = btn
             bottomNav.addView(btn)
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val topSys = insets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())
+            val botSys = insets.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.ime())
+            header.setPadding(headerH + topSys.left, headerV + topSys.top, headerH + topSys.right, headerV)
+            bottomNav.setPadding(navH + botSys.left, navV, navH + botSys.right, navV + botSys.bottom)
+            insets
         }
 
         root.addView(header)
@@ -384,20 +512,19 @@ class MainActivity : AppCompatActivity() {
         tabContainers.forEach { (t, v) -> v.visibility = if (t == tab) View.VISIBLE else View.GONE }
         navButtons.forEach { (t, btn) ->
             val selected = t == tab
-            btn.setTextColor(
-                UiHelpers.c(this, if (selected) R.color.ink else R.color.ink_muted),
-            )
+            btn.setTextColor(UiHelpers.c(this, if (selected) R.color.ink else R.color.ink_muted))
             btn.background = GradientDrawable().apply {
                 cornerRadius = UiHelpers.dp(this@MainActivity, 10).toFloat()
-                setColor(
-                    if (selected) UiHelpers.c(this@MainActivity, R.color.surface2)
-                    else Color.TRANSPARENT,
-                )
+                setColor(if (selected) UiHelpers.c(this@MainActivity, R.color.surface2) else Color.TRANSPARENT)
             }
         }
-        if (tab == Tab.TODAY) refreshTodayViews()
-        if (tab == Tab.QUEUE) refreshQueueList()
-        if (tab == Tab.SYNC) refreshSyncViews()
+        when (tab) {
+            Tab.TODAY -> refreshTodayViews()
+            Tab.QUEUE -> refreshQueueList()
+            Tab.SYNC -> refreshSyncViews()
+            Tab.SETTINGS -> refreshSettingsViews()
+            Tab.TIMER -> refreshTimerTopics()
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -412,7 +539,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(p, p, p, UiHelpers.dp(this@MainActivity, 24))
         }
 
-        // Target summary card
         val targetCard = UiHelpers.makeCard(this, padDp = 14)
         val targetTop = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -426,15 +552,11 @@ class MainActivity : AppCompatActivity() {
         )
         timerBankedPill = UiHelpers.makePill(
             this,
-            "Banked 0m",
+            "Total 0m",
             UiHelpers.c(this, R.color.surface2),
             UiHelpers.c(this, R.color.ink_secondary),
-        ).apply {
-            fontFeatureSettings = "tnum"
-        }
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        }
+        ).apply { fontFeatureSettings = "tnum" }
+        val spacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
         targetTop.addView(timerKindBadge)
         targetTop.addView(spacer)
         targetTop.addView(timerBankedPill)
@@ -447,7 +569,6 @@ class MainActivity : AppCompatActivity() {
         targetCard.addView(UiHelpers.space(this, heightDp = 3))
         targetCard.addView(timerTargetMeta)
 
-        // Focus Timer Card
         val timerCard = UiHelpers.makeCard(this, padDp = 16)
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -458,14 +579,10 @@ class MainActivity : AppCompatActivity() {
         }
         modeUpBtn = UiHelpers.makeButton(this, "Stopwatch", R.drawable.bg_pill, compact = true) {
             timerService?.setMode("up")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
         modeDownBtn = UiHelpers.makeButton(this, "Countdown", R.drawable.bg_pill, compact = true) {
             timerService?.setMode("down")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
         modeRow.addView(modeUpBtn)
         modeRow.addView(modeDownBtn)
 
@@ -476,9 +593,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = UiHelpers.dp(this@MainActivity, 10)
-            }
+            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 10) }
         }
         listOf(15, 25, 30, 45, 60).forEach { m ->
             val btn = UiHelpers.makeButton(this, "${m}m", R.drawable.bg_btn_secondary, compact = true) {
@@ -492,15 +607,12 @@ class MainActivity : AppCompatActivity() {
             countdownPresetRow.addView(btn)
         }
         customPresetBtn = UiHelpers.makeButton(this, "Custom", R.drawable.bg_btn_secondary, compact = true) {
-            UiHelpers.showCustomMinutesDialog(this, latestTimer.limitMin) { mins ->
+            Dialogs.showCustomMinutesDialog(this, latestTimer.limitMin) { mins ->
                 timerService?.setLimitMinutes(mins)
             }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f)
-        }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f) }
         countdownPresetRow.addView(customPresetBtn)
 
-        // Ring + Clock Overlay
         val ringSize = UiHelpers.dp(this, 224)
         val ringFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ringSize, ringSize).apply {
@@ -510,18 +622,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
         timerRing = TimerRingView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         val ringCenter = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         timerStateHint = UiHelpers.makeLabel(this, "READY", sizeSp = 11f, colorRes = R.color.ink_muted, bold = true).apply {
             gravity = Gravity.CENTER
@@ -536,10 +642,7 @@ class MainActivity : AppCompatActivity() {
         ringFrame.addView(timerRing)
         ringFrame.addView(ringCenter)
 
-        // Control rows
-        val primaryControls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
+        val primaryControls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         timerToggleBtn = UiHelpers.makeButton(this, "Start Focus", R.drawable.bg_btn_primary) {
             handleToggleTimer()
         }.apply {
@@ -549,9 +652,7 @@ class MainActivity : AppCompatActivity() {
         }
         timerResetBtn = UiHelpers.makeButton(this, "Reset", R.drawable.bg_btn_secondary) {
             timerService?.reset()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
         primaryControls.addView(timerToggleBtn)
         primaryControls.addView(timerResetBtn)
 
@@ -560,15 +661,11 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = UiHelpers.dp(this@MainActivity, 8)
-            }
+            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 8) }
         }
         timerSaveBtn = UiHelpers.makeButton(this, "Save Session", R.drawable.bg_btn_success) {
             saveTimerSession(markSolved = false)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
         timerSaveSolvedBtn = UiHelpers.makeButton(this, "Save & Solved", R.drawable.bg_btn_primary) {
             saveTimerSession(markSolved = true)
         }.apply {
@@ -586,7 +683,6 @@ class MainActivity : AppCompatActivity() {
         timerCard.addView(primaryControls)
         timerCard.addView(saveControls)
 
-        // Study Topics card
         val topicsCard = UiHelpers.makeCard(this, padDp = 14)
         val topicsHdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -596,18 +692,16 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val addTopicBtn = UiHelpers.makeButton(this, "+ New Topic", R.drawable.bg_btn_secondary, compact = true) {
-            UiHelpers.showNewTopicDialog(this) { name, cat, colHex ->
+            Dialogs.showNewTopicDialog(this) { name, cat, colHex ->
                 val created = db.createTopic(name, cat, colHex)
                 selectTimerTarget(KIND_TOPIC, created.id)
                 refreshTimerTopics()
-                triggerDriveAutoSync(force = true)
+                syncCoordinator.notifyLocalChange(fast = false)
             }
         }
         topicsHdr.addView(topicsTitle)
         topicsHdr.addView(addTopicBtn)
-        topicsListContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        topicsListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         topicsCard.addView(topicsHdr)
         topicsCard.addView(UiHelpers.space(this, heightDp = 10))
         topicsCard.addView(topicsListContainer)
@@ -689,8 +783,8 @@ class MainActivity : AppCompatActivity() {
         styleModeChip(modeUpBtn, !isDown)
         styleModeChip(modeDownBtn, isDown)
         countdownPresetRow.visibility = if (isDown) View.VISIBLE else View.GONE
-        presetBtns.forEach { (mins, btn) -> stylePresetChip(btn, snap.limitMin == mins) }
-        stylePresetChip(customPresetBtn, !presetBtns.containsKey(snap.limitMin))
+        presetBtns.forEach { (mins, btn) -> UiHelpers.styleChip(this, btn, snap.limitMin == mins) }
+        UiHelpers.styleChip(this, customPresetBtn, !presetBtns.containsKey(snap.limitMin))
 
         timerClockText.text = snap.clockText
         timerStateHint.text = when {
@@ -722,8 +816,7 @@ class MainActivity : AppCompatActivity() {
             if (snap.running) R.drawable.bg_btn_danger else R.drawable.bg_btn_primary,
         )
         timerResetBtn.alpha = if (snap.totalMs > 0L || snap.running) 1f else 0.55f
-        val canSaveTime = snap.totalMs >= 30_000L
-        timerSaveBtn.alpha = if (canSaveTime) 1f else 0.55f
+        timerSaveBtn.alpha = if (snap.totalMs >= 30_000L) 1f else 0.55f
 
         val targetKey = "${snap.kind}:${snap.key}"
         if (targetKey != lastRenderedTargetKey) {
@@ -737,21 +830,6 @@ class MainActivity : AppCompatActivity() {
         v.background = GradientDrawable().apply {
             cornerRadius = UiHelpers.dp(this@MainActivity, 9).toFloat()
             setColor(if (selected) UiHelpers.c(this@MainActivity, R.color.primary) else Color.TRANSPARENT)
-        }
-    }
-
-    private fun stylePresetChip(v: TextView, selected: Boolean) {
-        v.setTextColor(UiHelpers.c(this, if (selected) R.color.ink else R.color.ink_secondary))
-        v.background = GradientDrawable().apply {
-            cornerRadius = UiHelpers.dp(this@MainActivity, 8).toFloat()
-            setColor(
-                if (selected) UiHelpers.c(this@MainActivity, R.color.primary)
-                else UiHelpers.c(this@MainActivity, R.color.surface2),
-            )
-            setStroke(
-                UiHelpers.dp(this@MainActivity, 1),
-                UiHelpers.c(this@MainActivity, if (selected) R.color.accent else R.color.border),
-            )
         }
     }
 
@@ -774,9 +852,7 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    bottomMargin = UiHelpers.dp(this@MainActivity, 7)
-                }
+                ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 7) }
                 background = GradientDrawable().apply {
                     cornerRadius = UiHelpers.dp(this@MainActivity, 10).toFloat()
                     setColor(UiHelpers.c(this@MainActivity, R.color.surface2))
@@ -804,10 +880,36 @@ class MainActivity : AppCompatActivity() {
                 colorRes = if (selected) R.color.accent else R.color.ink_secondary,
                 bold = true,
                 tabular = true,
-            )
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 8) }
+            }
+            val editBtn = UiHelpers.makeButton(this, "✎", R.drawable.bg_btn_secondary, compact = true) {
+                Dialogs.showEditTopicDialog(
+                    context = this,
+                    topic = t,
+                    onSave = { name, cat, colHex ->
+                        db.updateTopic(t.id, name, cat, colHex)
+                        timerService?.reloadFromDb()
+                        refreshTimerTopics()
+                        refreshTodayViews()
+                        syncCoordinator.notifyLocalChange(fast = false)
+                    },
+                    onDelete = {
+                        db.deleteTopic(t.id)
+                        timerService?.reloadFromDb()
+                        refreshTimerTopics()
+                        refreshTodayViews()
+                        syncCoordinator.notifyLocalChange(fast = false)
+                    },
+                )
+            }
             row.addView(dot)
             row.addView(textCol)
             row.addView(timePill)
+            row.addView(editBtn)
             topicsListContainer.addView(row)
         }
     }
@@ -824,23 +926,19 @@ class MainActivity : AppCompatActivity() {
             setPadding(p, p, p, UiHelpers.dp(this@MainActivity, 24))
         }
 
-        // KPI row
-        val kpiRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
+        // KPI Row 1: Studied Today & Problems Solved
+        val kpiRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val studiedCard = UiHelpers.makeCard(this, padDp = 14).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = UiHelpers.dp(this@MainActivity, 6)
             }
         }
-        todayStudiedVal = UiHelpers.makeLabel(this, "0m", sizeSp = 22f, bold = true, tabular = true)
-        todayGoalSub = UiHelpers.makeLabel(this, "Goal 2h", sizeSp = 12f, colorRes = R.color.ink_secondary, tabular = true)
+        todayStudiedVal = UiHelpers.makeLabel(this, "0m", sizeSp = 21f, bold = true, tabular = true)
+        todayGoalSub = UiHelpers.makeLabel(this, "Goal 2h", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true)
         todayGoalTrack = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                UiHelpers.dp(this@MainActivity, 6),
-            ).apply {
+            weightSum = 1f
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiHelpers.dp(this@MainActivity, 6)).apply {
                 topMargin = UiHelpers.dp(this@MainActivity, 8)
             }
             background = GradientDrawable().apply {
@@ -856,28 +954,81 @@ class MainActivity : AppCompatActivity() {
             }
         }
         todayGoalTrack.addView(todayGoalFill)
-        studiedCard.addView(UiHelpers.makeLabel(this, "STUDIED TODAY", sizeSp = 11f, colorRes = R.color.ink_muted, bold = true))
+        studiedCard.addView(UiHelpers.makeLabel(this, "STUDIED TODAY", sizeSp = 10.5f, colorRes = R.color.ink_muted, bold = true))
         studiedCard.addView(UiHelpers.space(this, heightDp = 4))
         studiedCard.addView(todayStudiedVal)
         studiedCard.addView(todayGoalSub)
         studiedCard.addView(todayGoalTrack)
 
-        val streakCard = UiHelpers.makeCard(this, padDp = 14).apply {
+        val solvedCard = UiHelpers.makeCard(this, padDp = 14).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = UiHelpers.dp(this@MainActivity, 6)
             }
         }
-        todayStreakVal = UiHelpers.makeLabel(this, "0d", sizeSp = 22f, bold = true, tabular = true)
-        todayStreakSub = UiHelpers.makeLabel(this, "Best 0d · 0 solved", sizeSp = 12f, colorRes = R.color.ink_secondary, tabular = true)
-        streakCard.addView(UiHelpers.makeLabel(this, "STUDY STREAK", sizeSp = 11f, colorRes = R.color.ink_muted, bold = true))
-        streakCard.addView(UiHelpers.space(this, heightDp = 4))
-        streakCard.addView(todayStreakVal)
-        streakCard.addView(todayStreakSub)
+        todaySolvedVal = UiHelpers.makeLabel(this, "0 / 2", sizeSp = 21f, bold = true, tabular = true)
+        todaySolvedSub = UiHelpers.makeLabel(this, "0 / 10 this week", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true)
+        todaySolvedTrack = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 1f
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiHelpers.dp(this@MainActivity, 6)).apply {
+                topMargin = UiHelpers.dp(this@MainActivity, 8)
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = UiHelpers.dp(this@MainActivity, 99).toFloat()
+                setColor(UiHelpers.c(this@MainActivity, R.color.surface2))
+            }
+        }
+        todaySolvedFill = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f)
+            background = GradientDrawable().apply {
+                cornerRadius = UiHelpers.dp(this@MainActivity, 99).toFloat()
+                setColor(UiHelpers.c(this@MainActivity, R.color.copper))
+            }
+        }
+        todaySolvedTrack.addView(todaySolvedFill)
+        solvedCard.addView(UiHelpers.makeLabel(this, "PROBLEMS SOLVED", sizeSp = 10.5f, colorRes = R.color.ink_muted, bold = true))
+        solvedCard.addView(UiHelpers.space(this, heightDp = 4))
+        solvedCard.addView(todaySolvedVal)
+        solvedCard.addView(todaySolvedSub)
+        solvedCard.addView(todaySolvedTrack)
 
-        kpiRow.addView(studiedCard)
-        kpiRow.addView(streakCard)
+        kpiRow1.addView(studiedCard)
+        kpiRow1.addView(solvedCard)
 
-        // Today Breakdown Card
+        // KPI Row 2: Streaks & Queue health
+        val kpiRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 10) }
+        }
+        val studyStreakCard = UiHelpers.makeCard(this, padDp = 12).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = UiHelpers.dp(this@MainActivity, 6)
+            }
+        }
+        todayStudyStreakVal = UiHelpers.makeLabel(this, "0d", sizeSp = 18f, bold = true, tabular = true)
+        todayStudyStreakSub = UiHelpers.makeLabel(this, "Best 0d", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true)
+        studyStreakCard.addView(UiHelpers.makeLabel(this, "STUDY STREAK", sizeSp = 10.5f, colorRes = R.color.ink_muted, bold = true))
+        studyStreakCard.addView(todayStudyStreakVal)
+        studyStreakCard.addView(todayStudyStreakSub)
+
+        val solveStreakCard = UiHelpers.makeCard(this, padDp = 12).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = UiHelpers.dp(this@MainActivity, 6)
+            }
+        }
+        todaySolveStreakVal = UiHelpers.makeLabel(this, "0d", sizeSp = 18f, bold = true, tabular = true)
+        todaySolveStreakSub = UiHelpers.makeLabel(this, "0 pending", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true)
+        solveStreakCard.addView(UiHelpers.makeLabel(this, "SOLVE STREAK", sizeSp = 10.5f, colorRes = R.color.ink_muted, bold = true))
+        solveStreakCard.addView(todaySolveStreakVal)
+        solveStreakCard.addView(todaySolveStreakSub)
+
+        kpiRow2.addView(studyStreakCard)
+        kpiRow2.addView(solveStreakCard)
+
+        // Breakdown card
         val breakdownCard = UiHelpers.makeCard(this, padDp = 14)
         val bHdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -887,7 +1038,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val logStudyBtn = UiHelpers.makeButton(this, "+ Log Study", R.drawable.bg_btn_primary, compact = true) {
-            UiHelpers.showLogStudyDialog(
+            Dialogs.showLogStudyDialog(
                 this,
                 db.listStudyTopics(),
                 db.listProblems(),
@@ -905,20 +1056,18 @@ class MainActivity : AppCompatActivity() {
                 )
                 refreshAllDataViews()
                 timerService?.reloadFromDb()
-                triggerDriveAutoSync(force = true)
+                syncCoordinator.notifyLocalChange(fast = false)
                 UiHelpers.toast(this, "Logged ${TimeFmt.formatDuration(mins)}")
             }
         }
         bHdr.addView(bTitle)
         bHdr.addView(logStudyBtn)
-        breakdownContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        breakdownContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         breakdownCard.addView(bHdr)
         breakdownCard.addView(UiHelpers.space(this, heightDp = 10))
         breakdownCard.addView(breakdownContainer)
 
-        // 7-day stacked chart Card
+        // 7-Day chart card
         val chartCard = UiHelpers.makeCard(this, padDp = 14)
         val chartHdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -927,15 +1076,11 @@ class MainActivity : AppCompatActivity() {
         val chartTitle = UiHelpers.makeLabel(this, "Last 7 Days", sizeSp = 15f, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val legendCfDot = UiHelpers.makeDot(this, UiHelpers.c(this, R.color.copper), sizeDp = 8)
-        val legendCfTxt = UiHelpers.makeLabel(this, " CF  ", sizeSp = 11f, colorRes = R.color.ink_secondary)
-        val legendStudyDot = UiHelpers.makeDot(this, UiHelpers.c(this, R.color.accent), sizeDp = 8)
-        val legendStudyTxt = UiHelpers.makeLabel(this, " Study", sizeSp = 11f, colorRes = R.color.ink_secondary)
         chartHdr.addView(chartTitle)
-        chartHdr.addView(legendCfDot)
-        chartHdr.addView(legendCfTxt)
-        chartHdr.addView(legendStudyDot)
-        chartHdr.addView(legendStudyTxt)
+        chartHdr.addView(UiHelpers.makeDot(this, UiHelpers.c(this, R.color.copper), sizeDp = 8))
+        chartHdr.addView(UiHelpers.makeLabel(this, " CF  ", sizeSp = 11f, colorRes = R.color.ink_secondary))
+        chartHdr.addView(UiHelpers.makeDot(this, UiHelpers.c(this, R.color.accent), sizeDp = 8))
+        chartHdr.addView(UiHelpers.makeLabel(this, " Study", sizeSp = 11f, colorRes = R.color.ink_secondary))
 
         sevenDayChart = SevenDayChartView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -947,16 +1092,15 @@ class MainActivity : AppCompatActivity() {
         chartCard.addView(UiHelpers.space(this, heightDp = 8))
         chartCard.addView(sevenDayChart)
 
-        // Recent sessions Card
+        // Recent Sessions card
         val sessionsCard = UiHelpers.makeCard(this, padDp = 14)
         sessionsCard.addView(UiHelpers.makeLabel(this, "Recent Sessions", sizeSp = 15f, bold = true))
         sessionsCard.addView(UiHelpers.space(this, heightDp = 10))
-        sessionsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        sessionsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         sessionsCard.addView(sessionsContainer)
 
-        col.addView(kpiRow)
+        col.addView(kpiRow1)
+        col.addView(kpiRow2)
         col.addView(UiHelpers.space(this, heightDp = 12))
         col.addView(breakdownCard)
         col.addView(UiHelpers.space(this, heightDp = 12))
@@ -970,16 +1114,24 @@ class MainActivity : AppCompatActivity() {
     private fun refreshTodayViews() {
         val stats = db.computeStats()
         todayStudiedVal.text = TimeFmt.formatDuration(stats.studiedTodayMin)
-        val goal = stats.goalStudyMin.coerceAtLeast(15)
-        val pct = ((stats.studiedTodayMin.toFloat() / goal.toFloat()) * 100f).toInt().coerceIn(0, 999)
-        todayGoalSub.text = "Goal ${TimeFmt.formatDuration(goal)} ($pct%)"
-        val fillFrac = (stats.studiedTodayMin.toFloat() / goal.toFloat()).coerceIn(0f, 1f)
-        (todayGoalFill.layoutParams as LinearLayout.LayoutParams).weight = fillFrac
-        todayGoalTrack.weightSum = 1f
+        val goalMin = stats.goalStudyMin.coerceAtLeast(15)
+        val studyPct = ((stats.studiedTodayMin.toFloat() / goalMin.toFloat()) * 100f).toInt().coerceIn(0, 999)
+        todayGoalSub.text = "Goal ${TimeFmt.formatDuration(goalMin)} ($studyPct%)"
+        (todayGoalFill.layoutParams as LinearLayout.LayoutParams).weight =
+            (stats.studiedTodayMin.toFloat() / goalMin.toFloat()).coerceIn(0f, 1f)
         todayGoalFill.requestLayout()
 
-        todayStreakVal.text = "${stats.studyStreak}d"
-        todayStreakSub.text = "Best ${stats.bestStudyStreak}d · ${stats.solvedToday} solved"
+        todaySolvedVal.text = "${stats.solvedToday} / ${stats.goalDay}"
+        todaySolvedSub.text = "${stats.solvedWeek} / ${stats.goalWeek} this week"
+        (todaySolvedFill.layoutParams as LinearLayout.LayoutParams).weight =
+            (stats.solvedToday.toFloat() / stats.goalDay.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        todaySolvedFill.requestLayout()
+
+        todayStudyStreakVal.text = "${stats.studyStreak}d"
+        todayStudyStreakSub.text = "Best ${stats.bestStudyStreak}d · ${TimeFmt.formatDuration(stats.studiedWeekMin)} wk"
+        todaySolveStreakVal.text = "${stats.solveStreak}d"
+        val dueSummary = stats.dueTodayCount + stats.overdueCount
+        todaySolveStreakSub.text = "${stats.pendingCount} pending · $dueSummary due"
 
         breakdownContainer.removeAllViews()
         if (stats.todayBreakdown.isEmpty()) {
@@ -994,9 +1146,7 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        bottomMargin = UiHelpers.dp(this@MainActivity, 9)
-                    }
+                    ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 9) }
                 }
                 val top = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -1025,9 +1175,7 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         UiHelpers.dp(this@MainActivity, 5),
-                    ).apply {
-                        topMargin = UiHelpers.dp(this@MainActivity, 4)
-                    }
+                    ).apply { topMargin = UiHelpers.dp(this@MainActivity, 4) }
                     background = GradientDrawable().apply {
                         cornerRadius = UiHelpers.dp(this@MainActivity, 99).toFloat()
                         setColor(UiHelpers.c(this@MainActivity, R.color.surface2))
@@ -1065,9 +1213,7 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        bottomMargin = UiHelpers.dp(this@MainActivity, 7)
-                    }
+                    ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 7) }
                     setBackgroundResource(R.drawable.bg_surface2)
                 }
                 val dot = UiHelpers.makeDot(this, parseHexColorOrDefault(s.color), sizeDp = 9)
@@ -1093,9 +1239,7 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        marginEnd = UiHelpers.dp(this@MainActivity, 8)
-                    }
+                    ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 8) }
                 }
                 val confirming = pendingDeleteSessionId == s.clientId
                 val delBtn = UiHelpers.makeButton(
@@ -1110,7 +1254,7 @@ class MainActivity : AppCompatActivity() {
                         db.deleteStudySession(s.clientId)
                         refreshAllDataViews()
                         timerService?.reloadFromDb()
-                        triggerDriveAutoSync(force = true)
+                        syncCoordinator.notifyLocalChange(fast = false)
                     } else {
                         pendingDeleteSessionId = s.clientId
                         mainHandler.removeCallbacks(clearDeleteConfirm)
@@ -1138,7 +1282,99 @@ class MainActivity : AppCompatActivity() {
             setPadding(p, p, p, UiHelpers.dp(this@MainActivity, 8))
         }
 
-        val searchInput = UiHelpers.makeInput(this, "Search problem, index, contest...")
+        // Quick CF setup banner shown when no handle is configured
+        queueQuickSetupCard = UiHelpers.makeCard(this, padDp = 12).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 10) }
+        }
+        queueQuickHandleInput = UiHelpers.makeInput(this, "Codeforces handle (e.g. tourist)")
+        val quickFetchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 8) }
+        }
+        queueQuickHandleInput.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply {
+            marginEnd = UiHelpers.dp(this@MainActivity, 8)
+        }
+        val fetchBtn = UiHelpers.makeButton(this, "Fetch Problems", R.drawable.bg_btn_primary, compact = true) {
+            val h = queueQuickHandleInput.text.toString().trim()
+            if (h.isEmpty()) {
+                UiHelpers.toast(this, "Enter your Codeforces handle")
+            } else {
+                val cur = db.getSettings()
+                db.saveSettings(cur.copy(handle = h))
+                syncCoordinator.notifyLocalChange(fast = false)
+                onSyncCodeforcesNow()
+            }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
+        quickFetchRow.addView(queueQuickHandleInput)
+        quickFetchRow.addView(fetchBtn)
+        queueQuickSetupCard.addView(UiHelpers.makeLabel(this, "Standalone Codeforces Setup", sizeSp = 14f, bold = true))
+        queueQuickSetupCard.addView(
+            UiHelpers.makeLabel(
+                this,
+                "Enter your handle to sync problems & deadlines directly on your phone (or configure full filters in Settings).",
+                sizeSp = 12f,
+                colorRes = R.color.ink_secondary,
+            ),
+        )
+        queueQuickSetupCard.addView(quickFetchRow)
+
+        // Action row: Sync CF, + Add, Replan
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 10) }
+        }
+        queueSyncCfBtn = UiHelpers.makeButton(this, "↻ Sync CF", R.drawable.bg_btn_primary, compact = true) {
+            if (db.getSettings().handle.isBlank()) {
+                selectTab(Tab.SETTINGS)
+                UiHelpers.toast(this, "Set your Codeforces handle first")
+            } else {
+                onSyncCodeforcesNow()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply {
+                marginEnd = UiHelpers.dp(this@MainActivity, 7)
+            }
+        }
+        val addProbBtn = UiHelpers.makeButton(this, "+ Add", R.drawable.bg_btn_secondary, compact = true) {
+            Dialogs.showAddProblemDialog(this) { raw, deadline, notes ->
+                lifecycleScope.launch {
+                    val res = runCatching { cfSync.addProblemByInput(raw, notes, deadline) }
+                    if (res.isSuccess) {
+                        val added = res.getOrThrow()
+                        refreshAllDataViews()
+                        syncCoordinator.notifyLocalChange(fast = false)
+                        UiHelpers.toast(this@MainActivity, "Added ${added.key}")
+                    } else {
+                        UiHelpers.toast(this@MainActivity, res.exceptionOrNull()?.message ?: "Unable to add problem")
+                    }
+                }
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+                marginEnd = UiHelpers.dp(this@MainActivity, 7)
+            }
+        }
+        val replanBtn = UiHelpers.makeButton(this, "Replan", R.drawable.bg_btn_secondary, compact = true) {
+            onReplanDeadlines(ProblemPlanner.ScheduleMode.ALL)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+        }
+        actionsRow.addView(queueSyncCfBtn)
+        actionsRow.addView(addProbBtn)
+        actionsRow.addView(replanBtn)
+
+        val searchInput = UiHelpers.makeInput(this, "Search key, problem, contest...")
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -1161,8 +1397,9 @@ class MainActivity : AppCompatActivity() {
         }
         listOf(
             QueueFilter.PENDING to "Pending",
-            QueueFilter.ALL to "All",
+            QueueFilter.DUE to "Due",
             QueueFilter.SOLVED to "Solved",
+            QueueFilter.ALL to "All",
         ).forEach { (flt, title) ->
             val btn = UiHelpers.makeButton(this, title, R.drawable.bg_btn_secondary, compact = true) {
                 queueFilter = flt
@@ -1171,19 +1408,27 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    marginEnd = UiHelpers.dp(this@MainActivity, 7)
-                }
+                ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 5) }
             }
             queueFilterBtns[flt] = btn
             filterRow.addView(btn)
         }
         val spacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
-        queueCountBadge = UiHelpers.makeLabel(this, "0", sizeSp = 12f, colorRes = R.color.ink_secondary, tabular = true)
+        queueCountBadge = UiHelpers.makeLabel(this, "0", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 6) }
+        }
+        queueSortBtn = UiHelpers.makeButton(this, "Sort ▾", R.drawable.bg_btn_secondary, compact = true) {
+            showSortPopup()
+        }
         filterRow.addView(spacer)
         filterRow.addView(queueCountBadge)
+        filterRow.addView(queueSortBtn)
 
         problemAdapter = ProblemAdapter(
+            onOpenDetail = { p -> openProblemDetail(p) },
             onCycleStatus = { p, anchor -> showStatusPopup(p, anchor) },
             onStartTimer = { p -> selectTimerTarget(KIND_PROBLEM, p.key) },
             onOpenBrowser = { p ->
@@ -1197,7 +1442,7 @@ class MainActivity : AppCompatActivity() {
         }
         queueEmptyText = UiHelpers.makeLabel(
             this,
-            "No Codeforces problems in this view yet.\nConnect Google Drive or LAN Remote in the Sync tab to pull your Desktop queue.",
+            "No Codeforces problems match this filter.\nTap ↻ Sync CF, + Add, or connect Sync to pull problems.",
             sizeSp = 13f,
             colorRes = R.color.ink_muted,
         ).apply {
@@ -1207,6 +1452,8 @@ class MainActivity : AppCompatActivity() {
             setPadding(pad, pad, pad, pad)
         }
 
+        root.addView(queueQuickSetupCard)
+        root.addView(actionsRow)
         root.addView(searchInput)
         root.addView(filterRow)
         root.addView(queueEmptyText)
@@ -1214,28 +1461,76 @@ class MainActivity : AppCompatActivity() {
         return root
     }
 
+    private fun openProblemDetail(p: Problem) {
+        Dialogs.showProblemDetailDialog(
+            context = this,
+            problem = p,
+            onSave = { notes, deadline, status ->
+                db.updateProblemDetails(p.key, notes, deadline, status)
+                timerService?.reloadFromDb()
+                refreshAllDataViews()
+                syncCoordinator.notifyLocalChange(fast = false)
+                UiHelpers.toast(this, "Updated ${p.key}")
+            },
+            onStartTimer = { selectTimerTarget(KIND_PROBLEM, p.key) },
+            onOpenCf = { UiHelpers.openExternalUrl(this, p.problemUrl.ifEmpty { cfProblemUrl(p.contestId, p.index) }) },
+            onDelete = {
+                db.deleteProblem(p.key)
+                timerService?.reloadFromDb()
+                refreshAllDataViews()
+                syncCoordinator.notifyLocalChange(fast = false)
+                UiHelpers.toast(this, "Deleted ${p.key}")
+            },
+        )
+    }
+
     private fun showStatusPopup(problem: Problem, anchor: View) {
         val menu = PopupMenu(this, anchor)
         val statuses = listOf(STATUS_TODO, STATUS_DOING, STATUS_SOLVED, STATUS_SKIPPED)
         statuses.forEachIndexed { i, s -> menu.menu.add(0, i, i, s) }
         menu.setOnMenuItemClickListener { item ->
-            val chosen = statuses[item.itemId]
-            db.updateProblemStatus(problem.key, chosen)
+            db.updateProblemStatus(problem.key, statuses[item.itemId])
             refreshQueueList()
             refreshTodayViews()
-            triggerDriveAutoSync(force = true)
+            syncCoordinator.notifyLocalChange(fast = false)
+            true
+        }
+        menu.show()
+    }
+
+    private fun showSortPopup() {
+        val opts = listOf(
+            SORT_PRIORITY to "Priority",
+            SORT_DEADLINE to "Deadline",
+            SORT_RATING_ASC to "Rating ↑",
+            SORT_RATING_DESC to "Rating ↓",
+            SORT_NEWEST to "Newest Contest",
+        )
+        val menu = PopupMenu(this, queueSortBtn)
+        opts.forEachIndexed { i, (_, label) -> menu.menu.add(0, i, i, label) }
+        menu.setOnMenuItemClickListener { item ->
+            queueSort = opts[item.itemId].first
+            refreshQueueList()
             true
         }
         menu.show()
     }
 
     private fun refreshQueueList() {
-        queueFilterBtns.forEach { (flt, btn) -> stylePresetChip(btn, flt == queueFilter) }
-        val all = db.listProblems()
+        val cfg = db.getSettings()
+        queueQuickSetupCard.visibility = if (cfg.handle.isBlank()) View.VISIBLE else View.GONE
+        queueSyncCfBtn.isEnabled = !cfSyncBusy
+        queueSyncCfBtn.text = if (cfSyncBusy) "Syncing…" else "↻ Sync CF"
+        queueFilterBtns.forEach { (flt, btn) -> UiHelpers.styleChip(this, btn, flt == queueFilter) }
+
+        val all = db.listProblems(queueSort)
+        val todayStr = LocalDate.now().toString()
         val q = queueQuery.lowercase()
         val filtered = all.filter { p ->
+            val isPending = p.status == STATUS_TODO || p.status == STATUS_DOING
             val matchesTab = when (queueFilter) {
-                QueueFilter.PENDING -> p.status == STATUS_TODO || p.status == STATUS_DOING
+                QueueFilter.PENDING -> isPending
+                QueueFilter.DUE -> isPending && p.deadline.isNotEmpty() && p.deadline <= todayStr
                 QueueFilter.SOLVED -> p.status == STATUS_SOLVED
                 QueueFilter.ALL -> true
             }
@@ -1247,340 +1542,205 @@ class MainActivity : AppCompatActivity() {
             matchesTab && matchesQuery
         }
         problemAdapter.submitList(filtered)
-        queueCountBadge.text = "${filtered.size} shown"
+        queueCountBadge.text = "${filtered.size}"
         val isEmpty = filtered.isEmpty()
         queueEmptyText.visibility = if (isEmpty) View.VISIBLE else View.GONE
         queueRecycler.visibility = if (isEmpty) View.GONE else View.VISIBLE
     }
 
     // -------------------------------------------------------------------------
-    // Sync Tab
+    // SyncTabView.Callbacks & Cloud/LAN Actions
     // -------------------------------------------------------------------------
 
-    private fun buildSyncTab(): View {
-        val scroll = ScrollView(this)
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val p = UiHelpers.dp(this@MainActivity, 14)
-            setPadding(p, p, p, UiHelpers.dp(this@MainActivity, 24))
-        }
-
-        // Card 1: Google Drive Cloud Sync (Recommended)
-        val driveCard = UiHelpers.makeCard(this, padDp = 15)
-        val dHdr = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val dTitle = UiHelpers.makeLabel(this, "Google Drive Sync", sizeSp = 16f, bold = true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        driveStatusBadge = UiHelpers.makePill(
-            this,
-            "Disconnected",
-            Color.argb(40, 125, 139, 158),
-            UiHelpers.c(this, R.color.ink_secondary),
-        )
-        dHdr.addView(dTitle)
-        dHdr.addView(driveStatusBadge)
-
-        driveAccountText = UiHelpers.makeLabel(
-            this,
-            "Syncs directly to your own private Google Drive App Data folder (zero backend).",
-            sizeSp = 12.5f,
-            colorRes = R.color.ink_secondary,
-        )
-        driveSummaryText = UiHelpers.makeLabel(this, "", sizeSp = 12f, colorRes = R.color.ink_muted)
-
-        val dBtnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        driveConnectBtn = UiHelpers.makeButton(this, "Sign in with Google Drive", R.drawable.bg_btn_primary) {
-            connectGoogleDrive()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        driveSyncNowBtn = UiHelpers.makeButton(this, "Sync Now", R.drawable.bg_btn_primary) {
-            runDriveSync(pollOnly = false)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = UiHelpers.dp(this@MainActivity, 8)
-            }
-        }
-        driveDisconnectBtn = UiHelpers.makeButton(this, "Disconnect", R.drawable.bg_btn_secondary) {
-            cloudSync.disconnectGoogleDrive()
-            refreshSyncViews()
-            UiHelpers.toast(this, "Disconnected Google Drive")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
-        }
-        dBtnRow.addView(driveConnectBtn)
-        dBtnRow.addView(driveSyncNowBtn)
-        dBtnRow.addView(driveDisconnectBtn)
-
-        driveOauthToggleBtn = UiHelpers.makeButton(this, "OAuth Client Settings", R.drawable.bg_btn_secondary, compact = true) {
-            showOauthFields = !showOauthFields
-            driveOauthFieldsBox.visibility = if (showOauthFields) View.VISIBLE else View.GONE
-        }
-
-        driveOauthFieldsBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        val authStatus = cloudSync.getStatus()
-        clientIdInput = UiHelpers.makeInput(this, "Google OAuth Client ID (Desktop app)", authStatus.clientId)
-        clientSecretInput = UiHelpers.makeInput(
-            this,
-            "Client Secret (optional for Desktop PKCE)",
-            "",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
-        )
-        val oauthHint = UiHelpers.makeLabel(
-            this,
-            "Use the same Google Cloud 'Desktop app' Client ID on Desktop & Android so both share one private copperlit-sync.json file.",
-            sizeSp = 11.5f,
-            colorRes = R.color.ink_muted,
-        )
-        val openConsoleBtn = UiHelpers.makeButton(
-            this,
-            "Open Google Cloud Credentials ↗",
-            R.drawable.bg_btn_secondary,
-            compact = true,
-        ) {
-            UiHelpers.openExternalUrl(this, "https://console.cloud.google.com/apis/credentials")
-        }
-        driveOauthFieldsBox.addView(UiHelpers.space(this, heightDp = 10))
-        driveOauthFieldsBox.addView(clientIdInput)
-        driveOauthFieldsBox.addView(UiHelpers.space(this, heightDp = 8))
-        driveOauthFieldsBox.addView(clientSecretInput)
-        driveOauthFieldsBox.addView(UiHelpers.space(this, heightDp = 6))
-        driveOauthFieldsBox.addView(oauthHint)
-        driveOauthFieldsBox.addView(UiHelpers.space(this, heightDp = 8))
-        driveOauthFieldsBox.addView(openConsoleBtn)
-
-        driveCard.addView(dHdr)
-        driveCard.addView(UiHelpers.space(this, heightDp = 6))
-        driveCard.addView(driveAccountText)
-        driveCard.addView(UiHelpers.space(this, heightDp = 4))
-        driveCard.addView(driveSummaryText)
-        driveCard.addView(UiHelpers.space(this, heightDp = 12))
-        driveCard.addView(dBtnRow)
-        driveCard.addView(UiHelpers.space(this, heightDp = 8))
-        driveCard.addView(driveOauthToggleBtn)
-        driveCard.addView(driveOauthFieldsBox)
-
-        // Card 2: LAN Live PC Remote
-        val lanCard = UiHelpers.makeCard(this, padDp = 15)
-        lanCard.addView(UiHelpers.makeLabel(this, "LAN Live PC Remote", sizeSp = 16f, bold = true))
-        lanCard.addView(UiHelpers.space(this, heightDp = 4))
-        lanCard.addView(
-            UiHelpers.makeLabel(
-                this,
-                "Optional instant sync over Wi-Fi or Tailscale with Desktop Phone Remote.",
-                sizeSp = 12f,
-                colorRes = R.color.ink_secondary,
-            ),
-        )
-        lanUrlInput = UiHelpers.makeInput(this, "PC URL (e.g. http://192.168.1.25:18421)", lanClient.getUrl())
-        lanTokenInput = UiHelpers.makeInput(this, "12-char Pairing Token", lanClient.getToken())
-        lanStatusText = UiHelpers.makeLabel(this, "", sizeSp = 12f, colorRes = R.color.ink_muted)
-
-        val lanBtnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val lanSyncBtn = UiHelpers.makeButton(this, "Sync with PC", R.drawable.bg_btn_primary) {
-            lanClient.saveConfig(lanUrlInput.text.toString(), lanTokenInput.text.toString())
-            syncWithLan()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply {
-                marginEnd = UiHelpers.dp(this@MainActivity, 8)
-            }
-        }
-        val lanClearBtn = UiHelpers.makeButton(this, "Clear", R.drawable.bg_btn_secondary) {
-            lanClient.clearConfig()
-            lanUrlInput.setText("")
-            lanTokenInput.setText("")
-            lanStatusText.text = "Cleared LAN settings"
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
-        }
-        lanBtnRow.addView(lanSyncBtn)
-        lanBtnRow.addView(lanClearBtn)
-
-        lanCard.addView(UiHelpers.space(this, heightDp = 10))
-        lanCard.addView(lanUrlInput)
-        lanCard.addView(UiHelpers.space(this, heightDp = 8))
-        lanCard.addView(lanTokenInput)
-        lanCard.addView(UiHelpers.space(this, heightDp = 10))
-        lanCard.addView(lanBtnRow)
-        lanCard.addView(UiHelpers.space(this, heightDp = 6))
-        lanCard.addView(lanStatusText)
-
-        // Card 3: Preferences & Backup
-        val prefsCard = UiHelpers.makeCard(this, padDp = 15)
-        prefsCard.addView(UiHelpers.makeLabel(this, "Goal, Sound & Backup", sizeSp = 16f, bold = true))
-        prefsCard.addView(UiHelpers.space(this, heightDp = 10))
-
-        val goalRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val goalLabel = UiHelpers.makeLabel(this, "Daily Study Goal", sizeSp = 13.5f, bold = true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val goalMinus = UiHelpers.makeButton(this, "-15m", R.drawable.bg_btn_secondary, compact = true) {
-            adjustDailyGoal(-15)
-        }
-        goalMinutesText = UiHelpers.makeLabel(this, "2h", sizeSp = 13.5f, bold = true, tabular = true).apply {
-            gravity = Gravity.CENTER
-            val p = UiHelpers.dp(this@MainActivity, 12)
-            setPadding(p, 0, p, 0)
-        }
-        val goalPlus = UiHelpers.makeButton(this, "+15m", R.drawable.bg_btn_secondary, compact = true) {
-            adjustDailyGoal(15)
-        }
-        goalRow.addView(goalLabel)
-        goalRow.addView(goalMinus)
-        goalRow.addView(goalMinutesText)
-        goalRow.addView(goalPlus)
-
-        val soundRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = UiHelpers.dp(this@MainActivity, 12)
-                bottomMargin = UiHelpers.dp(this@MainActivity, 12)
-            }
-        }
-        val soundLbl = UiHelpers.makeLabel(this, "Countdown Alarm Sound", sizeSp = 13.5f, bold = true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        soundSwitch = Switch(this).apply {
-            isChecked = db.getMeta("sound_enabled") != "0"
-            setOnCheckedChangeListener { _, isChecked ->
-                db.setMeta("sound_enabled", if (isChecked) "1" else "0")
-            }
-        }
-        soundRow.addView(soundLbl)
-        soundRow.addView(soundSwitch)
-
-        val backupRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val exportBtn = UiHelpers.makeButton(this, "Export JSON", R.drawable.bg_btn_secondary) {
-            exportJsonLauncher.launch("copperlit-backup-${TimeFmt.todayLocalIso()}.json")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = UiHelpers.dp(this@MainActivity, 8)
-            }
-        }
-        val importBtn = UiHelpers.makeButton(this, "Import JSON", R.drawable.bg_btn_secondary) {
-            importJsonLauncher.launch(arrayOf("application/json", "*/*"))
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        backupRow.addView(exportBtn)
-        backupRow.addView(importBtn)
-
-        prefsCard.addView(goalRow)
-        prefsCard.addView(soundRow)
-        prefsCard.addView(backupRow)
-
-        col.addView(driveCard)
-        col.addView(UiHelpers.space(this, heightDp = 12))
-        col.addView(lanCard)
-        col.addView(UiHelpers.space(this, heightDp = 12))
-        col.addView(prefsCard)
-        scroll.addView(col)
-        return scroll
-    }
-
-    private fun adjustDailyGoal(deltaMin: Int) {
-        val cur = db.getSettings()
-        val next = (cur.goalStudyMin + deltaMin).coerceIn(15, 720)
-        db.saveSettings(cur.copy(goalStudyMin = next))
-        refreshSyncViews()
-        refreshTodayViews()
-        triggerDriveAutoSync(force = true)
-    }
-
-    private fun connectGoogleDrive() {
-        val cid = clientIdInput.text.toString().trim()
-        val csec = clientSecretInput.text.toString().trim()
-        driveConnectBtn.isEnabled = false
-        driveSummaryText.text = "Opening Google sign-in..."
+    override fun onSignInGooglePlay() {
+        syncTabView.setDriveStatusLine("Starting Google sign-in…")
         lifecycleScope.launch {
             val res = runCatching {
-                cloudSync.connectGoogleDrive(this@MainActivity, cid, csec)
+                when (val outcome = cloudSync.beginPlayServicesConnect(this@MainActivity)) {
+                    is PlayAuthOutcome.NeedsConsent -> {
+                        googleConsentLauncher.launch(IntentSenderRequest.Builder(outcome.pendingIntent).build())
+                        null
+                    }
+                    is PlayAuthOutcome.Token -> cloudSync.completePlayServicesConnect(outcome.accessToken)
+                }
             }
-            driveConnectBtn.isEnabled = true
-            if (res.isSuccess) {
-                showOauthFields = false
+            if (res.isFailure) {
+                val msg = res.exceptionOrNull()?.message ?: "Google Play sign-in unavailable on this build/device (use Custom OAuth below for unsigned dev builds)."
+                syncTabView.setDriveStatusLine(msg)
+                UiHelpers.toast(this@MainActivity, "Play Auth failed — check SHA-1 or use Custom OAuth")
+            } else if (res.getOrNull() != null) {
+                BackgroundSyncJobService.schedulePeriodic(applicationContext)
                 timerService?.reloadFromDb()
+                syncCoordinator.refreshBadge(syncing = false)
+                refreshAllDataViews()
+                UiHelpers.toast(this@MainActivity, "Google Drive connected")
+            }
+        }
+    }
+
+    override fun onSignInGoogleCustom(clientId: String, clientSecret: String) {
+        syncTabView.setDriveStatusLine("Opening browser sign-in…")
+        lifecycleScope.launch {
+            val res = runCatching {
+                cloudSync.connectGoogleDriveCustomOAuth(this@MainActivity, clientId, clientSecret)
+            }
+            if (res.isSuccess) {
+                BackgroundSyncJobService.schedulePeriodic(applicationContext)
+                timerService?.reloadFromDb()
+                syncCoordinator.refreshBadge(syncing = false)
                 refreshAllDataViews()
                 UiHelpers.toast(this@MainActivity, "Google Drive connected")
             } else {
-                val msg = res.exceptionOrNull()?.message ?: "Google sign-in failed"
-                driveSummaryText.text = msg
+                val msg = res.exceptionOrNull()?.message ?: "Custom OAuth failed"
+                syncTabView.setDriveStatusLine(msg)
                 UiHelpers.toast(this@MainActivity, msg)
             }
         }
     }
 
-    private fun triggerDriveAutoSync(force: Boolean) {
-        if (!cloudSync.getStatus().isConnected) return
-        val now = System.currentTimeMillis()
-        if (!force && now - lastAutoSyncAtMs < 20_000L) return
-        runDriveSync(pollOnly = !force, quiet = true)
+    override fun onSyncDriveNow() = runDriveSyncManual()
+
+    override fun onDisconnectDrive() {
+        cloudSync.disconnectGoogleDrive()
+        syncCoordinator.refreshBadge(syncing = false)
+        refreshSyncViews()
+        UiHelpers.toast(this, "Disconnected Google Drive")
     }
 
-    private fun runDriveSync(pollOnly: Boolean, quiet: Boolean = false) {
-        if (cloudSyncBusy) return
-        cloudSyncBusy = true
-        refreshSyncBadge("Syncing...", R.color.accent)
+    override fun onSaveAndSyncLan(url: String, token: String) {
+        lanClient.saveConfig(url, token)
+        runLanSyncManual()
+    }
+
+    override fun onToggleLanAutoSync(enabled: Boolean) {
+        lanClient.setAutoSyncEnabled(enabled)
+        syncCoordinator.refreshBadge(syncing = false)
+    }
+
+    override fun onClearLan() {
+        lanClient.clearConfig()
+        lanLastStatus = "Cleared LAN config"
+        syncCoordinator.refreshBadge(syncing = false)
+        refreshSyncViews()
+    }
+
+    private fun runDriveSyncManual() {
+        syncTabView.setDriveStatusLine("Syncing with Google Drive…")
         lifecycleScope.launch {
-            val res = runCatching { cloudSync.syncGoogleDrive(pollOnly = pollOnly) }
-            cloudSyncBusy = false
-            lastAutoSyncAtMs = System.currentTimeMillis()
+            val res = runCatching { syncCoordinator.syncDriveNow(pollOnly = false) }
             if (res.isSuccess) {
                 val out = res.getOrThrow()
-                if (!out.notModified && (out.pulledProblems > 0 || out.pulledTopics > 0 || out.pulledSessions > 0 || out.timerUpdated || out.deletedItems > 0)) {
-                    timerService?.reloadFromDb()
-                    refreshAllDataViews()
-                } else {
-                    refreshSyncViews()
-                }
-                if (!quiet) {
-                    UiHelpers.toast(this@MainActivity, out.summary)
-                }
+                syncTabView.setDriveStatusLine(out.summary)
+                UiHelpers.toast(this@MainActivity, out.summary)
             } else {
-                refreshSyncViews()
-                if (!quiet) {
-                    UiHelpers.toast(this@MainActivity, res.exceptionOrNull()?.message ?: "Sync failed")
-                }
+                val msg = res.exceptionOrNull()?.message ?: "Google Drive sync failed"
+                syncTabView.setDriveStatusLine(msg)
+                UiHelpers.toast(this@MainActivity, msg)
             }
         }
     }
 
-    private fun syncWithLan() {
-        lanStatusText.text = "Syncing with PC..."
+    private fun runLanSyncManual() {
+        lanLastStatus = "Syncing with PC…"
+        syncTabView.setLanStatusLine(lanLastStatus)
         lifecycleScope.launch {
-            val res = runCatching { lanClient.syncWithPc() }
+            val res = runCatching { syncCoordinator.syncLanNow() }
             if (res.isSuccess) {
-                val msg = res.getOrThrow()
-                lanStatusText.text = msg
-                timerService?.reloadFromDb()
-                refreshAllDataViews()
-                UiHelpers.toast(this@MainActivity, msg)
+                val out = res.getOrThrow()
+                lanLastStatus = out.summary
+                syncTabView.setLanStatusLine(out.summary)
+                UiHelpers.toast(this@MainActivity, out.summary)
             } else {
                 val err = res.exceptionOrNull()?.message ?: "LAN sync failed"
-                lanStatusText.text = err
+                lanLastStatus = err
+                syncTabView.setLanStatusLine(err)
                 UiHelpers.toast(this@MainActivity, err)
             }
         }
     }
+
+    // -------------------------------------------------------------------------
+    // SettingsTabView.Callbacks & Standalone Codeforces Actions
+    // -------------------------------------------------------------------------
+
+    override fun onSaveSettings(settings: SyncSettings, autoSyncOnLaunch: Boolean) {
+        db.saveSettings(settings)
+        db.setMeta("auto_sync_cf_launch", if (autoSyncOnLaunch) "1" else "0")
+        refreshAllDataViews()
+        syncCoordinator.notifyLocalChange(fast = false)
+        UiHelpers.toast(this, "Settings saved")
+    }
+
+    override fun onSyncCodeforcesNow() {
+        if (cfSyncBusy) return
+        cfSyncBusy = true
+        refreshQueueList()
+        refreshSettingsViews()
+        lifecycleScope.launch {
+            val res = runCatching {
+                cfSync.syncNow { _, msg ->
+                    mainHandler.post { settingsTabView.setCfProgress(msg) }
+                }
+            }
+            cfSyncBusy = false
+            if (res.isSuccess) {
+                val out = res.getOrThrow()
+                timerService?.reloadFromDb()
+                refreshAllDataViews()
+                syncCoordinator.notifyLocalChange(fast = false)
+                UiHelpers.toast(this@MainActivity, out.summary)
+            } else {
+                refreshQueueList()
+                refreshSettingsViews()
+                val err = res.exceptionOrNull()?.message ?: "Codeforces sync failed"
+                settingsTabView.setCfProgress(err)
+                UiHelpers.toast(this@MainActivity, err)
+            }
+        }
+    }
+
+    override fun onReplanDeadlines(mode: ProblemPlanner.ScheduleMode) {
+        val cfg = db.getSettings()
+        val count = db.scheduleDeadlines(cfg, cfg.shuffleSeed, mode)
+        refreshAllDataViews()
+        syncCoordinator.notifyLocalChange(fast = false)
+        UiHelpers.toast(this, if (count > 0) "Scheduled $count problem deadlines" else "Queue deadlines up to date")
+    }
+
+    override fun onReshuffleSeed() {
+        val cfg = db.getSettings()
+        val newSeed = UUID.randomUUID().toString().replace("-", "").take(10)
+        val next = cfg.copy(planOrder = PLAN_ORDER_RANDOM, shuffleSeed = newSeed)
+        db.saveSettings(next)
+        val count = db.scheduleDeadlines(next, newSeed, ProblemPlanner.ScheduleMode.ALL)
+        refreshAllDataViews()
+        syncCoordinator.notifyLocalChange(fast = false)
+        UiHelpers.toast(this, "Reshuffled order ($count deadlines updated)")
+    }
+
+    override fun onToggleSound(enabled: Boolean) {
+        db.setMeta("sound_enabled", if (enabled) "1" else "0")
+    }
+
+    override fun onExportJson() = exportJsonLauncher.launch("copperlit-backup-${TimeFmt.todayLocalIso()}.json")
+    override fun onImportJson() = importJsonLauncher.launch(arrayOf("application/json", "*/*"))
+    override fun onExportCsv() = exportCsvLauncher.launch("copperlit-problems-${TimeFmt.todayLocalIso()}.csv")
+    override fun onImportCsv() = importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*"))
+
+    private fun maybeAutoSyncCodeforcesOnLaunch() {
+        if (launchCfChecked || cfSyncBusy) return
+        val cfg = db.getSettings()
+        if (cfg.handle.isBlank()) return
+        if (db.getMeta("auto_sync_cf_launch") == "0") return
+        val lastAtMs = TimeFmt.parseInstantMs(db.getMeta("last_cf_sync_at")) ?: 0L
+        if (System.currentTimeMillis() - lastAtMs < 15 * 60_000L) return
+        launchCfChecked = true
+        onSyncCodeforcesNow()
+    }
+
+    // -------------------------------------------------------------------------
+    // View Refresh Helpers
+    // -------------------------------------------------------------------------
 
     private fun refreshSyncBadge(label: String, colorRes: Int) {
         val fg = UiHelpers.c(this, colorRes)
@@ -1592,53 +1752,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshSyncViews() {
-        val st = cloudSync.getStatus()
-        if (st.isConnected) {
-            refreshSyncBadge("Drive · Sync", R.color.green)
-            driveStatusBadge.text = "Connected"
-            val fg = UiHelpers.c(this, R.color.green)
-            driveStatusBadge.setTextColor(fg)
-            (driveStatusBadge.background as? GradientDrawable)?.setColor(
-                Color.argb(40, Color.red(fg), Color.green(fg), Color.blue(fg)),
-            )
-            driveAccountText.text = if (st.email.isNotEmpty()) {
-                "Signed in as ${st.email} (private App Data folder)"
-            } else {
-                "Connected to Google Drive App Data folder"
-            }
-            driveSummaryText.text = when {
-                st.lastError.isNotEmpty() -> "Last error: ${st.lastError}"
-                st.lastSyncAt.isNotEmpty() -> "Last sync ${st.lastSyncAt} · ${st.lastSyncSummary}"
-                else -> "Ready to sync"
-            }
-            driveConnectBtn.visibility = View.GONE
-            driveSyncNowBtn.visibility = View.VISIBLE
-            driveDisconnectBtn.visibility = View.VISIBLE
-        } else {
-            refreshSyncBadge("Cloud Off", R.color.ink_secondary)
-            driveStatusBadge.text = "Not Connected"
-            val fg = UiHelpers.c(this, R.color.ink_secondary)
-            driveStatusBadge.setTextColor(fg)
-            (driveStatusBadge.background as? GradientDrawable)?.setColor(
-                Color.argb(40, Color.red(fg), Color.green(fg), Color.blue(fg)),
-            )
-            driveAccountText.text = "Sync problems, timer & sessions across Desktop and Android using your own Google Drive."
-            driveSummaryText.text = st.lastError.ifEmpty {
-                if (GoogleAuth.hasBuiltinCredentials() || st.clientId.isNotEmpty()) {
-                    "OAuth Client ID ready — tap Sign in with Google Drive."
-                } else {
-                    "Paste your Google Cloud Desktop OAuth Client ID below, then sign in."
-                }
-            }
-            driveConnectBtn.visibility = View.VISIBLE
-            driveSyncNowBtn.visibility = View.GONE
-            driveDisconnectBtn.visibility = View.GONE
-        }
-        driveOauthFieldsBox.visibility = if (showOauthFields) View.VISIBLE else View.GONE
+        syncTabView.bind(
+            drive = cloudSync.getStatus(),
+            lanUrl = lanClient.getUrl(),
+            lanToken = lanClient.getToken(),
+            lanOnline = syncCoordinator.badge.value.lanOnline,
+            lanAuto = lanClient.getAutoSyncEnabled(),
+            lanLastStatus = lanLastStatus,
+        )
+    }
 
-        val settings = db.getSettings()
-        goalMinutesText.text = TimeFmt.formatDuration(settings.goalStudyMin)
-        soundSwitch.isChecked = db.getMeta("sound_enabled") != "0"
+    private fun refreshSettingsViews() {
+        settingsTabView.bind(
+            cfg = db.getSettings(),
+            lastCfAt = db.getMeta("last_cf_sync_at"),
+            lastCfSummary = db.getMeta("last_cf_sync_summary"),
+            autoSyncOnLaunch = db.getMeta("auto_sync_cf_launch") != "0",
+            soundEnabled = db.getMeta("sound_enabled") != "0",
+            cfBusy = cfSyncBusy,
+        )
     }
 
     private fun refreshAllDataViews() {
@@ -1647,5 +1779,6 @@ class MainActivity : AppCompatActivity() {
         refreshTodayViews()
         refreshQueueList()
         refreshSyncViews()
+        refreshSettingsViews()
     }
 }

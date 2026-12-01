@@ -1,4 +1,4 @@
-.PHONY: all build build-windows frontend test test-cross test-pwa sync-pwa check-pwa install uninstall clean test-android build-android build-android-release install-android
+.PHONY: all build build-windows frontend test test-cross test-pwa sync-pwa check-pwa install uninstall clean test-android build-android build-android-release bundle-android-release install-android
 
 BINARY := desktop/build/bin/copperlit
 WEBKIT_TAG := $(shell pkg-config --exists webkit2gtk-4.1 2>/dev/null && echo ",webkit2_41")
@@ -72,6 +72,9 @@ build-android:
 
 build-android-release:
 	cd android && $(ANDROID_ENV) ./gradlew assembleRelease
+
+bundle-android-release:
+	cd android && $(ANDROID_ENV) ./gradlew bundleRelease
 
 install-android: build-android-release
 	"$(ANDROID_HOME)/platform-tools/adb" install -r android/app/build/outputs/apk/release/app-release.apk

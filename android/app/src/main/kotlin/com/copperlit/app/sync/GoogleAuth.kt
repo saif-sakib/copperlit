@@ -1,11 +1,17 @@
 package com.copperlit.app.sync
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import com.copperlit.app.BuildConfig
+import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -23,8 +29,16 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+sealed class PlayAuthOutcome {
+    data class Token(val accessToken: String) : PlayAuthOutcome()
+    data class NeedsConsent(val pendingIntent: PendingIntent) : PlayAuthOutcome()
+}
 
 data class StoredDriveAuth(
+    val authMode: String = GoogleAuth.AUTH_MODE_PLAY_SERVICES,
     val accessToken: String = "",
     val refreshToken: String = "",
     val expiryMs: Long = 0L,
@@ -38,16 +52,21 @@ data class StoredDriveAuth(
     val lastError: String = "",
 ) {
     val isConnected: Boolean
-        get() = driveFileId.isNotEmpty() && (accessToken.isNotEmpty() || refreshToken.isNotEmpty())
+        get() = driveFileId.isNotEmpty() &&
+            (authMode == GoogleAuth.AUTH_MODE_PLAY_SERVICES || accessToken.isNotEmpty() || refreshToken.isNotEmpty())
 }
 
 class GoogleAuth(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("copperlit_cloud", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("copperlit_cloud", Context.MODE_PRIVATE)
 
     companion object {
+        const val AUTH_MODE_PLAY_SERVICES = "play_services"
+        const val AUTH_MODE_CUSTOM_OAUTH = "custom_oauth"
         const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
         private const val AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
         private const val TOKEN_URL = "https://oauth2.googleapis.com/token"
+        private const val KEY_MODE = "gdrive_auth_mode"
         private const val KEY_ACCESS = "gdrive_access_token"
         private const val KEY_REFRESH = "gdrive_refresh_token"
         private const val KEY_EXPIRY = "gdrive_expiry_ms"
@@ -81,6 +100,7 @@ class GoogleAuth(context: Context) {
 
     @Synchronized
     fun load(): StoredDriveAuth = StoredDriveAuth(
+        authMode = prefs.getString(KEY_MODE, AUTH_MODE_PLAY_SERVICES) ?: AUTH_MODE_PLAY_SERVICES,
         accessToken = prefs.getString(KEY_ACCESS, "") ?: "",
         refreshToken = prefs.getString(KEY_REFRESH, "") ?: "",
         expiryMs = prefs.getLong(KEY_EXPIRY, 0L),
@@ -97,6 +117,7 @@ class GoogleAuth(context: Context) {
     @Synchronized
     fun save(auth: StoredDriveAuth) {
         prefs.edit()
+            .putString(KEY_MODE, auth.authMode)
             .putString(KEY_ACCESS, auth.accessToken)
             .putString(KEY_REFRESH, auth.refreshToken)
             .putLong(KEY_EXPIRY, auth.expiryMs)
@@ -114,6 +135,7 @@ class GoogleAuth(context: Context) {
     @Synchronized
     fun clearSessionKeepClient() {
         prefs.edit()
+            .remove(KEY_MODE)
             .remove(KEY_ACCESS)
             .remove(KEY_REFRESH)
             .remove(KEY_EXPIRY)
@@ -124,6 +146,46 @@ class GoogleAuth(context: Context) {
             .remove(KEY_SYNC_SUM)
             .remove(KEY_SYNC_ERR)
             .apply()
+    }
+
+    suspend fun requestPlayServicesAuthorization(context: Context = appContext): PlayAuthOutcome {
+        val req = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(DRIVE_SCOPE)))
+            .build()
+        val task = Identity.getAuthorizationClient(context).authorize(req)
+        val res = suspendCancellableCoroutine { cont ->
+            task.addOnSuccessListener { result -> cont.resume(result) }
+            task.addOnFailureListener { err -> cont.resumeWithException(err) }
+        }
+        return if (res.hasResolution()) {
+            val pi = res.pendingIntent ?: error("Google Play Services did not return a consent screen")
+            PlayAuthOutcome.NeedsConsent(pi)
+        } else {
+            val tok = res.accessToken?.trim().orEmpty()
+            require(tok.isNotEmpty()) { "Google authorization returned no access token" }
+            PlayAuthOutcome.Token(tok)
+        }
+    }
+
+    fun extractTokenFromIntent(context: Context, data: Intent?): String {
+        val nonNull = data ?: throw IllegalStateException("Google authorization was cancelled")
+        val res = Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(nonNull)
+        val tok = res.accessToken?.trim().orEmpty()
+        require(tok.isNotEmpty()) { "Google sign-in returned an empty access token" }
+        return tok
+    }
+
+    suspend fun refreshPlayServicesToken(staleToken: String): String {
+        if (staleToken.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching { GoogleAuthUtil.clearToken(appContext, staleToken) }
+            }
+        }
+        return when (val outcome = requestPlayServicesAuthorization(appContext)) {
+            is PlayAuthOutcome.Token -> outcome.accessToken
+            is PlayAuthOutcome.NeedsConsent ->
+                throw IllegalStateException("Google Drive permission needs re-approval — tap Sign in again.")
+        }
     }
 
     suspend fun authorizeLoopback(

@@ -206,6 +206,36 @@ type Tombstone struct {
 	DeletedAt  string `json:"deletedAt"` // RFC3339 UTC
 }
 
+type SyncSettings struct {
+	Handle          string `json:"handle"`
+	TrackFrom       string `json:"trackFrom"`
+	Indices         string `json:"indices"`
+	IncludeContests string `json:"includeContests"`
+	ExcludeContests string `json:"excludeContests"`
+	GoalDay         int    `json:"goalDay"`
+	GoalWeek        int    `json:"goalWeek"`
+	GoalStudyMin    int    `json:"goalStudyMin"`
+	PlanMode        string `json:"planMode"`
+	PlanOrder       string `json:"planOrder"`
+	ShuffleSeed     string `json:"shuffleSeed,omitempty"`
+	AutoSolve       bool   `json:"autoSolve"`
+	ImportTried     bool   `json:"importTried"`
+	TriedMinRating  int    `json:"triedMinRating"`
+	UpdatedAt       string `json:"updatedAt"`
+}
+
+type SyncSnapshot struct {
+	SchemaVersion int            `json:"schemaVersion"`
+	UpdatedAt     string         `json:"updatedAt"`
+	UpdatedBy     string         `json:"updatedBy"`
+	Settings      *SyncSettings  `json:"settings,omitempty"`
+	TimerState    *TimerState    `json:"timerState,omitempty"`
+	Problems      []Problem      `json:"problems"`
+	StudyTopics   []StudyTopic   `json:"studyTopics"`
+	StudySessions []StudySession `json:"studySessions"`
+	Tombstones    []Tombstone    `json:"tombstones,omitempty"`
+}
+
 func DefaultSettings() Settings {
 	return Settings{
 		Handle:               "",

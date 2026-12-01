@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Copperlit Privacy Policy</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 28px 18px 48px;
+      background: #0c1018;
+      color: #eef2f7;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.6;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      background: #131924;
+      border: 1px solid #2a3548;
+      border-radius: 14px;
+      padding: 24px 26px;
+    }
+    h1 { margin-top: 0; font-size: 24px; color: #f59e0b; }
+    h2 { margin-top: 22px; font-size: 17px; color: #38bdf8; }
+    p, li { color: #cbd5e1; font-size: 14.5px; }
+    a { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Copperlit Privacy Policy</h1>
+    <p>Effective date: December 1, 2026</p>
+    <p>Copperlit is an open-source, offline-first study timer and Codeforces upsolve planner for Desktop and Android. We operate zero backend servers, zero analytics SDKs, and zero advertising trackers.</p>
+
+    <h2>1. Local Data on Your Device</h2>
+    <p>Your Codeforces handle, problem queue, custom study topics, notes, deadlines, study sessions, and timer state are stored locally on your device inside an SQLite database.</p>
+
+    <h2>2. Public Codeforces API</h2>
+    <p>When you enter a Codeforces handle and tap Sync (or add a problem by Codeforces ID), Copperlit connects directly from your device to <code>https://codeforces.com/api/...</code> to fetch public contest lists, problem metadata, and your public submission verdicts.</p>
+
+    <h2>3. Optional Google Drive Sync (<code>drive.appdata</code>)</h2>
+    <p>If you choose to sign in with Google Drive, Copperlit requests only the non-sensitive <code>https://www.googleapis.com/auth/drive.appdata</code> scope. Your encrypted-in-transit backup (<code>copperlit-sync.json</code>) is written strictly inside your own private Google Drive App Data folder. Copperlit cannot view, read, or modify any of your personal Drive files, and no third party or developer server ever receives your OAuth tokens or sync data.</p>
+
+    <h2>4. Optional LAN / Tailscale Desktop Sync</h2>
+    <p>If you manually configure a Desktop PC IP/URL and 12-character pairing token, Copperlit communicates directly between your phone and your own computer over your local network or private mesh VPN.</p>
+
+    <h2>5. Foreground Focus Timer</h2>
+    <p>While an active study timer or countdown is running, Android displays an ongoing notification using a user-initiated <code>specialUse</code> foreground service so timing remains accurate in the background and fires completion alerts on time.</p>
+
+    <h2>6. Deleting Your Data</h2>
+    <p>You can disconnect Google Drive at any time from the Sync tab, export/delete local items directly in the app, or clear app storage/uninstall Copperlit. You can also revoke Copperlit access at any time from your Google Account security settings.</p>
+
+    <h2>7. Contact</h2>
+    <p>For privacy questions or bug reports, open an issue in the <a href="https://github.com/Saif-Sakib/copperlit">Copperlit GitHub repository</a>.</p>
+  </main>
+</body>
+</html>

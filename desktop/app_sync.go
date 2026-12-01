@@ -23,7 +23,7 @@ func (a *App) syncedNow() time.Time {
 }
 
 func (a *App) cloudPollLoop() {
-	if cfg, err := a.store.GetSettings(); err == nil && a.cloudSync != nil && cfg.CloudSyncEnabled {
+	if cfg, err := a.store.GetSettings(); err == nil && a.cloudSync != nil && cloudsync.IsConfigured(cfg) {
 		select {
 		case <-time.After(1500 * time.Millisecond):
 			a.runBackgroundCloudSync(false)
@@ -41,7 +41,7 @@ func (a *App) cloudPollLoop() {
 			return
 		case <-cloudPollTicker.C:
 			cfg, err := a.store.GetSettings()
-			if err == nil && a.cloudSync != nil && cfg.CloudSyncEnabled {
+			if err == nil && a.cloudSync != nil && cloudsync.IsConfigured(cfg) {
 				a.runBackgroundCloudSync(true)
 			}
 		}
@@ -176,7 +176,7 @@ func (a *App) applyCloudSyncResult(res model.CloudSyncResult) {
 }
 
 func (a *App) scheduleCloudSync() {
-	a.scheduleCloudSyncDelay(3 * time.Second)
+	a.scheduleCloudSyncDelay(1500 * time.Millisecond)
 }
 
 func (a *App) scheduleCloudSyncFast() {
@@ -463,6 +463,26 @@ func (a *App) PushOfflineBatch(batch remote.OfflinePushBatch) (remote.OfflinePus
 	state, err := a.RemoteState()
 	out.State = state
 	return out, err
+}
+
+func (a *App) MergeRemoteSnapshot(snap model.SyncSnapshot) (remote.SnapshotSyncResponse, error) {
+	if a.cloudSync == nil {
+		return remote.SnapshotSyncResponse{}, fmt.Errorf("sync engine unavailable")
+	}
+	merged, res, err := a.cloudSync.MergeRemoteSnapshot(snap)
+	if err != nil {
+		return remote.SnapshotSyncResponse{}, err
+	}
+	a.applyCloudSyncResult(res)
+	if res.PulledProblems > 0 || res.PulledTopics > 0 || res.PulledSessions > 0 ||
+		res.DeletedItems > 0 || res.TimerUpdated || res.SettingsUpdated || res.PushedChanges {
+		a.scheduleCloudSyncFast()
+	}
+	return remote.SnapshotSyncResponse{
+		Snapshot:    merged,
+		Result:      res,
+		ServerNowMs: a.syncedNow().UnixMilli(),
+	}, nil
 }
 
 func (a *App) GetCloudSyncStatus() model.CloudSyncStatus {

@@ -34,7 +34,36 @@ class CloudSyncManager(
 
     fun getStatus(): StoredDriveAuth = auth.load()
 
-    suspend fun connectGoogleDrive(
+    suspend fun beginPlayServicesConnect(activityContext: Context): PlayAuthOutcome =
+        auth.requestPlayServicesAuthorization(activityContext)
+
+    fun extractPlayServicesToken(activityContext: Context, data: android.content.Intent?): String =
+        auth.extractTokenFromIntent(activityContext, data)
+
+    suspend fun completePlayServicesConnect(accessToken: String): StoredDriveAuth {
+        val current = auth.load()
+        val email = runCatching { drive.fetchAccountEmail(accessToken) }.getOrDefault("")
+        var file = drive.findSyncFile(accessToken)
+        if (file == null) {
+            val initialSnap = db.buildLocalSnapshot(syncedNowMs())
+            file = drive.createSyncFile(accessToken, SyncJson.encodeSnapshot(initialSnap))
+        }
+        val saved = current.copy(
+            authMode = GoogleAuth.AUTH_MODE_PLAY_SERVICES,
+            accessToken = accessToken,
+            refreshToken = "",
+            expiryMs = System.currentTimeMillis() + 50 * 60_000L,
+            email = email,
+            driveFileId = file.id,
+            lastChecksum = "",
+            lastError = "",
+        )
+        auth.save(saved)
+        syncGoogleDrive(pollOnly = false)
+        return auth.load()
+    }
+
+    suspend fun connectGoogleDriveCustomOAuth(
         activityContext: Context,
         customClientId: String,
         customClientSecret: String,
@@ -58,6 +87,7 @@ class CloudSyncManager(
         val savedClientId = if (customClientId.trim().isNotEmpty() || current.clientId.isNotEmpty()) cid else ""
         val savedClientSecret = if (savedClientId.isNotEmpty()) csec else ""
         val saved = tok.copy(
+            authMode = GoogleAuth.AUTH_MODE_CUSTOM_OAUTH,
             clientId = savedClientId,
             clientSecret = savedClientSecret,
             driveFileId = file.id,
@@ -86,7 +116,8 @@ class CloudSyncManager(
                 return try {
                     block(cur.accessToken)
                 } catch (e: GoogleApiException) {
-                    if (e.statusCode == 401 && cur.refreshToken.isNotEmpty()) {
+                    val canRefresh = cur.authMode == GoogleAuth.AUTH_MODE_PLAY_SERVICES || cur.refreshToken.isNotEmpty()
+                    if (e.statusCode == 401 && canRefresh) {
                         cur = ensureValidToken(cur, force = true)
                         block(cur.accessToken)
                     } else {
@@ -180,11 +211,24 @@ class CloudSyncManager(
     private suspend fun ensureValidToken(cur: StoredDriveAuth, force: Boolean): StoredDriveAuth {
         val expired = force || cur.accessToken.isEmpty() || System.currentTimeMillis() + 90_000L >= cur.expiryMs
         if (!expired) return cur
+        if (cur.authMode == GoogleAuth.AUTH_MODE_PLAY_SERVICES) {
+            val freshTok = auth.refreshPlayServicesToken(cur.accessToken)
+            val email = cur.email.ifEmpty {
+                runCatching { drive.fetchAccountEmail(freshTok) }.getOrDefault("")
+            }
+            val next = cur.copy(
+                accessToken = freshTok,
+                expiryMs = System.currentTimeMillis() + 50 * 60_000L,
+                email = email,
+            )
+            auth.save(next)
+            return next
+        }
         val refreshed = auth.refreshToken(cur)
         val email = refreshed.email.ifEmpty {
             runCatching { drive.fetchAccountEmail(refreshed.accessToken) }.getOrDefault(cur.email)
         }
-        val next = refreshed.copy(email = email)
+        val next = refreshed.copy(authMode = GoogleAuth.AUTH_MODE_CUSTOM_OAUTH, email = email)
         auth.save(next)
         return next
     }

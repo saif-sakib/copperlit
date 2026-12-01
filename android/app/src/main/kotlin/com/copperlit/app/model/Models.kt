@@ -20,6 +20,44 @@ const val KIND_TOPIC = "topic"
 const val DRIVE_SYNC_FILENAME = "copperlit-sync.json"
 const val SYNC_SCHEMA_VERSION = 1
 
+const val PLAN_MODE_NEW_ONLY = "new_only"
+const val PLAN_MODE_REPLAN_ALL = "replan_all"
+
+const val PLAN_ORDER_NEWEST = "newest"
+const val PLAN_ORDER_HARD = "hard"
+const val PLAN_ORDER_EASY = "easy"
+const val PLAN_ORDER_RANDOM = "random"
+
+const val SORT_PRIORITY = "priority"
+const val SORT_DEADLINE = "deadline"
+const val SORT_RATING_ASC = "rating_asc"
+const val SORT_RATING_DESC = "rating_desc"
+const val SORT_NEWEST = "newest"
+
+fun splitCsvList(raw: String): List<String> =
+    raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+data class CfSyncResult(
+    val added: Int = 0,
+    val tried: Int = 0,
+    val refreshed: Int = 0,
+    val autoSolved: Int = 0,
+    val reverted: Int = 0,
+    val scheduled: Int = 0,
+    val warnings: List<String> = emptyList(),
+    val summary: String = "Up to date",
+    val lastSyncAt: String = "",
+)
+
+data class ProblemMetadataPatch(
+    val key: String,
+    val name: String,
+    val rating: Int,
+    val contestName: String,
+    val contestDate: String,
+    val tags: List<String>,
+)
+
 data class Problem(
     val key: String,
     val contestId: Int = 0,
@@ -39,6 +77,7 @@ data class Problem(
     val contestUrl: String = "",
     val createdAt: String = "",
     val updatedAt: String = "",
+    val deadlineAuto: Boolean = false,
 )
 
 data class StudyTopic(
@@ -165,11 +204,19 @@ data class DayStat(
 data class DashboardStats(
     val goalStudyMin: Int,
     val goalDay: Int,
+    val goalWeek: Int = 10,
     val studiedTodayMin: Int,
     val studiedWeekMin: Int,
     val studyStreak: Int,
     val bestStudyStreak: Int,
     val solvedToday: Int,
+    val solvedWeek: Int = 0,
+    val solveStreak: Int = 0,
+    val bestSolveStreak: Int = 0,
+    val pendingCount: Int = 0,
+    val dueTodayCount: Int = 0,
+    val overdueCount: Int = 0,
+    val totalSolved: Int = 0,
     val todayBreakdown: List<CategoryStat>,
     val last7Days: List<DayStat>,
     val recentSessions: List<StudySession>,

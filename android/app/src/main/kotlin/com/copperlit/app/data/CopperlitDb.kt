@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.copperlit.app.cf.ProblemPlanner
 import com.copperlit.app.model.*
 import com.copperlit.app.sync.SyncMerge
 import org.json.JSONArray
@@ -15,9 +16,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.max
-import kotlin.math.roundToInt
 
-class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", null, 1) {
+class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", null, 2) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -37,6 +37,7 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
                 contest_name TEXT NOT NULL DEFAULT '',
                 contest_date TEXT NOT NULL DEFAULT '',
                 deadline TEXT NOT NULL DEFAULT '',
+                deadline_auto INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'Todo',
                 solved_at TEXT NOT NULL DEFAULT '',
                 time_minutes INTEGER NOT NULL DEFAULT 0,
@@ -111,7 +112,23 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
         }
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            var hasDeadlineAuto = false
+            db.rawQuery("PRAGMA table_info(problems)", null).use { c ->
+                val nameCol = c.getColumnIndex("name")
+                while (c.moveToNext()) {
+                    if (nameCol >= 0 && c.getString(nameCol) == "deadline_auto") {
+                        hasDeadlineAuto = true
+                        break
+                    }
+                }
+            }
+            if (!hasDeadlineAuto) {
+                db.execSQL("ALTER TABLE problems ADD COLUMN deadline_auto INTEGER NOT NULL DEFAULT 0;")
+            }
+        }
+    }
 
     @Synchronized
     fun getMeta(key: String): String {
@@ -252,12 +269,55 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
     }
 
     @Synchronized
-    fun listProblems(): List<Problem> {
+    fun updateTopic(
+        id: String,
+        nameRaw: String,
+        catRaw: String,
+        colorRaw: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): StudyTopic? {
+        val existing = getTopic(id) ?: return null
+        val name = nameRaw.trim()
+        require(name.isNotEmpty()) { "Topic name is required" }
+        val cat = catRaw.trim().ifEmpty { "General" }
+        val col = colorRaw.trim().let { if (it.matches(Regex("^#[0-9a-fA-F]{6}$"))) it else existing.color }
+        val nowIso = TimeFmt.formatUtc(nowMs)
+        val cv = ContentValues().apply {
+            put("name", name)
+            put("category", cat)
+            put("color", col)
+            put("updated_at", nowIso)
+        }
+        writableDatabase.update("study_topics", cv, "id = ?", arrayOf(id))
+        return getTopic(id)
+    }
+
+    @Synchronized
+    fun deleteTopic(id: String, nowMs: Long = System.currentTimeMillis()) {
+        val nowIso = TimeFmt.formatUtc(nowMs)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("study_topics", "id = ?", arrayOf(id))
+            val tomb = ContentValues().apply {
+                put("entity_type", "topic")
+                put("entity_key", id)
+                put("deleted_at", nowIso)
+            }
+            db.insertWithOnConflict("sync_tombstones", null, tomb, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun listProblems(sortBy: String = SORT_PRIORITY): List<Problem> {
         val out = ArrayList<Problem>()
         readableDatabase.rawQuery(
             """
             SELECT key, contest_id, idx, name, rating, contest_name, contest_date, deadline,
-                   status, solved_at, time_minutes, source, tags_json, notes, created_at, updated_at
+                   status, solved_at, time_minutes, source, tags_json, notes, created_at, updated_at, deadline_auto
             FROM problems
             """.trimIndent(),
             null,
@@ -291,11 +351,13 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
                         contestUrl = cfContestUrl(cid),
                         createdAt = c.getString(14),
                         updatedAt = c.getString(15),
+                        deadlineAuto = c.getInt(16) != 0,
                     ),
                 )
             }
         }
-        return sortProblemsPriority(out)
+        val cfg = getSettings()
+        return ProblemPlanner.sortProblems(out, sortBy, cfg.planOrder, cfg.shuffleSeed)
     }
 
     @Synchronized
@@ -317,6 +379,305 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
         }
         writableDatabase.update("problems", cv, "key = ?", arrayOf(key))
         return getProblem(key)
+    }
+
+    @Synchronized
+    fun insertProblemsIgnore(rows: List<Problem>): Int {
+        if (rows.isEmpty()) return 0
+        val db = writableDatabase
+        var inserted = 0
+        db.beginTransaction()
+        try {
+            for (p in rows) {
+                val cv = ContentValues().apply {
+                    put("key", p.key)
+                    put("contest_id", p.contestId)
+                    put("idx", p.index)
+                    put("name", p.name)
+                    put("rating", p.rating)
+                    put("contest_name", p.contestName)
+                    put("contest_date", p.contestDate)
+                    put("deadline", p.deadline)
+                    put("deadline_auto", if (p.deadlineAuto) 1 else 0)
+                    put("status", p.status)
+                    put("solved_at", p.solvedAt)
+                    put("time_minutes", p.timeMinutes)
+                    put("source", p.source)
+                    put("tags_json", JSONArray(p.tags).toString())
+                    put("notes", p.notes)
+                    put("created_at", p.createdAt)
+                    put("updated_at", p.updatedAt)
+                }
+                if (db.insertWithOnConflict("problems", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L) {
+                    inserted++
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return inserted
+    }
+
+    @Synchronized
+    fun upsertManualProblem(
+        contestId: Int,
+        index: String,
+        name: String,
+        rating: Int = 0,
+        contestName: String = "",
+        contestDate: String = "",
+        deadline: String = "",
+        notes: String = "",
+        source: String = "Manual",
+        tags: List<String> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+    ): Problem {
+        val cleanIdx = index.trim().uppercase(Locale.US)
+        val key = "$contestId#$cleanIdx"
+        val nowIso = TimeFmt.formatUtc(nowMs)
+        val existing = getProblem(key)
+        val cleanDeadline = deadline.trim()
+        val finalDeadline = cleanDeadline.ifEmpty { existing?.deadline ?: "" }
+        val finalDeadlineAuto = if (cleanDeadline.isNotEmpty()) false else (existing?.deadlineAuto ?: false)
+        val finalNotes = notes.trim().ifEmpty { existing?.notes ?: "" }
+        val finalName = name.trim().ifEmpty { existing?.name ?: "Problem $key" }
+        val finalContest = contestName.trim().ifEmpty { existing?.contestName ?: "Contest $contestId" }
+        val finalContestDate = contestDate.trim().ifEmpty { existing?.contestDate ?: "" }
+        val finalTags = if (tags.isNotEmpty()) tags else (existing?.tags ?: emptyList())
+
+        val cv = ContentValues().apply {
+            put("key", key)
+            put("contest_id", contestId)
+            put("idx", cleanIdx)
+            put("name", finalName)
+            put("rating", if (rating > 0) rating else (existing?.rating ?: 0))
+            put("contest_name", finalContest)
+            put("contest_date", finalContestDate)
+            put("deadline", finalDeadline)
+            put("deadline_auto", if (finalDeadlineAuto) 1 else 0)
+            put("status", existing?.status ?: STATUS_TODO)
+            put("solved_at", existing?.solvedAt ?: "")
+            put("time_minutes", existing?.timeMinutes ?: 0)
+            put("source", existing?.source ?: source.ifBlank { "Manual" })
+            put("tags_json", JSONArray(finalTags).toString())
+            put("notes", finalNotes)
+            put("created_at", existing?.createdAt?.ifEmpty { nowIso } ?: nowIso)
+            put("updated_at", nowIso)
+        }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict("problems", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            db.delete("sync_tombstones", "entity_type = 'problem' AND entity_key = ?", arrayOf(key))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return getProblem(key)!!
+    }
+
+    @Synchronized
+    fun updateProblemDetails(
+        key: String,
+        notes: String,
+        deadline: String,
+        status: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Problem? {
+        val cur = getProblem(key) ?: return null
+        val cleanStatus = status.ifEmpty { cur.status }
+        val cleanDeadline = deadline.trim()
+        val deadlineAuto = cur.deadlineAuto && cleanDeadline == cur.deadline
+        val nowIso = TimeFmt.formatUtc(nowMs)
+        val solvedAt = when {
+            cleanStatus == STATUS_SOLVED && cur.solvedAt.isEmpty() -> nowIso
+            cleanStatus != STATUS_SOLVED -> ""
+            else -> cur.solvedAt
+        }
+        val cv = ContentValues().apply {
+            put("notes", notes.trim())
+            put("deadline", cleanDeadline)
+            put("deadline_auto", if (deadlineAuto) 1 else 0)
+            put("status", cleanStatus)
+            put("solved_at", solvedAt)
+            put("updated_at", nowIso)
+        }
+        writableDatabase.update("problems", cv, "key = ?", arrayOf(key))
+        return getProblem(key)
+    }
+
+    @Synchronized
+    fun bulkUpdateProblemMetadata(
+        patches: List<ProblemMetadataPatch>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        if (patches.isEmpty()) return 0
+        val nowIso = TimeFmt.formatUtc(nowMs)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val stmt = db.compileStatement(
+                "UPDATE problems SET name = ?, rating = ?, contest_name = ?, contest_date = ?, tags_json = ?, updated_at = ? WHERE key = ?",
+            )
+            for (p in patches) {
+                stmt.clearBindings()
+                stmt.bindString(1, p.name)
+                stmt.bindLong(2, p.rating.toLong())
+                stmt.bindString(3, p.contestName)
+                stmt.bindString(4, p.contestDate)
+                stmt.bindString(5, JSONArray(p.tags).toString())
+                stmt.bindString(6, nowIso)
+                stmt.bindString(7, p.key)
+                stmt.executeUpdateDelete()
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return patches.size
+    }
+
+    @Synchronized
+    fun deleteProblem(key: String, nowMs: Long = System.currentTimeMillis()) {
+        val nowIso = TimeFmt.formatUtc(nowMs)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("problems", "key = ?", arrayOf(key))
+            val tomb = ContentValues().apply {
+                put("entity_type", "problem")
+                put("entity_key", key)
+                put("deleted_at", nowIso)
+            }
+            db.insertWithOnConflict("sync_tombstones", null, tomb, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun reconcileSyncedProblems(
+        solvedMap: Map<String, String>,
+        revertKeys: List<String>,
+        settings: SyncSettings,
+        seed: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val nowIso = TimeFmt.formatUtc(nowMs)
+        val db = writableDatabase
+        var scheduled = 0
+        db.beginTransaction()
+        try {
+            if (solvedMap.isNotEmpty()) {
+                val stmt = db.compileStatement("UPDATE problems SET status = ?, solved_at = ?, updated_at = ? WHERE key = ?")
+                for ((key, solvedAt) in solvedMap) {
+                    stmt.clearBindings()
+                    stmt.bindString(1, STATUS_SOLVED)
+                    stmt.bindString(2, solvedAt)
+                    stmt.bindString(3, nowIso)
+                    stmt.bindString(4, key)
+                    stmt.executeUpdateDelete()
+                }
+            }
+            if (revertKeys.isNotEmpty()) {
+                val stmt = db.compileStatement("UPDATE problems SET status = ?, solved_at = '', updated_at = ? WHERE key = ?")
+                for (key in revertKeys) {
+                    stmt.clearBindings()
+                    stmt.bindString(1, STATUS_TODO)
+                    stmt.bindString(2, nowIso)
+                    stmt.bindString(3, key)
+                    stmt.executeUpdateDelete()
+                }
+            }
+
+            val mode = when {
+                settings.planMode == PLAN_MODE_REPLAN_ALL -> ProblemPlanner.ScheduleMode.ALL
+                solvedMap.isNotEmpty() -> ProblemPlanner.ScheduleMode.REFILL
+                else -> ProblemPlanner.ScheduleMode.NEW
+            }
+            scheduled = scheduleDeadlinesInTx(db, settings, seed, mode, nowMs)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return scheduled
+    }
+
+    @Synchronized
+    fun scheduleDeadlines(
+        settings: SyncSettings,
+        seed: String,
+        mode: ProblemPlanner.ScheduleMode,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val db = writableDatabase
+        var count = 0
+        db.beginTransaction()
+        try {
+            count = scheduleDeadlinesInTx(db, settings, seed, mode, nowMs)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return count
+    }
+
+    private fun scheduleDeadlinesInTx(
+        db: SQLiteDatabase,
+        settings: SyncSettings,
+        seed: String,
+        mode: ProblemPlanner.ScheduleMode,
+        nowMs: Long,
+    ): Int {
+        val pending = ArrayList<Problem>()
+        db.rawQuery(
+            """
+            SELECT key, contest_id, idx, name, rating, contest_name, contest_date, deadline,
+                   status, solved_at, time_minutes, source, notes, created_at, updated_at, deadline_auto
+            FROM problems
+            WHERE status IN (?, ?)
+            """.trimIndent(),
+            arrayOf(STATUS_TODO, STATUS_DOING),
+        ).use { c ->
+            while (c.moveToNext()) {
+                pending.add(
+                    Problem(
+                        key = c.getString(0),
+                        contestId = c.getInt(1),
+                        index = c.getString(2),
+                        name = c.getString(3),
+                        rating = c.getInt(4),
+                        contestName = c.getString(5),
+                        contestDate = c.getString(6),
+                        deadline = c.getString(7),
+                        status = c.getString(8),
+                        solvedAt = c.getString(9),
+                        timeMinutes = c.getInt(10),
+                        source = c.getString(11),
+                        notes = c.getString(12),
+                        createdAt = c.getString(13),
+                        updatedAt = c.getString(14),
+                        deadlineAuto = c.getInt(15) != 0,
+                    ),
+                )
+            }
+        }
+        val today = TimeFmt.localDateOf(nowMs)
+        val deadlines = ProblemPlanner.planDeadlines(pending, settings, seed, mode, today)
+        if (deadlines.isEmpty()) return 0
+
+        val nowIso = TimeFmt.formatUtc(nowMs)
+        val stmt = db.compileStatement("UPDATE problems SET deadline = ?, deadline_auto = 1, updated_at = ? WHERE key = ?")
+        for ((key, dl) in deadlines) {
+            stmt.clearBindings()
+            stmt.bindString(1, dl)
+            stmt.bindString(2, nowIso)
+            stmt.bindString(3, key)
+            stmt.executeUpdateDelete()
+        }
+        return deadlines.size
     }
 
     @Synchronized
@@ -506,10 +867,18 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
     @Synchronized
     fun applyMergedSnapshot(merged: SyncSnapshot) {
         val db = writableDatabase
+        val existingAutoMap = HashMap<String, Pair<String, Boolean>>()
+        db.rawQuery("SELECT key, deadline, deadline_auto FROM problems", null).use { c ->
+            while (c.moveToNext()) {
+                existingAutoMap[c.getString(0)] = c.getString(1) to (c.getInt(2) != 0)
+            }
+        }
         db.beginTransaction()
         try {
             db.delete("problems", null, null)
             for (p in merged.problems) {
+                val prev = existingAutoMap[p.key]
+                val preserveAuto = prev != null && prev.second && prev.first == p.deadline
                 val cv = ContentValues().apply {
                     put("key", p.key)
                     put("contest_id", p.contestId)
@@ -519,6 +888,7 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
                     put("contest_name", p.contestName)
                     put("contest_date", p.contestDate)
                     put("deadline", p.deadline)
+                    put("deadline_auto", if (preserveAuto || p.deadlineAuto) 1 else 0)
                     put("status", p.status)
                     put("solved_at", p.solvedAt)
                     put("time_minutes", p.timeMinutes)
@@ -625,7 +995,27 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
             }
         }
 
+        var solvedToday = 0
+        var solvedWeek = 0
+        var totalSolved = 0
+        var pendingCount = 0
+        var dueTodayCount = 0
+        var overdueCount = 0
+
         for (p in problems) {
+            val isPending = p.status == STATUS_TODO || p.status == STATUS_DOING
+            if (isPending) {
+                pendingCount++
+                val dl = p.deadline.trim()
+                if (dl.isNotEmpty()) {
+                    when {
+                        dl < todayStr -> overdueCount++
+                        dl == todayStr -> dueTodayCount++
+                    }
+                }
+            } else if (p.status == STATUS_SOLVED) {
+                totalSolved++
+            }
             if (p.status == STATUS_SOLVED && p.solvedAt.isNotEmpty()) {
                 val ms = TimeFmt.parseInstantMs(p.solvedAt)
                 val dStr = if (ms != null) {
@@ -634,12 +1024,13 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
                     p.solvedAt.take(10)
                 }
                 dateSolved[dStr] = (dateSolved[dStr] ?: 0) + 1
+                if (dStr == todayStr) solvedToday++
+                if (dStr in weekStart..todayStr) solvedWeek++
             }
         }
 
         val studiedTodayMin = dateMin[todayStr] ?: 0
         val studiedWeekMin = dateMin.entries.filter { it.key >= weekStart && it.key <= todayStr }.sumOf { it.value }
-        val solvedToday = dateSolved[todayStr] ?: 0
 
         val breakdown = if (studiedTodayMin > 0) {
             todayBuckets.values
@@ -649,25 +1040,28 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
             emptyList()
         }
 
-        // Compute study streak (consecutive active days with >0m studied up to today or yesterday)
-        val activeDates = dateMin.filterValues { it > 0 }.keys
-        var studyStreak = 0
-        if (activeDates.isNotEmpty()) {
-            var cursor = if (activeDates.contains(todayStr)) today else today.minusDays(1)
-            while (activeDates.contains(cursor.toString())) {
-                studyStreak++
+        fun computeDateStreak(active: Set<String>): Pair<Int, Int> {
+            if (active.isEmpty()) return 0 to 0
+            var cur = 0
+            var cursor = if (active.contains(todayStr)) today else today.minusDays(1)
+            while (active.contains(cursor.toString())) {
+                cur++
                 cursor = cursor.minusDays(1)
             }
+            var best = 0
+            var run = 0
+            var prevDate: LocalDate? = null
+            for (dStr in active.sorted()) {
+                val d = try { LocalDate.parse(dStr) } catch (_: Exception) { continue }
+                run = if (prevDate != null && prevDate.plusDays(1) == d) run + 1 else 1
+                best = max(best, run)
+                prevDate = d
+            }
+            return cur to best
         }
-        var bestStreak = 0
-        var run = 0
-        var prevDate: LocalDate? = null
-        for (dStr in activeDates.sorted()) {
-            val d = try { LocalDate.parse(dStr) } catch (_: Exception) { continue }
-            run = if (prevDate != null && prevDate.plusDays(1) == d) run + 1 else 1
-            bestStreak = max(bestStreak, run)
-            prevDate = d
-        }
+
+        val (studyStreak, bestStreak) = computeDateStreak(dateMin.filterValues { it > 0 }.keys)
+        val (solveStreak, bestSolveStreak) = computeDateStreak(dateSolved.filterValues { it > 0 }.keys)
 
         val last7 = (6 downTo 0).map { offset ->
             val d = today.minusDays(offset.toLong())
@@ -684,29 +1078,169 @@ class CopperlitDb(context: Context) : SQLiteOpenHelper(context, "copperlit.db", 
         return DashboardStats(
             goalStudyMin = settings.goalStudyMin.coerceIn(15, 960),
             goalDay = settings.goalDay.coerceAtLeast(1),
+            goalWeek = settings.goalWeek.coerceAtLeast(1),
             studiedTodayMin = studiedTodayMin,
             studiedWeekMin = studiedWeekMin,
             studyStreak = studyStreak,
             bestStudyStreak = bestStreak,
             solvedToday = solvedToday,
+            solvedWeek = solvedWeek,
+            solveStreak = solveStreak,
+            bestSolveStreak = bestSolveStreak,
+            pendingCount = pendingCount,
+            dueTodayCount = dueTodayCount,
+            overdueCount = overdueCount,
+            totalSolved = totalSolved,
             todayBreakdown = breakdown,
             last7Days = last7,
             recentSessions = sessions.take(15),
         )
     }
 
-    private fun sortProblemsPriority(list: List<Problem>): List<Problem> {
-        fun rank(status: String) = when (status) {
-            STATUS_DOING -> 0
-            STATUS_TODO -> 1
-            STATUS_SKIPPED -> 2
-            else -> 3
+    @Synchronized
+    fun exportProblemsCsv(): String {
+        val sb = StringBuilder()
+        fun esc(v: String): String {
+            val needQuote = v.contains(',') || v.contains('"') || v.contains('\n') || v.contains('\r')
+            return if (needQuote) "\"" + v.replace("\"", "\"\"") + "\"" else v
         }
-        return list.sortedWith(
-            compareBy<Problem> { rank(it.status) }
-                .thenBy { it.deadline.ifEmpty { "9999-99-99" } }
-                .thenByDescending { it.contestId }
-                .thenBy { it.index },
-        )
+        sb.append("Problem,Rating,Contest,Idx,Held On,Do By,Status,Solved On,Time,Source,Tags,Notes,Key\r\n")
+        for (p in listProblems()) {
+            val timeStr = if (p.timeMinutes > 0) "${p.timeMinutes} m" else ""
+            val cols = listOf(
+                p.name,
+                p.rating.toString(),
+                p.contestName,
+                p.index,
+                p.contestDate,
+                p.deadline,
+                p.status,
+                p.solvedAt,
+                timeStr,
+                p.source,
+                p.tags.joinToString(", "),
+                p.notes,
+                p.key,
+            )
+            sb.append(cols.joinToString(",") { esc(it) }).append("\r\n")
+        }
+        return sb.toString()
+    }
+
+    @Synchronized
+    fun importProblemsCsv(raw: String, nowMs: Long = System.currentTimeMillis()): Int {
+        val rows = parseCsvRows(raw)
+        if (rows.isEmpty()) return 0
+        val colIdx = HashMap<String, Int>()
+        rows.first().forEachIndexed { idx, h ->
+            colIdx[h.trim().lowercase(Locale.US)] = idx
+        }
+        fun col(row: List<String>, vararg names: String): String {
+            for (n in names) {
+                val i = colIdx[n] ?: continue
+                if (i < row.size) return row[i].trim()
+            }
+            return ""
+        }
+        val keyRx = Regex("""^(\d+)#([A-Z0-9]+)$""")
+        val digitsRx = Regex("""\d+""")
+        val nowIso = TimeFmt.formatUtc(nowMs)
+        var imported = 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (r in rows.drop(1)) {
+                var key = col(r, "key").uppercase(Locale.US)
+                if (key.isEmpty()) {
+                    val cidStr = col(r, "cid")
+                    val idxStr = col(r, "idx", "index").uppercase(Locale.US)
+                    if (cidStr.isNotEmpty() && idxStr.isNotEmpty()) key = "$cidStr#$idxStr"
+                }
+                val m = keyRx.matchEntire(key) ?: continue
+                val cid = m.groupValues[1].toIntOrNull() ?: continue
+                val idx = m.groupValues[2]
+                val name = col(r, "problem", "problem name").ifEmpty { key }
+                val rating = digitsRx.find(col(r, "rating"))?.value?.toIntOrNull() ?: 0
+                val timeMin = digitsRx.find(col(r, "time"))?.value?.toIntOrNull() ?: 0
+                val rawSt = col(r, "status")
+                val status = when (rawSt) {
+                    STATUS_TODO, STATUS_DOING, STATUS_SOLVED, STATUS_SKIPPED -> rawSt
+                    else -> STATUS_TODO
+                }
+                val source = col(r, "source").ifEmpty { "Codeforces" }
+                val tags = splitCsvList(col(r, "tags"))
+                val cv = ContentValues().apply {
+                    put("key", key)
+                    put("contest_id", cid)
+                    put("idx", idx)
+                    put("name", name)
+                    put("rating", rating)
+                    put("contest_name", col(r, "contest"))
+                    put("contest_date", col(r, "held on", "contest date").take(10))
+                    put("deadline", col(r, "do by", "deadline").take(10))
+                    put("deadline_auto", 0)
+                    put("status", status)
+                    put("solved_at", col(r, "solved on"))
+                    put("time_minutes", timeMin)
+                    put("source", source)
+                    put("tags_json", JSONArray(tags).toString())
+                    put("notes", col(r, "notes"))
+                    put("created_at", nowIso)
+                    put("updated_at", nowIso)
+                }
+                db.insertWithOnConflict("problems", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                db.delete("sync_tombstones", "entity_type = 'problem' AND entity_key = ?", arrayOf(key))
+                imported++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return imported
+    }
+
+    private fun parseCsvRows(raw: String): List<List<String>> {
+        val rows = ArrayList<List<String>>()
+        val curRow = ArrayList<String>()
+        val cur = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (inQuotes) {
+                if (ch == '"') {
+                    if (i + 1 < raw.length && raw[i + 1] == '"') {
+                        cur.append('"')
+                        i++
+                    } else {
+                        inQuotes = false
+                    }
+                } else {
+                    cur.append(ch)
+                }
+            } else {
+                when (ch) {
+                    '"' -> inQuotes = true
+                    ',' -> {
+                        curRow.add(cur.toString())
+                        cur.setLength(0)
+                    }
+                    '\n', '\r' -> {
+                        if (ch == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') i++
+                        curRow.add(cur.toString())
+                        cur.setLength(0)
+                        if (curRow.any { it.isNotEmpty() }) rows.add(curRow.toList())
+                        curRow.clear()
+                    }
+                    else -> cur.append(ch)
+                }
+            }
+            i++
+        }
+        if (cur.isNotEmpty() || curRow.isNotEmpty()) {
+            curRow.add(cur.toString())
+            if (curRow.any { it.isNotEmpty() }) rows.add(curRow.toList())
+        }
+        return rows
     }
 }

@@ -45,6 +45,12 @@ type OfflinePushResult struct {
 	State           StatePayload `json:"state"`
 }
 
+type SnapshotSyncResponse struct {
+	Snapshot    model.SyncSnapshot    `json:"snapshot"`
+	Result      model.CloudSyncResult `json:"result"`
+	ServerNowMs int64                 `json:"serverNowMs"`
+}
+
 type LiveState struct {
 	TimerState      *model.TimerState   `json:"timerState"`
 	TimerSnapshot   model.TimerSnapshot `json:"timerSnapshot"`
@@ -82,6 +88,7 @@ type Backend interface {
 	CreateStudyTopic(name, category, color string) (model.StudyTopic, error)
 	LogRemoteStudySession(model.StudySession) (model.StudySession, error)
 	PushOfflineBatch(batch OfflinePushBatch) (OfflinePushResult, error)
+	MergeRemoteSnapshot(snap model.SyncSnapshot) (SnapshotSyncResponse, error)
 	SyncNow() (model.SyncResult, error)
 }
 
@@ -326,6 +333,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/topics", s.requireAuth(s.handleCreateTopic))
 	mux.HandleFunc("POST /api/sessions", s.requireAuth(s.handleLogSession))
 	mux.HandleFunc("POST /api/sync/push", s.requireAuth(s.handleSyncPush))
+	mux.HandleFunc("POST /api/sync/snapshot", s.requireAuth(s.handleSyncSnapshot))
 	mux.HandleFunc("POST /api/sync", s.requireAuth(s.handleSync))
 	return mux
 }
@@ -502,6 +510,20 @@ func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.backend.PushOfflineBatch(batch)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSyncSnapshot(w http.ResponseWriter, r *http.Request) {
+	var snap model.SyncSnapshot
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&snap); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid sync snapshot JSON")
+		return
+	}
+	res, err := s.backend.MergeRemoteSnapshot(snap)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

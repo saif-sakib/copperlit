@@ -16,35 +16,9 @@ const (
 	tombstoneTTLD = 180
 )
 
-type SyncSettings struct {
-	Handle          string `json:"handle"`
-	TrackFrom       string `json:"trackFrom"`
-	Indices         string `json:"indices"`
-	IncludeContests string `json:"includeContests"`
-	ExcludeContests string `json:"excludeContests"`
-	GoalDay         int    `json:"goalDay"`
-	GoalWeek        int    `json:"goalWeek"`
-	GoalStudyMin    int    `json:"goalStudyMin"`
-	PlanMode        string `json:"planMode"`
-	PlanOrder       string `json:"planOrder"`
-	ShuffleSeed     string `json:"shuffleSeed,omitempty"`
-	AutoSolve       bool   `json:"autoSolve"`
-	ImportTried     bool   `json:"importTried"`
-	TriedMinRating  int    `json:"triedMinRating"`
-	UpdatedAt       string `json:"updatedAt"`
-}
+type SyncSettings = model.SyncSettings
 
-type SyncSnapshot struct {
-	SchemaVersion int                  `json:"schemaVersion"`
-	UpdatedAt     string               `json:"updatedAt"`
-	UpdatedBy     string               `json:"updatedBy"`
-	Settings      *SyncSettings        `json:"settings,omitempty"`
-	TimerState    *model.TimerState    `json:"timerState,omitempty"`
-	Problems      []model.Problem      `json:"problems"`
-	StudyTopics   []model.StudyTopic   `json:"studyTopics"`
-	StudySessions []model.StudySession `json:"studySessions"`
-	Tombstones    []model.Tombstone    `json:"tombstones,omitempty"`
-}
+type SyncSnapshot = model.SyncSnapshot
 
 type MergeStats struct {
 	PulledProblems     int

@@ -1,8 +1,8 @@
 package com.copperlit.app.ui
 
 import android.graphics.Color
-import android.graphics.Typeface
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -11,9 +11,11 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.copperlit.app.R
 import com.copperlit.app.model.*
+import java.time.LocalDate
 
 class ProblemAdapter(
-    private val onCycleStatus: (Problem, android.view.View) -> Unit,
+    private val onOpenDetail: (Problem) -> Unit,
+    private val onCycleStatus: (Problem, View) -> Unit,
     private val onStartTimer: (Problem) -> Unit,
     private val onOpenBrowser: (Problem) -> Unit,
 ) : ListAdapter<Problem, ProblemAdapter.VH>(DIFF) {
@@ -119,12 +121,33 @@ class ProblemAdapter(
         (holder.statusBadge.background as? android.graphics.drawable.GradientDrawable)?.setColor(stBg)
         holder.statusBadge.setOnClickListener { view -> onCycleStatus(p, view) }
 
+        val todayStr = LocalDate.now().toString()
+        val isPending = p.status == STATUS_TODO || p.status == STATUS_DOING
         val metaParts = ArrayList<String>()
         if (p.contestName.isNotEmpty()) metaParts.add(p.contestName)
-        if (p.deadline.isNotEmpty()) metaParts.add("Due ${TimeFmt.formatDueShort(p.deadline)}")
+        if (p.deadline.isNotEmpty()) {
+            val tag = when {
+                isPending && p.deadline < todayStr -> "Overdue ${TimeFmt.formatDueShort(p.deadline)}"
+                isPending && p.deadline == todayStr -> "Due Today"
+                else -> "Due ${TimeFmt.formatDueShort(p.deadline)}"
+            }
+            metaParts.add(tag)
+        }
         if (p.timeMinutes > 0) metaParts.add(TimeFmt.formatDuration(p.timeMinutes))
+        if (p.notes.isNotEmpty()) metaParts.add("Note")
         holder.metaText.text = metaParts.joinToString(" · ").ifEmpty { "Codeforces" }
+        holder.metaText.setTextColor(
+            UiHelpers.c(
+                ctx,
+                when {
+                    isPending && p.deadline.isNotEmpty() && p.deadline < todayStr -> R.color.red
+                    isPending && p.deadline == todayStr -> R.color.copper
+                    else -> R.color.ink_secondary
+                },
+            ),
+        )
 
+        holder.root.setOnClickListener { onOpenDetail(p) }
         holder.openBtn.setOnClickListener { onOpenBrowser(p) }
         holder.startBtn.setOnClickListener { onStartTimer(p) }
     }

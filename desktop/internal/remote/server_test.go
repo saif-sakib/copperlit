@@ -87,6 +87,16 @@ func (f *fakeBackend) PushOfflineBatch(batch OfflinePushBatch) (OfflinePushResul
 		State:           st,
 	}, err
 }
+func (f *fakeBackend) MergeRemoteSnapshot(snap model.SyncSnapshot) (SnapshotSyncResponse, error) {
+	return SnapshotSyncResponse{
+		Snapshot: snap,
+		Result: model.CloudSyncResult{
+			PulledSessions: len(snap.StudySessions),
+			Summary:        "merged",
+		},
+		ServerNowMs: 1700000000000,
+	}, nil
+}
 func (f *fakeBackend) SyncNow() (model.SyncResult, error) {
 	return model.SyncResult{Summary: "All good"}, nil
 }
@@ -183,6 +193,29 @@ func TestRemoteServerAuthAndLifecycle(t *testing.T) {
 		t.Fatalf("POST /api/sync/push failed: err=%v code=%d pushed=%d", err, resp.StatusCode, fb.pushedSess)
 	}
 	_ = resp.Body.Close()
+
+	// Full snapshot LAN sync (unauthorized rejected, authorized returns SnapshotSyncResponse)
+	snapBody := `{"schemaVersion":1,"updatedAt":"2026-12-01T10:00:00Z","updatedBy":"android-1","problems":[],"studyTopics":[],"studySessions":[{"clientId":"lan-2","kind":"topic","refKey":"topic:backend","title":"Backend Study","studyDate":"2026-12-01","minutes":30}]}`
+	resp, err = http.Post(localBase+"/api/sync/snapshot", "application/json", bytes.NewBufferString(snapBody))
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated snapshot sync, got err=%v resp=%v", err, resp)
+	}
+	_ = resp.Body.Close()
+
+	req, _ = http.NewRequest(http.MethodPost, localBase+"/api/sync/snapshot", bytes.NewBufferString(snapBody))
+	req.Header.Set("X-Copperlit-Token", tok)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/sync/snapshot failed: err=%v code=%v", err, resp)
+	}
+	var snapResp SnapshotSyncResponse
+	if err := json.NewDecoder(resp.Body).Decode(&snapResp); err != nil {
+		t.Fatalf("decode SnapshotSyncResponse: %v", err)
+	}
+	_ = resp.Body.Close()
+	if snapResp.Result.PulledSessions != 1 || len(snapResp.Snapshot.StudySessions) != 1 || snapResp.ServerNowMs != 1700000000000 {
+		t.Fatalf("unexpected SnapshotSyncResponse: %+v", snapResp)
+	}
 
 	// PWA shell assets and service worker script served without auth
 	for _, path := range []string{"/", "/app.css", "/sync.js", "/app.js", "/sw.js"} {

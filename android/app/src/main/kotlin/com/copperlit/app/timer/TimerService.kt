@@ -124,6 +124,7 @@ class TimerService : Service() {
         overtimeAlerted = false
         db.saveTimerState(timerState)
         publish(updateForeground = false)
+        _events.tryEmit("changed")
     }
 
     fun toggle() {
@@ -157,6 +158,7 @@ class TimerService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
         publish(updateForeground = timerState.startedAt != null)
+        _events.tryEmit("changed")
     }
 
     fun reset() {
@@ -173,6 +175,7 @@ class TimerService : Service() {
         db.saveTimerState(timerState)
         stopForeground(STOP_FOREGROUND_REMOVE)
         publish(updateForeground = false)
+        _events.tryEmit("changed")
     }
 
     fun setMode(mode: String) {
@@ -188,6 +191,7 @@ class TimerService : Service() {
         overtimeAlerted = computeSnapshot(timerState, now).overtime
         db.saveTimerState(timerState)
         publish(updateForeground = timerState.startedAt != null)
+        _events.tryEmit("changed")
     }
 
     fun setLimitMinutes(limitMin: Int) {
@@ -203,6 +207,7 @@ class TimerService : Service() {
         overtimeAlerted = computeSnapshot(timerState, now).overtime
         db.saveTimerState(timerState)
         publish(updateForeground = timerState.startedAt != null)
+        _events.tryEmit("changed")
     }
 
     fun saveCurrent(markSolved: Boolean): String {
