@@ -300,6 +300,7 @@ func MergeSnapshots(local, remote SyncSnapshot, now time.Time) (SyncSnapshot, Me
 				winner = lt
 				winnerBase = maxInt(0, lt.TotalMinutes-localTopicSess[id])
 			}
+			winner.CreatedAt = earliestRFC3339(lt.CreatedAt, rt.CreatedAt)
 		case hasL:
 			winner = lt
 			winnerBase = maxInt(0, lt.TotalMinutes-localTopicSess[id])
@@ -499,9 +500,7 @@ func enrichProblem(winner, loser model.Problem) model.Problem {
 	if winner.Deadline == "" && loser.Deadline != "" {
 		winner.Deadline = loser.Deadline
 	}
-	if winner.CreatedAt == "" && loser.CreatedAt != "" {
-		winner.CreatedAt = loser.CreatedAt
-	}
+	winner.CreatedAt = earliestRFC3339(winner.CreatedAt, loser.CreatedAt)
 	return winner
 }
 
@@ -659,6 +658,7 @@ func problemsEqual(a, b model.Problem) bool {
 		a.SolvedAt == b.SolvedAt &&
 		a.TimeMinutes == b.TimeMinutes &&
 		a.Notes == b.Notes &&
+		a.CreatedAt == b.CreatedAt &&
 		a.UpdatedAt == b.UpdatedAt &&
 		reflect.DeepEqual(a.Tags, b.Tags)
 }
@@ -669,7 +669,23 @@ func topicsEqual(a, b model.StudyTopic) bool {
 		a.Color == b.Color &&
 		a.TotalMinutes == b.TotalMinutes &&
 		a.Archived == b.Archived &&
+		a.CreatedAt == b.CreatedAt &&
 		a.UpdatedAt == b.UpdatedAt
+}
+
+func earliestRFC3339(a, b string) string {
+	ta := strings.TrimSpace(a)
+	tb := strings.TrimSpace(b)
+	if ta == "" {
+		return tb
+	}
+	if tb == "" {
+		return ta
+	}
+	if cmp := compareRFC3339(tb, ta); cmp < 0 || (cmp == 0 && tb < ta) {
+		return tb
+	}
+	return ta
 }
 
 func maxInt(a, b int) int {

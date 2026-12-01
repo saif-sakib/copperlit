@@ -46,8 +46,10 @@ import com.copperlit.app.sync.InstantSyncCoordinator
 import com.copperlit.app.sync.LanClient
 import com.copperlit.app.sync.PlayAuthOutcome
 import com.copperlit.app.sync.SyncMerge
+import com.copperlit.app.timer.GlassPillOverlay
 import com.copperlit.app.timer.TimerService
 import com.copperlit.app.ui.Dialogs
+import com.copperlit.app.ui.FocusAmbientActivity
 import com.copperlit.app.ui.ProblemAdapter
 import com.copperlit.app.ui.SettingsTabView
 import com.copperlit.app.ui.SevenDayChartView
@@ -91,6 +93,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
     private var lanLastStatus = ""
 
     private var pendingStartAfterPermission = false
+    private var pendingOverlayEnable = false
     private var pendingDeleteSessionId: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val clearDeleteConfirm = Runnable {
@@ -121,6 +124,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
     private lateinit var timerResetBtn: TextView
     private lateinit var timerSaveBtn: TextView
     private lateinit var timerSaveSolvedBtn: TextView
+    private lateinit var timerPillBtn: TextView
     private lateinit var topicsListContainer: LinearLayout
 
     // Today Tab
@@ -297,6 +301,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
             val svc = (service as? TimerService.LocalBinder)?.getService() ?: return
             timerService = svc
             serviceBound = true
+            svc.refreshOverlaySettings()
             serviceObserverJob?.cancel()
             eventsObserverJob?.cancel()
 
@@ -366,6 +371,14 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
 
     override fun onStart() {
         super.onStart()
+        if (pendingOverlayEnable && GlassPillOverlay.canDrawOverlays(this)) {
+            pendingOverlayEnable = false
+            db.setMeta(GlassPillOverlay.META_ENABLED, "1")
+            timerService?.refreshOverlaySettings()
+            UiHelpers.toast(this, "Glass Pill enabled beside front camera")
+        } else if (pendingOverlayEnable) {
+            pendingOverlayEnable = false
+        }
         val intent = Intent(this, TimerService::class.java)
         bindService(intent, serviceConn, Context.BIND_AUTO_CREATE)
         refreshAllDataViews()
@@ -569,6 +582,30 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         targetCard.addView(UiHelpers.space(this, heightDp = 3))
         targetCard.addView(timerTargetMeta)
 
+        // Compact floating Glass Pill + AOD Lock-Screen quick controls under target card
+        val overlayBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 10) }
+        }
+        timerPillBtn = UiHelpers.makeButton(this, "Glass Pill: Off", R.drawable.bg_btn_secondary, compact = true) {
+            val active = db.getMeta(GlassPillOverlay.META_ENABLED) == "1" && GlassPillOverlay.canDrawOverlays(this)
+            onTogglePill(!active)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = UiHelpers.dp(this@MainActivity, 8)
+            }
+        }
+        val aodQuickBtn = UiHelpers.makeButton(this, "AOD / Lock Screen", R.drawable.bg_btn_secondary, compact = true) {
+            onOpenAmbientMode()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        overlayBar.addView(timerPillBtn)
+        overlayBar.addView(aodQuickBtn)
+
         val timerCard = UiHelpers.makeCard(this, padDp = 16)
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -707,6 +744,7 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         topicsCard.addView(topicsListContainer)
 
         col.addView(targetCard)
+        col.addView(overlayBar)
         col.addView(UiHelpers.space(this, heightDp = 12))
         col.addView(timerCard)
         col.addView(UiHelpers.space(this, heightDp = 12))
@@ -1722,6 +1760,65 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
         db.setMeta("sound_enabled", if (enabled) "1" else "0")
     }
 
+    override fun onTogglePill(enabled: Boolean) {
+        if (enabled && !GlassPillOverlay.canDrawOverlays(this)) {
+            pendingOverlayEnable = true
+            val pkgUri = android.net.Uri.parse("package:$packageName")
+            val opened = runCatching {
+                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri))
+            }.isSuccess || runCatching {
+                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+            }.isSuccess
+            if (!opened) {
+                pendingOverlayEnable = false
+                UiHelpers.toast(this, "Enable Display over other apps in Android Settings")
+            } else {
+                UiHelpers.toast(this, "Allow Display over other apps for Copperlit")
+            }
+            refreshSettingsViews()
+            refreshTimerPillButton()
+            return
+        }
+        db.setMeta(GlassPillOverlay.META_ENABLED, if (enabled) "1" else "0")
+        timerService?.refreshOverlaySettings()
+        refreshTimerPillButton()
+        refreshSettingsViews()
+    }
+
+    override fun onSetPillPosition(position: String) {
+        db.setMeta(GlassPillOverlay.META_POSITION, position)
+        timerService?.refreshOverlaySettings()
+    }
+
+    override fun onResetPillPosition() {
+        db.deleteMeta(GlassPillOverlay.META_CUSTOM_X)
+        db.deleteMeta(GlassPillOverlay.META_CUSTOM_Y)
+        db.setMeta(GlassPillOverlay.META_POSITION, GlassPillOverlay.POS_RIGHT_CAMERA)
+        timerService?.refreshOverlaySettings()
+        refreshSettingsViews()
+        UiHelpers.toast(this, "Reset pill position beside camera")
+    }
+
+    override fun onTogglePillClickThrough(enabled: Boolean) {
+        db.setMeta(GlassPillOverlay.META_CLICK_THROUGH, if (enabled) "1" else "0")
+        timerService?.refreshOverlaySettings()
+    }
+
+    override fun onTogglePillWhenPaused(enabled: Boolean) {
+        db.setMeta(GlassPillOverlay.META_WHEN_PAUSED, if (enabled) "1" else "0")
+        timerService?.refreshOverlaySettings()
+    }
+
+    override fun onOpenAmbientMode() {
+        startActivity(Intent(this, FocusAmbientActivity::class.java))
+    }
+
+    private fun refreshTimerPillButton() {
+        val active = db.getMeta(GlassPillOverlay.META_ENABLED) == "1" && GlassPillOverlay.canDrawOverlays(this)
+        timerPillBtn.text = if (active) "Glass Pill: On" else "Glass Pill: Off"
+        UiHelpers.styleChip(this, timerPillBtn, active)
+    }
+
     override fun onExportJson() = exportJsonLauncher.launch("copperlit-backup-${TimeFmt.todayLocalIso()}.json")
     override fun onImportJson() = importJsonLauncher.launch(arrayOf("application/json", "*/*"))
     override fun onExportCsv() = exportCsvLauncher.launch("copperlit-problems-${TimeFmt.todayLocalIso()}.csv")
@@ -1770,10 +1867,16 @@ class MainActivity : AppCompatActivity(), SyncTabView.Callbacks, SettingsTabView
             autoSyncOnLaunch = db.getMeta("auto_sync_cf_launch") != "0",
             soundEnabled = db.getMeta("sound_enabled") != "0",
             cfBusy = cfSyncBusy,
+            pillEnabled = db.getMeta(GlassPillOverlay.META_ENABLED) == "1",
+            overlayGranted = GlassPillOverlay.canDrawOverlays(this),
+            pillPosition = db.getMeta(GlassPillOverlay.META_POSITION).ifEmpty { GlassPillOverlay.POS_RIGHT_CAMERA },
+            pillClickThrough = db.getMeta(GlassPillOverlay.META_CLICK_THROUGH) == "1",
+            pillWhenPaused = db.getMeta(GlassPillOverlay.META_WHEN_PAUSED) == "1",
         )
     }
 
     private fun refreshAllDataViews() {
+        refreshTimerPillButton()
         refreshTimerTopics()
         renderTimerSnapshot(latestTimer)
         refreshTodayViews()

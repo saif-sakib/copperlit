@@ -341,3 +341,111 @@ func TestGoogleDriveConnectAndSyncRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected status after Disconnect: %+v, err=%v", stOff, err)
 	}
 }
+
+func TestGoogleDriveNoPingPongOnDifferentCreatedAt(t *testing.T) {
+	dirA := t.TempDir()
+	storeA, err := db.Open(dirA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeA.Close()
+
+	dirB := t.TempDir()
+	storeB, err := db.Open(dirB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeB.Close()
+
+	// Simulate starter topics created 1 day apart on two independent devices.
+	if err := storeA.UpsertStudyTopic(model.StudyTopic{
+		ID:        "topic:backend",
+		Name:      "Backend Study",
+		Category:  "Engineering",
+		Color:     "#38bdf8",
+		CreatedAt: "2026-11-30T08:00:00Z",
+		UpdatedAt: "2026-11-30T08:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storeB.UpsertStudyTopic(model.StudyTopic{
+		ID:        "topic:backend",
+		Name:      "Backend Study",
+		Category:  "Engineering",
+		Color:     "#38bdf8",
+		CreatedAt: "2026-12-01T08:00:00Z",
+		UpdatedAt: "2026-12-01T08:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var cloudRaw []byte
+	md5Of := func(b []byte) string {
+		sum := md5.Sum(b)
+		return hex.EncodeToString(sum[:])
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/drive/v3/files/f1":
+			mu.Lock()
+			data := append([]byte(nil), cloudRaw...)
+			mu.Unlock()
+			if r.URL.Query().Get("alt") == "media" {
+				_, _ = w.Write(data)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "f1", "md5Checksum": md5Of(data)})
+		case r.Method == http.MethodPatch && r.URL.Path == "/upload/drive/v3/files/f1":
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			cloudRaw = body
+			csum := md5Of(cloudRaw)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "f1", "md5Checksum": csum})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	makeSvc := func(st *db.Store, dir string, tok *secrets.GoogleDriveToken) *Service {
+		cli := &GoogleDriveClient{
+			APIBaseURL:    srv.URL + "/drive/v3",
+			UploadBaseURL: srv.URL + "/upload/drive/v3",
+			HTTPClient:    srv.Client(),
+		}
+		cfg := model.DefaultSettings()
+		cfg.CloudSyncEnabled = true
+		cfg.CloudProvider = model.CloudProviderGoogleDrive
+		cfg.CloudDriveFileID = "f1"
+		_, _ = st.SaveSettingsPreserveTimestamp(cfg, "")
+		return NewDriveServiceForTest(st, dir, cli, tok)
+	}
+
+	tokA := secrets.GoogleDriveToken{AccessToken: "ok", RefreshToken: "r", Expiry: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}
+	tokB := secrets.GoogleDriveToken{AccessToken: "ok", RefreshToken: "r", Expiry: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}
+	svcA := makeSvc(storeA, dirA, &tokA)
+	svcB := makeSvc(storeB, dirB, &tokB)
+
+	ctx := context.Background()
+	if _, err := svcA.SyncNow(ctx); err != nil {
+		t.Fatalf("svcA initial SyncNow: %v", err)
+	}
+	if _, err := svcB.SyncNow(ctx); err != nil {
+		t.Fatalf("svcB initial SyncNow: %v", err)
+	}
+	// After A syncs once to pull B's newer UpdatedAt (while keeping earliest CreatedAt), both A and B must converge with zero further pushes.
+	if _, err := svcA.SyncNow(ctx); err != nil {
+		t.Fatalf("svcA converge SyncNow: %v", err)
+	}
+	resA, err := svcA.SyncNow(ctx)
+	if err != nil || resA.PushedChanges || !strings.Contains(resA.Summary, "Up to date") {
+		t.Fatalf("expected svcA Up to date with no ping-pong push, got %+v, err=%v", resA, err)
+	}
+	resB, err := svcB.SyncNow(ctx)
+	if err != nil || resB.PushedChanges || !strings.Contains(resB.Summary, "Up to date") {
+		t.Fatalf("expected svcB Up to date with no ping-pong push, got %+v, err=%v", resB, err)
+	}
+}

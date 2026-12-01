@@ -25,6 +25,15 @@ object SyncMerge {
         return a.compareTo(b)
     }
 
+    fun earliestIso(aRaw: String, bRaw: String): String {
+        val a = aRaw.trim()
+        val b = bRaw.trim()
+        if (a.isEmpty()) return b
+        if (b.isEmpty()) return a
+        val cmp = compareIso(b, a)
+        return if (cmp < 0 || (cmp == 0 && b < a)) b else a
+    }
+
     fun sessionMergeKey(s: StudySession): String {
         val cid = s.clientId.trim()
         if (cid.isNotEmpty()) return cid
@@ -143,13 +152,14 @@ object SyncMerge {
             val winnerBase: Int
             when {
                 lt != null && rt != null -> {
-                    if (compareIso(rt.updatedAt, lt.updatedAt) > 0) {
-                        winner = rt
+                    winner = if (compareIso(rt.updatedAt, lt.updatedAt) > 0) {
                         winnerBase = max(0, rt.totalMinutes - (remoteTopicSess[id] ?: 0))
+                        rt
                     } else {
-                        winner = lt
                         winnerBase = max(0, lt.totalMinutes - (localTopicSess[id] ?: 0))
+                        lt
                     }
+                    winner = winner.copy(createdAt = earliestIso(lt.createdAt, rt.createdAt))
                 }
                 lt != null -> {
                     winner = lt
@@ -300,7 +310,7 @@ object SyncMerge {
         tags = winner.tags.ifEmpty { loser.tags },
         notes = winner.notes.ifEmpty { loser.notes },
         deadline = winner.deadline.ifEmpty { loser.deadline },
-        createdAt = winner.createdAt.ifEmpty { loser.createdAt },
+        createdAt = earliestIso(winner.createdAt, loser.createdAt),
     )
 
     private fun problemsEquivalent(a: Problem, b: Problem): Boolean =
@@ -313,6 +323,7 @@ object SyncMerge {
             a.solvedAt == b.solvedAt &&
             a.timeMinutes == b.timeMinutes &&
             a.notes == b.notes &&
+            a.createdAt == b.createdAt &&
             a.updatedAt == b.updatedAt &&
             a.tags == b.tags
 

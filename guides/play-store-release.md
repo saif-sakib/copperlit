@@ -74,4 +74,6 @@ make install-android
    - Codeforces handle & study sync data stay on-device or in the user's own Google Drive (`drive.appdata`, optional & user-initiated).
 3. **App Content → Foreground Service Permissions (`specialUse`)**:
    - Declare `specialUse` for the user-initiated study stopwatch and countdown timer (`TimerService`).
-   - Attach a short screen-recording clip starting the focus timer and showing the persistent notification & completion alarm.
+   - Attach a short screen-recording clip starting the focus timer and showing the live lock-screen chronometer, AOD Focus View, and completion alarm.
+4. **Optional Floating Glass Pill Overlay (`SYSTEM_ALERT_WINDOW`)**:
+   - Disabled by default and only requested when the user explicitly toggles **Glass Pill** on. Disclosed in `docs/privacy.html` as a user-initiated productivity timer overlay with zero screen capture or data transmission.

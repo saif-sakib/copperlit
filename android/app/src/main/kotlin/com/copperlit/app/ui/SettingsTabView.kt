@@ -7,6 +7,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -18,6 +19,7 @@ import com.copperlit.app.BuildConfig
 import com.copperlit.app.R
 import com.copperlit.app.cf.ProblemPlanner
 import com.copperlit.app.model.*
+import com.copperlit.app.timer.GlassPillOverlay
 
 /**
  * Full standalone phone settings & CF config tab so the Android app needs zero Desktop dependency.
@@ -33,6 +35,12 @@ class SettingsTabView(
         fun onReplanDeadlines(mode: ProblemPlanner.ScheduleMode)
         fun onReshuffleSeed()
         fun onToggleSound(enabled: Boolean)
+        fun onTogglePill(enabled: Boolean)
+        fun onSetPillPosition(position: String)
+        fun onResetPillPosition()
+        fun onTogglePillClickThrough(enabled: Boolean)
+        fun onTogglePillWhenPaused(enabled: Boolean)
+        fun onOpenAmbientMode()
         fun onExportJson()
         fun onImportJson()
         fun onExportCsv()
@@ -59,6 +67,21 @@ class SettingsTabView(
 
     private val soundSwitch: Switch
     private var suppressSoundEvent = false
+
+    private val pillEnableSwitch: Switch
+    private val pillPermHint: TextView
+    private val pillPosSpinner: Spinner
+    private val pillClickSwitch: Switch
+    private val pillPausedSwitch: Switch
+    private var suppressPillEvents = false
+    private var lastBoundPillPos = GlassPillOverlay.POS_RIGHT_CAMERA
+
+    private val pillPositions = listOf(
+        GlassPillOverlay.POS_RIGHT_CAMERA to "Beside Camera (Right)",
+        GlassPillOverlay.POS_LEFT_CAMERA to "Beside Camera (Left)",
+        GlassPillOverlay.POS_BELOW_CAMERA to "Below Camera Cutout",
+        GlassPillOverlay.POS_CUSTOM to "Custom Dragged Position",
+    )
 
     private val planModes = listOf(
         PLAN_MODE_NEW_ONLY to "Schedule new only (keep existing dates)",
@@ -215,7 +238,98 @@ class SettingsTabView(
         planCard.addView(saveBtn)
         planCard.addView(replanRow)
 
-        // Card 3: Alerts, Backups & About
+        // Card 3: Floating Glass Pill & Lock Screen / AOD
+        val pillCard = UiHelpers.makeCard(ctx, padDp = 15)
+        pillCard.addView(UiHelpers.makeLabel(ctx, "Glass Pill & Lock Screen", sizeSp = 16f, bold = true))
+        pillCard.addView(UiHelpers.space(ctx, heightDp = 4))
+        pillCard.addView(
+            UiHelpers.makeLabel(
+                ctx,
+                "Floating glass pill beside your front camera while running, plus live Lock Screen / AOD countdown.",
+                sizeSp = 12f,
+                colorRes = R.color.ink_secondary,
+            ),
+        )
+        pillEnableSwitch = Switch(ctx).apply {
+            setOnCheckedChangeListener { _, isChecked ->
+                if (!suppressPillEvents) callbacks.onTogglePill(isChecked)
+            }
+        }
+        pillPermHint = UiHelpers.makeLabel(ctx, "", sizeSp = 11.5f, colorRes = R.color.copper)
+        pillPosSpinner = Spinner(ctx).apply {
+            adapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, pillPositions.map { it.second })
+            setBackgroundResource(R.drawable.bg_surface2)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, pos: Int, id: Long) {
+                    val chosen = pillPositions[pos.coerceIn(0, pillPositions.lastIndex)].first
+                    if (!suppressPillEvents && chosen != lastBoundPillPos) {
+                        lastBoundPillPos = chosen
+                        callbacks.onSetPillPosition(chosen)
+                    }
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+        }
+        pillClickSwitch = Switch(ctx).apply {
+            setOnCheckedChangeListener { _, isChecked ->
+                if (!suppressPillEvents) callbacks.onTogglePillClickThrough(isChecked)
+            }
+        }
+        pillPausedSwitch = Switch(ctx).apply {
+            setOnCheckedChangeListener { _, isChecked ->
+                if (!suppressPillEvents) callbacks.onTogglePillWhenPaused(isChecked)
+            }
+        }
+        val pillPosRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = UiHelpers.dp(ctx, 6); bottomMargin = UiHelpers.dp(ctx, 6) }
+            addView(pillPosSpinner.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f).apply {
+                    marginEnd = UiHelpers.dp(ctx, 8)
+                }
+            })
+            addView(
+                UiHelpers.makeButton(ctx, "Reset Pos", R.drawable.bg_btn_secondary, compact = true) {
+                    callbacks.onResetPillPosition()
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f) },
+            )
+        }
+        val openAodBtn = UiHelpers.makeButton(ctx, "Open Lock-Screen / AOD Focus View", R.drawable.bg_btn_primary, compact = true) {
+            callbacks.onOpenAmbientMode()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = UiHelpers.dp(ctx, 8) }
+        }
+        val lockTip = UiHelpers.makeLabel(
+            ctx,
+            "Tip: If Lock Screen / Samsung Now Bar hides details, allow \"Show content\" on Lock Screen notifications and enable \"Live notifications\" under Lock screen → Now bar.",
+            sizeSp = 11.5f,
+            colorRes = R.color.ink_muted,
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = UiHelpers.dp(ctx, 8) }
+        }
+
+        pillCard.addView(switchRow(ctx, "Floating Glass Pill beside camera", pillEnableSwitch))
+        pillCard.addView(pillPermHint)
+        pillCard.addView(UiHelpers.space(ctx, heightDp = 6))
+        pillCard.addView(UiHelpers.makeLabel(ctx, "Glass Pill Position (or drag anytime)", sizeSp = 12f, colorRes = R.color.ink_secondary))
+        pillCard.addView(pillPosRow)
+        pillCard.addView(switchRow(ctx, "Click-through lock (ignore touches)", pillClickSwitch))
+        pillCard.addView(switchRow(ctx, "Keep pill visible when paused", pillPausedSwitch))
+        pillCard.addView(openAodBtn)
+        pillCard.addView(lockTip)
+
+        // Card 4: Alerts, Backups & About
         val backupCard = UiHelpers.makeCard(ctx, padDp = 15)
         backupCard.addView(UiHelpers.makeLabel(ctx, "Timer Alerts & Backups", sizeSp = 16f, bold = true))
         soundSwitch = Switch(ctx).apply {
@@ -298,6 +412,8 @@ class SettingsTabView(
         col.addView(UiHelpers.space(ctx, heightDp = 12))
         col.addView(planCard)
         col.addView(UiHelpers.space(ctx, heightDp = 12))
+        col.addView(pillCard)
+        col.addView(UiHelpers.space(ctx, heightDp = 12))
         col.addView(backupCard)
         addView(col)
     }
@@ -311,6 +427,11 @@ class SettingsTabView(
         autoSyncOnLaunch: Boolean,
         soundEnabled: Boolean,
         cfBusy: Boolean,
+        pillEnabled: Boolean,
+        overlayGranted: Boolean,
+        pillPosition: String,
+        pillClickThrough: Boolean,
+        pillWhenPaused: Boolean,
     ) {
         currentSeed = cfg.shuffleSeed
         if (!handleInput.hasFocus()) handleInput.setText(cfg.handle)
@@ -335,6 +456,22 @@ class SettingsTabView(
         suppressSoundEvent = true
         soundSwitch.isChecked = soundEnabled
         suppressSoundEvent = false
+
+        suppressPillEvents = true
+        pillEnableSwitch.isChecked = pillEnabled && overlayGranted
+        pillPermHint.text = if (!overlayGranted) {
+            "Overlay permission needed — toggle on to grant \"Display over other apps\"."
+        } else if (pillEnabled) {
+            "Drag pill beside camera or lock it with Click-through. Double-tap toggles timer."
+        } else {
+            "Permission granted — toggle on to float beside your front camera."
+        }
+        lastBoundPillPos = pillPosition.ifEmpty { GlassPillOverlay.POS_RIGHT_CAMERA }
+        val pIdx = pillPositions.indexOfFirst { it.first == lastBoundPillPos }.coerceAtLeast(0)
+        pillPosSpinner.setSelection(pIdx)
+        pillClickSwitch.isChecked = pillClickThrough
+        pillPausedSwitch.isChecked = pillWhenPaused
+        suppressPillEvents = false
 
         cfSyncBtn.isEnabled = !cfBusy
         cfSyncBtn.text = if (cfBusy) "Syncing…" else "Sync CF"

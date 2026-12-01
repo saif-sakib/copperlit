@@ -153,6 +153,7 @@ ON CONFLICT(id) DO UPDATE SET
 	color = excluded.color,
 	total_minutes = excluded.total_minutes,
 	archived = excluded.archived,
+	created_at = CASE WHEN excluded.created_at != '' THEN excluded.created_at ELSE study_topics.created_at END,
 	updated_at = excluded.updated_at`
 
 func upsertTopicExec(exec executor, t model.StudyTopic, now string) error {

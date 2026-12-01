@@ -7,15 +7,21 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.media.RingtoneManager
 import android.os.Binder
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.copperlit.app.MainActivity
 import com.copperlit.app.R
 import com.copperlit.app.data.CopperlitDb
 import com.copperlit.app.model.*
+import com.copperlit.app.ui.FocusAmbientActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,6 +45,7 @@ class TimerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var db: CopperlitDb
     private lateinit var notifMgr: NotificationManager
+    private lateinit var glassPill: GlassPillOverlay
 
     private var timerState: TimerState = TimerState()
     private var tickJob: Job? = null
@@ -51,18 +58,30 @@ class TimerService : Service() {
     val events = _events.asSharedFlow()
 
     companion object {
-        private const val CH_TIMER = "copperlit_timer"
+        private const val CH_TIMER_LEGACY = "copperlit_timer"
+        private const val CH_TIMER = "copperlit_timer_live_v2"
         private const val CH_ALARM = "copperlit_alarm"
         private const val NOTIF_ID_TIMER = 1001
         private const val NOTIF_ID_ALARM = 1002
         const val ACTION_TOGGLE = "com.copperlit.app.ACTION_TIMER_TOGGLE"
         const val ACTION_SAVE = "com.copperlit.app.ACTION_TIMER_SAVE"
+
+        /**
+         * Computes wall-clock Notification `when` base for native Lock Screen / AOD Chronometer.
+         */
+        fun computeChronometerBase(snap: TimerSnapshot, wallNowMs: Long): Long =
+            if (snap.mode == "down" && !snap.overtime) {
+                wallNowMs + snap.displayMs.coerceAtLeast(0L)
+            } else {
+                wallNowMs - snap.displayMs.coerceAtLeast(0L)
+            }
     }
 
     override fun onCreate() {
         super.onCreate()
         db = CopperlitDb(applicationContext)
         notifMgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        glassPill = GlassPillOverlay(applicationContext, db) { toggle() }
         ensureChannels()
         restoreFromDb()
     }
@@ -72,13 +91,21 @@ class TimerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_TOGGLE -> toggle()
-            ACTION_SAVE -> saveCurrent(markSolved = false)
+            ACTION_SAVE -> runCatching { saveCurrent(markSolved = false) }.onFailure { err ->
+                Toast.makeText(applicationContext, err.message ?: "Unable to save session", Toast.LENGTH_SHORT).show()
+            }
         }
         return START_NOT_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        glassPill.repositionForConfigChange()
+    }
+
     override fun onDestroy() {
         tickJob?.cancel()
+        glassPill.hide()
         scope.cancel()
         db.close()
         super.onDestroy()
@@ -86,6 +113,10 @@ class TimerService : Service() {
 
     fun reloadFromDb() {
         restoreFromDb()
+    }
+
+    fun refreshOverlaySettings() {
+        glassPill.update(computeSnapshot(timerState))
     }
 
     private fun restoreFromDb() {
@@ -103,8 +134,14 @@ class TimerService : Service() {
                 else -> TimerState()
             }
         }
-        overtimeAlerted = computeSnapshot(timerState).overtime
-        publish(updateForeground = timerState.startedAt != null)
+        val snap = computeSnapshot(timerState)
+        overtimeAlerted = snap.overtime
+        if (timerState.startedAt != null) {
+            promoteForeground(snap)
+        } else {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+        publish(updateForeground = false)
     }
 
     fun selectTarget(kind: String, key: String) {
@@ -265,24 +302,27 @@ class TimerService : Service() {
                 val now = System.currentTimeMillis()
                 val snap = computeSnapshot(timerState, now)
                 _snapshot.value = snap
+                glassPill.update(snap)
                 if (snap.overtime && !overtimeAlerted) {
                     overtimeAlerted = true
                     triggerOvertimeAlarm(snap)
+                    notifMgr.notify(NOTIF_ID_TIMER, buildOngoingNotification(snap, now))
                     _events.tryEmit("overtime")
                 }
-                notifMgr.notify(NOTIF_ID_TIMER, buildOngoingNotification(snap))
                 delay(1000L)
             }
         }
     }
 
     private fun publish(updateForeground: Boolean) {
-        val snap = computeSnapshot(timerState)
+        val now = System.currentTimeMillis()
+        val snap = computeSnapshot(timerState, now)
         _snapshot.value = snap
+        glassPill.update(snap)
         if (timerState.startedAt != null) {
             ensureTicker()
             if (updateForeground) {
-                notifMgr.notify(NOTIF_ID_TIMER, buildOngoingNotification(snap))
+                notifMgr.notify(NOTIF_ID_TIMER, buildOngoingNotification(snap, now))
             }
         }
     }
@@ -367,19 +407,37 @@ class TimerService : Service() {
 
     private fun promoteForeground(snap: TimerSnapshot) {
         val startIntent = Intent(applicationContext, TimerService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            applicationContext.startForegroundService(startIntent)
-        } else {
-            applicationContext.startService(startIntent)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                applicationContext.startForegroundService(startIntent)
+            } else {
+                applicationContext.startService(startIntent)
+            }
         }
-        startForeground(NOTIF_ID_TIMER, buildOngoingNotification(snap))
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID_TIMER,
+                buildOngoingNotification(snap, System.currentTimeMillis()),
+                fgsType,
+            )
+        }
     }
 
     private fun ensureChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { notifMgr.deleteNotificationChannel(CH_TIMER_LEGACY) }
             notifMgr.createNotificationChannel(
-                NotificationChannel(CH_TIMER, "Active Focus Timer", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Shows the running stopwatch or countdown in your notification shade"
+                NotificationChannel(CH_TIMER, "Live Focus Timer (Lock Screen)", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Shows the live stopwatch or countdown on lock screen and status shade without sound"
+                    setSound(null, null)
+                    enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     setShowBadge(false)
                 },
             )
@@ -387,12 +445,13 @@ class TimerService : Service() {
                 NotificationChannel(CH_ALARM, "Countdown Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Alerts when a focus countdown reaches zero"
                     enableVibration(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 },
             )
         }
     }
 
-    private fun buildOngoingNotification(snap: TimerSnapshot): Notification {
+    private fun buildOngoingNotification(snap: TimerSnapshot, wallNowMs: Long): Notification {
         val openPending = PendingIntent.getActivity(
             this,
             0,
@@ -411,20 +470,44 @@ class TimerService : Service() {
             Intent(this, TimerService::class.java).setAction(ACTION_SAVE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val statusText = when {
-            snap.overtime -> "${snap.clockText} Overtime · ${snap.title}"
-            snap.running -> "${snap.clockText} · ${snap.title}"
-            else -> "Paused ${snap.clockText} · ${snap.title}"
+        val aodPending = PendingIntent.getActivity(
+            this,
+            3,
+            Intent(this, FocusAmbientActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val modeLabel = when {
+            snap.overtime -> "Overtime"
+            snap.mode == "down" -> "Countdown · ${snap.limitMin}m"
+            else -> "Focusing"
         }
+        val subText = if (snap.category.isNotBlank()) "${snap.title} · ${snap.category}" else snap.title
+        val liveExtras = Bundle().apply {
+            putBoolean("android.requestPromotedOngoing", true)
+            putCharSequence("android.shortCriticalText", snap.clockText)
+        }
+
         return NotificationCompat.Builder(this, CH_TIMER)
             .setSmallIcon(R.drawable.ic_stat_timer)
-            .setContentTitle("Copperlit Focus Timer")
-            .setContentText(statusText)
+            .setContentTitle("$modeLabel — ${snap.title}")
+            .setContentText(if (snap.overtime) "Elapsed past limit · Tap AOD for dim lock screen" else subText)
+            .setSubText(snap.category.ifEmpty { "Copperlit Focus" })
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setShowWhen(true)
+            .setUsesChronometer(snap.running)
+            .setChronometerCountDown(snap.mode == "down" && !snap.overtime)
+            .setWhen(computeChronometerBase(snap, wallNowMs))
+            .addExtras(liveExtras)
             .setContentIntent(openPending)
             .addAction(0, if (snap.running) "Pause" else "Resume", togglePending)
             .addAction(0, "Save", savePending)
+            .addAction(0, "AOD", aodPending)
             .build()
     }
 
@@ -441,6 +524,7 @@ class TimerService : Service() {
             .setContentTitle("Time's up!")
             .setContentText("${snap.title} — now counting overtime")
             .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(openPending)
         if (soundEnabled) {

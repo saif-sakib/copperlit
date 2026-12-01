@@ -166,6 +166,7 @@ ON CONFLICT(key) DO UPDATE SET
 	source = excluded.source,
 	tags_json = excluded.tags_json,
 	notes = excluded.notes,
+	created_at = CASE WHEN excluded.created_at != '' THEN excluded.created_at ELSE problems.created_at END,
 	updated_at = excluded.updated_at`
 
 func upsertProblemExec(exec executor, p model.Problem, now string) error {
