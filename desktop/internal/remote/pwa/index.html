@@ -68,12 +68,19 @@
         </div>
       </div>
       <div style="display:flex; align-items:center; gap:6px;">
-        <span id="conn-pill" class="conn-pill">● LOCAL</span>
-        <button id="hdr-sync-btn" class="btn sm" title="Sync Now">↻</button>
+        <button id="conn-pill" type="button" class="conn-pill" title="Open Sync &amp; Settings">● LOCAL</button>
+        <button id="hdr-sync-btn" class="btn sm hidden" title="Sync Now">↻</button>
       </div>
     </header>
 
     <main>
+      <div id="running-bar" class="running-bar hidden" title="Jump to active timer">
+        <span id="rb-dot" class="dot" style="background:var(--green);"></span>
+        <span id="rb-name" class="rb-name"></span>
+        <span id="rb-clock" class="rb-clock">00:00</span>
+        <button id="running-bar-pause" type="button" class="btn xs">Pause</button>
+      </div>
+
       <details id="install-help" class="disclosure install-help hidden">
         <summary>Add to Home Screen</summary>
         <p>You can also keep using Copperlit in this browser.</p>
@@ -97,7 +104,8 @@
             <button id="mode-down" type="button">Countdown</button>
           </div>
 
-          <div id="presets-row" class="hidden" style="display:flex; gap:6px; margin-bottom:8px;">
+          <div id="presets-row" class="hidden" style="display:flex; gap:6px; margin-bottom:8px; align-items:center;">
+            <input id="preset-custom" class="input" type="number" min="1" max="300" aria-label="Countdown minutes" style="width:62px; padding:5px 6px; text-align:center; font-family:var(--mono);" />
             <button class="btn sm preset" style="flex:1;" data-min="20">20m</button>
             <button class="btn sm preset" style="flex:1;" data-min="30">30m</button>
             <button class="btn sm preset" style="flex:1;" data-min="45">45m</button>
@@ -111,6 +119,7 @@
             </svg>
             <div id="t-badge" class="badge">○ READY</div>
             <div id="t-clock" class="clock">00:00</div>
+            <div id="t-logged" class="clock-sub"></div>
           </div>
 
           <div style="display:flex; gap:8px; margin-bottom:8px;">
@@ -141,7 +150,10 @@
       <!-- TAB 2: TODAY -->
       <section id="tab-today" class="hidden">
         <section id="phone-routine" class="card hidden" aria-labelledby="phone-routine-title">
-          <div class="card-title" id="phone-routine-title">Daily plan</div>
+          <div class="card-title" id="phone-routine-title">
+            <span>Daily plan</span>
+            <span id="phone-routine-tally" style="font-family:var(--mono); font-size:11px;"></span>
+          </div>
           <div id="phone-routine-content"></div>
         </section>
         <div class="kpi-2">
@@ -214,7 +226,10 @@
               <span id="q-count" style="font-family:var(--mono);">0</span>
             </div>
           </div>
-          <input id="q-search" class="input" style="margin-bottom:8px;" placeholder="Search problem name or contest key…" />
+          <div class="search-wrap" style="margin-bottom:8px;">
+            <input id="q-search" class="input" placeholder="Search problem, contest, tag…" />
+            <button id="q-search-clear" type="button" class="search-clear hidden" aria-label="Clear search">✕</button>
+          </div>
           <div class="seg three" style="margin-bottom:10px;">
             <button class="q-filter active" data-f="active" type="button">Pending</button>
             <button class="q-filter" data-f="all" type="button">All</button>
@@ -263,10 +278,16 @@
             <input id="cfg-goal-min" class="input" type="number" min="15" max="960" step="15" style="width:90px; font-family:var(--mono);" />
             <button id="btn-save-goal" class="btn sm">Save</button>
           </div>
+          <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px;">
+            <label for="cfg-sound" style="font-size:13px; flex:1; display:flex; align-items:center; gap:8px; cursor:pointer;">
+              <input id="cfg-sound" type="checkbox" style="accent-color:var(--accent); width:16px; height:16px;" />
+              <span>Sound effects</span>
+            </label>
+          </div>
           <div style="display:flex; gap:8px; align-items:center;">
             <label for="cfg-celebrations" style="font-size:13px; flex:1; display:flex; align-items:center; gap:8px; cursor:pointer;">
               <input id="cfg-celebrations" type="checkbox" style="accent-color:var(--accent); width:16px; height:16px;" />
-              <span>Solve celebrations &amp; sound</span>
+              <span>Solve celebrations</span>
             </label>
             <button id="btn-test-celebration" class="btn sm" type="button">🎉 Test</button>
           </div>
@@ -295,7 +316,7 @@
     </main>
 
     <nav>
-      <button class="nav-btn active" data-tab="timer" aria-current="page"><span class="ico">⏱</span><span>Timer</span></button>
+      <button class="nav-btn active" data-tab="timer" aria-current="page"><span class="ico">⏱</span><span>Timer</span><span class="nav-live-dot hidden" id="nav-timer-dot"></span></button>
       <button class="nav-btn" data-tab="today"><span class="ico">◔</span><span>Today</span></button>
       <button class="nav-btn" data-tab="queue"><span class="ico">☰</span><span>Queue</span></button>
       <button class="nav-btn" data-tab="sync"><span class="ico">☁</span><span>Sync</span></button>

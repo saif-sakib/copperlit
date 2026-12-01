@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useState } from 'preact/hooks';
 import { api } from '../api';
 import type { Problem, ProblemStatus, ThemeMode } from '../types';
 import { ratingColor, unlockAudioContext } from '../utils/format';
@@ -25,11 +25,13 @@ export function ProblemDrawer({
   const [timeMinutes, setTimeMinutes] = useState(0);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (problem) {
       setError('');
+      setConfirmDelete(false);
       setStatus(problem.status);
       setDeadline(problem.deadline || '');
       setTimeMinutes(problem.timeMinutes || 0);
@@ -37,11 +39,16 @@ export function ProblemDrawer({
     }
   }, [problem?.key, problem?.status, problem?.deadline, problem?.timeMinutes, problem?.notes]);
 
-  if (!problem) return null;
+  const isDirty = Boolean(
+    problem &&
+      (status !== problem.status ||
+        deadline !== (problem.deadline || '') ||
+        timeMinutes !== (problem.timeMinutes || 0) ||
+        notes !== (problem.notes || '')),
+  );
 
-  const rColor = ratingColor(problem.rating, theme);
-
-  const handleSave = async () => {
+  const handleSave = useCallback(async () => {
+    if (!problem) return;
     unlockAudioContext();
     setSaving(true);
     setError('');
@@ -54,7 +61,25 @@ export function ProblemDrawer({
     } finally {
       setSaving(false);
     }
-  };
+  }, [problem, notes, deadline, timeMinutes, status, onUpdated, onClose]);
+
+  useEffect(() => {
+    if (!problem) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 's' || e.key === 'Enter')) {
+        e.preventDefault();
+        if (isDirty && !saving) {
+          void handleSave();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [problem, isDirty, saving, handleSave]);
+
+  if (!problem) return null;
+
+  const rColor = ratingColor(problem.rating, theme);
 
   const handleDelete = async () => {
     setSaving(true);
@@ -178,13 +203,24 @@ export function ProblemDrawer({
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
-          <button class="btn danger sm" type="button" onClick={handleDelete}>
-            Delete
-          </button>
+          {confirmDelete ? (
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <button class="btn danger sm" type="button" disabled={saving} onClick={handleDelete}>
+                Confirm Delete
+              </button>
+              <button class="btn ghost sm" type="button" disabled={saving} onClick={() => setConfirmDelete(false)}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button class="btn danger sm" type="button" disabled={saving} onClick={() => setConfirmDelete(true)}>
+              Delete
+            </button>
+          )}
           <div style={{ display: 'flex', gap: '8px' }}>
             <button class="btn" type="button" onClick={onClose}>Cancel</button>
-            <button class="btn primary" type="button" disabled={saving} onClick={handleSave}>
-              {saving ? 'Saving…' : 'Save Changes'}
+            <button class="btn primary" type="button" disabled={!isDirty || saving} onClick={handleSave} title="Ctrl+S or Ctrl+Enter">
+              {saving ? 'Saving…' : isDirty ? 'Save Changes' : 'Saved'}
             </button>
           </div>
         </div>

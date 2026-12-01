@@ -1,16 +1,16 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { Problem, StudyTopic, TimerKind } from '../types';
 import { todayISO } from '../utils/format';
+import { CATEGORY_SUGGESTIONS, TOPIC_COLORS } from '../utils/topics';
 
 const QUICK_MINUTES = [15, 30, 45, 60, 90, 120];
-const TOPIC_COLORS = ['#38bdf8', '#a855f7', '#22c55e', '#f59e0b', '#ec4899', '#ef4444'];
-const CATEGORY_SUGGESTIONS = ['Engineering', 'Backend', 'Systems', 'CS', 'Math', 'Reading'];
 
 export function LogStudyModal({
   open,
   topics,
   problems,
   initialTopicId,
+  initialProblemKey,
   onClose,
   onSubmit,
 }: {
@@ -18,6 +18,7 @@ export function LogStudyModal({
   topics: StudyTopic[];
   problems: Problem[];
   initialTopicId?: string;
+  initialProblemKey?: string;
   onClose: () => void;
   onSubmit: (payload: {
     kind: TimerKind;
@@ -34,15 +35,27 @@ export function LogStudyModal({
   const [topicId, setTopicId] = useState<string>('');
   const [customTitle, setCustomTitle] = useState('');
   const [customCategory, setCustomCategory] = useState('Engineering');
-  const [customColor, setCustomColor] = useState('#38bdf8');
+  const [customColor, setCustomColor] = useState<string>(TOPIC_COLORS[0]);
   const [problemKey, setProblemKey] = useState('');
+  const [problemQuery, setProblemQuery] = useState('');
   const [minutes, setMinutes] = useState(45);
   const [studyDate, setStudyDate] = useState(todayISO());
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  const activeProblems = problems.filter((p) => p.status !== 'Skipped').slice(0, 60);
+  const selectableProblems = useMemo(() => {
+    const rank = (status: Problem['status']) =>
+      status === 'In Progress' ? 0 : status === 'Todo' ? 1 : status === 'Solved' ? 2 : 3;
+    const base = problems
+      .filter((p) => p.status !== 'Skipped' || p.key === initialProblemKey)
+      .sort((a, b) => rank(a.status) - rank(b.status));
+    const q = problemQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((p) =>
+      `${p.name} ${p.key} ${p.contestName} ${p.tags.join(' ')}`.toLowerCase().includes(q),
+    );
+  }, [problems, problemQuery, initialProblemKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -50,18 +63,27 @@ export function LogStudyModal({
     setSaving(false);
     setStudyDate(todayISO());
     setNotes('');
-    if (initialTopicId && topics.some((t) => t.id === initialTopicId)) {
+    setProblemQuery('');
+    if (initialProblemKey && problems.some((p) => p.key === initialProblemKey)) {
+      setKind('problem');
+      setProblemKey(initialProblemKey);
+    } else if (initialTopicId && topics.some((t) => t.id === initialTopicId)) {
       setKind('topic');
       setTopicId(initialTopicId);
-    } else if (topics.length > 0) {
-      setTopicId(topics[0].id);
     } else {
-      setTopicId('__custom__');
+      setKind('topic');
+      setTopicId(topics.length > 0 ? topics[0].id : '__custom__');
     }
-    if (activeProblems.length > 0 && !problemKey) {
-      setProblemKey(activeProblems[0].key);
+    if (!initialProblemKey && selectableProblems.length > 0) {
+      setProblemKey((prev) => prev || selectableProblems[0].key);
     }
-  }, [open, initialTopicId, topics]);
+  }, [open, initialProblemKey, initialTopicId, topics, problems]);
+
+  useEffect(() => {
+    if (selectableProblems.length > 0 && !selectableProblems.some((p) => p.key === problemKey)) {
+      setProblemKey(selectableProblems[0].key);
+    }
+  }, [selectableProblems, problemKey]);
 
   if (!open) return null;
 
@@ -226,15 +248,36 @@ export function LogStudyModal({
         ) : (
           <div class="field">
             <label class="field-label">Codeforces Problem</label>
+            <div class="search-wrap" style={{ minWidth: 0, maxWidth: 'none' }}>
+              <span class="search-icon">⌕</span>
+              <input
+                class="input"
+                placeholder="Filter Codeforces problems…"
+                value={problemQuery}
+                onInput={(e) => setProblemQuery((e.target as HTMLInputElement).value)}
+              />
+              {problemQuery && (
+                <button
+                  type="button"
+                  class="search-clear"
+                  aria-label="Clear problem search"
+                  onClick={() => setProblemQuery('')}
+                >
+                  ✕
+                </button>
+              )}
+            </div>
             <select
               class="select"
               value={problemKey}
               onChange={(e) => setProblemKey((e.target as HTMLSelectElement).value)}
             >
-              {activeProblems.length === 0 ? (
-                <option value="">No Codeforces problems tracked yet</option>
+              {selectableProblems.length === 0 ? (
+                <option value="">
+                  {problems.length === 0 ? 'No Codeforces problems tracked yet' : 'No matching problems'}
+                </option>
               ) : (
-                activeProblems.map((p) => (
+                selectableProblems.map((p) => (
                   <option key={p.key} value={p.key}>
                     [{p.status}] {p.name} ({p.rating || '?'})
                   </option>

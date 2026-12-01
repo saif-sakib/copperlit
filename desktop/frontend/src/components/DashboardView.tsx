@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import { api } from '../api';
 import { useTimerClock, type TimerReading } from '../hooks/useTimerClock';
-import type { DashboardStats, DaySolveStat, Settings, StudyTopic } from '../types';
+import type { DashboardStats, DaySolveStat, Problem, Settings, StudyTopic } from '../types';
 import {
   dueUrgency,
   formatDueShort,
@@ -10,6 +10,7 @@ import {
   formatRelativeTime,
   ratingColor,
 } from '../utils/format';
+import type { TrackerFilters } from './TrackerView';
 
 export function DashboardView({
   stats,
@@ -22,6 +23,8 @@ export function DashboardView({
   onStartTopicTimer,
   onOpenLogStudy,
   onDeleteSession,
+  onOpenProblem,
+  onFilterTracker,
 }: {
   stats: DashboardStats;
   settings: Settings;
@@ -33,12 +36,15 @@ export function DashboardView({
   onStartTopicTimer: (topicId: string) => void;
   onOpenLogStudy: () => void;
   onDeleteSession: (id: number) => void;
+  onOpenProblem: (p: Problem) => void;
+  onFilterTracker: (patch: Partial<TrackerFilters>) => void;
 }) {
   const [chartMode, setChartMode] = useState<'hours' | 'solves'>('hours');
   const [breakdownTab, setBreakdownTab] = useState<'today' | 'week'>('today');
   const [heatmapMode, setHeatmapMode] = useState<'hours' | 'solves'>('hours');
   const [hoverDayIdx, setHoverDayIdx] = useState<number | null>(null);
   const [hoverHeatDay, setHoverHeatDay] = useState<DaySolveStat | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   const studyGoalMin = Math.max(15, stats.goalStudyMin || settings.goalStudyMin || 120);
   const studyDayPct = Math.min(100, Math.round((stats.studiedTodayMin / studyGoalMin) * 100));
@@ -81,13 +87,13 @@ export function DashboardView({
           </div>
         </div>
         <button class="btn primary" onClick={onOpenLogStudy}>
-          + Log Study Time
+          + Log Study
         </button>
       </div>
 
       {/* Top KPI Row */}
       <div class="kpi-grid">
-        <div class="kpi-card">
+        <div class="kpi-card kpi-study">
           <div class="kpi-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span>Studied Today</span>
             {timer.snapshot.running && <LiveMinutes timer={timer} />}
@@ -103,7 +109,7 @@ export function DashboardView({
           </div>
         </div>
 
-        <div class="kpi-card">
+        <div class="kpi-card kpi-streak">
           <div class="kpi-label">Study Streak</div>
           <div class="kpi-val" style={{ color: stats.studyStreak > 0 ? '#f59e0b' : 'var(--ink)' }}>
             🔥 {stats.studyStreak}d
@@ -113,7 +119,7 @@ export function DashboardView({
           </div>
         </div>
 
-        <div class="kpi-card">
+        <div class="kpi-card kpi-solves">
           <div class="kpi-label">CF Solved Today</div>
           <div class="kpi-val">
             {stats.solvedToday}{' '}
@@ -128,7 +134,7 @@ export function DashboardView({
           </div>
         </div>
 
-        <div class="kpi-card">
+        <div class="kpi-card kpi-total">
           <div class="kpi-label">Total Time Invested</div>
           <div class="kpi-val">{stats.hoursInvested} h</div>
           <div class="kpi-foot">
@@ -191,16 +197,27 @@ export function DashboardView({
               const goalMax = chartMode === 'hours' ? maxStudyMin : maxDayCount;
               const goalY = 122 - (goalVal / Math.max(1, goalMax)) * 102;
               return (
-                <line
-                  x1="0"
-                  y1={goalY}
-                  x2="420"
-                  y2={goalY}
-                  stroke="var(--ink-muted)"
-                  stroke-dasharray="4 4"
-                  stroke-width="1"
-                  opacity="0.55"
-                />
+                <g>
+                  <line
+                    x1="0"
+                    y1={goalY}
+                    x2="420"
+                    y2={goalY}
+                    stroke="var(--ink-muted)"
+                    stroke-dasharray="4 4"
+                    stroke-width="1"
+                    opacity="0.55"
+                  />
+                  <text
+                    x="418"
+                    y={Math.max(10, goalY - 3)}
+                    text-anchor="end"
+                    font-size="8.5"
+                    fill="var(--ink-muted)"
+                  >
+                    Goal
+                  </text>
+                </g>
               );
             })()}
             {stats.last14Days.map((d, i) => {
@@ -219,7 +236,7 @@ export function DashboardView({
                 return (
                   <g key={d.date} onMouseEnter={() => setHoverDayIdx(i)} style={{ cursor: 'default' }}>
                     <title>{`${d.label}: ${formatDuration(totalMin)} (CF ${formatDuration(cfMin)}, Other ${formatDuration(customMin)}), ${d.count} solved`}</title>
-                    <rect x={x - 3} y="10" width="26" height="122" fill="transparent" />
+                    <rect x={x - 3} y="10" width="26" height="122" rx="5" fill={isHover ? 'var(--accent-soft)' : 'transparent'} />
                     {totalMin === 0 ? (
                       <rect x={x} y={120} width="20" height="2" rx="1" fill="var(--surface-2)" />
                     ) : (
@@ -279,7 +296,7 @@ export function DashboardView({
               return (
                 <g key={d.date} onMouseEnter={() => setHoverDayIdx(i)} style={{ cursor: 'default' }}>
                   <title>{`${d.label}: ${d.count} solved`}</title>
-                  <rect x={x - 3} y="10" width="26" height="122" fill="transparent" />
+                  <rect x={x - 3} y="10" width="26" height="122" rx="5" fill={isHover ? 'var(--accent-soft)' : 'transparent'} />
                   <rect
                     x={x}
                     y={y}
@@ -346,7 +363,7 @@ export function DashboardView({
                   No study sessions logged {breakdownTab === 'today' ? 'today' : 'this week'} yet.
                 </span>
                 <button class="btn sm" onClick={onOpenLogStudy}>
-                  + Log Study Time
+                  + Log Study
                 </button>
               </div>
             ) : (
@@ -471,13 +488,15 @@ export function DashboardView({
         <div class="card">
           <h3 class="card-title">
             <span>Recent Study Log</span>
-            <button class="btn ghost sm" onClick={onOpenLogStudy}>
-              + Log Session
-            </button>
+            {recentSessions.length > 0 && (
+              <span style={{ fontSize: '0.78rem', fontWeight: 500, textTransform: 'none' }}>
+                {recentSessions.length} latest
+              </span>
+            )}
           </h3>
           {recentSessions.length === 0 ? (
             <div class="breakdown-empty" style={{ padding: '1.8rem 0.85rem' }}>
-              <span>Save a Timer session or click + Log Session to record your daily study hours.</span>
+              <span>Save a Timer session or click + Log Study to record your daily study hours.</span>
             </div>
           ) : (
             <div class="session-list">
@@ -495,14 +514,39 @@ export function DashboardView({
                     </div>
                   </div>
                   <span class="mono session-mins">{formatDuration(s.minutes)}</span>
-                  <button
-                    class="btn ghost sm"
-                    title="Delete session entry"
-                    style={{ padding: '0.15rem 0.4rem', color: 'var(--ink-muted)' }}
-                    onClick={() => onDeleteSession(s.id)}
-                  >
-                    ×
-                  </button>
+                  {confirmDeleteId === s.id ? (
+                    <div style={{ display: 'flex', gap: '0.25rem', flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        class="btn danger sm"
+                        style={{ padding: '0.15rem 0.45rem' }}
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          onDeleteSession(s.id);
+                        }}
+                      >
+                        Delete?
+                      </button>
+                      <button
+                        type="button"
+                        class="btn ghost sm"
+                        style={{ padding: '0.15rem 0.4rem' }}
+                        onClick={() => setConfirmDeleteId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      class="btn ghost sm"
+                      title="Delete session entry"
+                      style={{ padding: '0.15rem 0.4rem', color: 'var(--ink-muted)' }}
+                      onClick={() => setConfirmDeleteId(s.id)}
+                    >
+                      ×
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -529,7 +573,15 @@ export function DashboardView({
                       {p.rating > 0 ? p.rating : '—'}
                     </span>
                     <div class="next-item-main">
-                      <div class="next-item-name" style={{ color: rColor }}>{p.name}</div>
+                      <button
+                        type="button"
+                        class="next-item-name-btn"
+                        style={{ color: rColor }}
+                        title={`Inspect ${p.name}`}
+                        onClick={() => onOpenProblem(p)}
+                      >
+                        {p.name}
+                      </button>
                       <div class="next-item-sub">
                         {p.status} · <span class={`due-pill ${urg}`} style={{ padding: '0 0.3rem' }}>{formatDueShort(p.deadline)}</span>
                       </div>
@@ -558,13 +610,19 @@ export function DashboardView({
               <span style={{ color: '#f59e0b' }}>■</span> Pending
             </span>
           </h3>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
             {stats.ratingBands.map((b) => {
               const solvedW = (b.solved / maxBandTotal) * 100;
               const pendW = (b.pending / maxBandTotal) * 100;
               return (
-                <div key={b.label} style={{ display: 'grid', gridTemplateColumns: '7.5rem 1fr 4.5rem', alignItems: 'center', gap: '0.7rem' }}>
-                  <span style={{ fontSize: '0.82rem', fontWeight: 700, color: ratingColor(b.min || 800, settings.theme) }}>
+                <button
+                  key={b.label}
+                  type="button"
+                  class="rating-band-row"
+                  title={`Filter Tracker by ${b.label}`}
+                  onClick={() => onFilterTracker({ filter: 'all', ratingBand: `${b.min}-${b.max}` })}
+                >
+                  <span style={{ fontSize: '0.82rem', fontWeight: 700, color: ratingColor(b.min || 800, settings.theme), textAlign: 'left' }}>
                     {b.label}
                   </span>
                   <div style={{ height: '0.7rem', borderRadius: '999px', background: 'var(--surface-2)', overflow: 'hidden', display: 'flex' }}>
@@ -574,58 +632,65 @@ export function DashboardView({
                   <span class="mono" style={{ fontSize: '0.82rem', textAlign: 'right', color: 'var(--ink-secondary)' }}>
                     {b.solved}/{b.solved + b.pending}
                   </span>
-                </div>
+                </button>
               );
             })}
           </div>
         </div>
 
         <div class="card">
-          <h3 class="card-title">Where You Stand</h3>
+          <h3 class="card-title">
+            <span>Where You Stand</span>
+            {stats.skipped > 0 && (
+              <button
+                type="button"
+                class="btn ghost sm"
+                style={{ fontSize: '0.76rem', fontWeight: 600, textTransform: 'none', letterSpacing: 0 }}
+                title="View all problems in Tracker"
+                onClick={() => onFilterTracker({ filter: 'all' })}
+              >
+                {stats.skipped} skipped
+              </button>
+            )}
+          </h3>
           <div class="stat-list">
-            <div class="stat-row">
+            <button type="button" class="stat-row clickable" onClick={() => onFilterTracker({ filter: 'active' })}>
               <span class="stat-row-label">Pending</span>
               <span class="stat-row-val">{stats.pending}</span>
-            </div>
-            <div class="stat-row">
+            </button>
+            <button type="button" class="stat-row clickable" onClick={() => onFilterTracker({ filter: 'doing' })}>
               <span class="stat-row-label">In progress</span>
               <span class="stat-row-val" style={{ color: 'var(--doing-fg)' }}>{stats.inProgress}</span>
-            </div>
-            <div class="stat-row">
+            </button>
+            <button type="button" class="stat-row clickable" onClick={() => onFilterTracker({ filter: 'overdue' })}>
               <span class="stat-row-label">Behind schedule</span>
               <span class="stat-row-val" style={{ color: stats.behindSchedule > 0 ? 'var(--overdue-fg)' : 'var(--ink)' }}>
                 {stats.behindSchedule}
               </span>
-            </div>
-            <div class="stat-row">
+            </button>
+            <button type="button" class="stat-row clickable" onClick={() => onFilterTracker({ filter: 'today' })}>
+              <span class="stat-row-label">Due today</span>
+              <span class="stat-row-val" style={{ color: stats.dueToday > 0 ? 'var(--soon-fg)' : 'var(--ink)' }}>
+                {stats.dueToday}
+              </span>
+            </button>
+            <button type="button" class="stat-row clickable" onClick={() => onFilterTracker({ filter: 'soon' })}>
               <span class="stat-row-label">Due within 3 days</span>
               <span class="stat-row-val" style={{ color: stats.dueWithin3Days > 0 ? 'var(--soon-fg)' : 'var(--ink)' }}>
                 {stats.dueWithin3Days}
               </span>
-            </div>
-            <div class="stat-row">
-              <span class="stat-row-label">Solved (all time)</span>
-              <span class="stat-row-val" style={{ color: 'var(--done-fg)' }}>{stats.solvedAllTime}</span>
-            </div>
-            <div class="stat-row">
-              <span class="stat-row-label">Solve rate</span>
-              <span class="stat-row-val">{(stats.solveRate * 100).toFixed(1)}%</span>
-            </div>
+            </button>
             <div class="stat-row">
               <span class="stat-row-label">Studied (last 30d)</span>
               <span class="stat-row-val" style={{ color: '#38bdf8' }}>{formatDuration(stats.studiedLast30dMin)}</span>
             </div>
             <div class="stat-row">
-              <span class="stat-row-label">Avg min / CF solve</span>
-              <span class="stat-row-val">{stats.avgMinutesPerSolve} m</span>
-            </div>
-            <div class="stat-row">
-              <span class="stat-row-label">Solved last 30d</span>
+              <span class="stat-row-label">Solved (last 30d)</span>
               <span class="stat-row-val">{stats.solvedLast30d}</span>
             </div>
             <div class="stat-row">
-              <span class="stat-row-label">Skipped</span>
-              <span class="stat-row-val" style={{ color: 'var(--ink-muted)' }}>{stats.skipped}</span>
+              <span class="stat-row-label">Avg / CF solve</span>
+              <span class="stat-row-val">{stats.avgMinutesPerSolve > 0 ? formatDuration(stats.avgMinutesPerSolve) : '—'}</span>
             </div>
           </div>
         </div>

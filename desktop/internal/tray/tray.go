@@ -11,14 +11,11 @@ import (
 
 type Callbacks struct {
 	OnLeftClick   func()
-	OnToggleShow  func()
 	OnTogglePill  func()
-	OnToggleFloat func()
 	OnToggleTimer func()
 	OnSaveTime    func()
 	OnSaveSolved  func()
 	OnResetTimer  func()
-	OnSyncNow     func()
 	OnQuit        func()
 }
 
@@ -30,13 +27,11 @@ type Controller struct {
 	stopCh   chan struct{}
 
 	lastSnap        model.TimerSnapshot
-	lastVisible     bool
 	lastPulse       bool
 	lastIconKey     string
 	lastTitle       string
 	lastTooltip     string
 	lastStatusLabel string
-	lastShowLabel   string
 	lastPlayLabel   string
 	lastHasProblem  bool
 	lastHasTime     bool
@@ -46,22 +41,18 @@ type Controller struct {
 	initialized     bool
 
 	mStatus    *systray.MenuItem
-	mShow      *systray.MenuItem
-	mPill      *systray.MenuItem
-	mFloat     *systray.MenuItem
 	mPlayPause *systray.MenuItem
 	mSave      *systray.MenuItem
 	mSolve     *systray.MenuItem
 	mReset     *systray.MenuItem
-	mSync      *systray.MenuItem
+	mPill      *systray.MenuItem
 	mQuit      *systray.MenuItem
 }
 
 func NewController(cb Callbacks) *Controller {
 	return &Controller{
-		cb:          cb,
-		stopCh:      make(chan struct{}),
-		lastVisible: true,
+		cb:     cb,
+		stopCh: make(chan struct{}),
 	}
 }
 
@@ -77,8 +68,6 @@ func (c *Controller) Start() {
 	systray.SetOnTapped(func() {
 		if c.cb.OnLeftClick != nil {
 			c.cb.OnLeftClick()
-		} else if c.cb.OnToggleShow != nil {
-			c.cb.OnToggleShow()
 		}
 	})
 	c.startPlatform()
@@ -112,7 +101,6 @@ func (c *Controller) onReady() {
 
 	c.mu.Lock()
 	snap := c.lastSnap
-	visible := c.lastVisible
 	pulse := c.lastPulse
 	c.mu.Unlock()
 
@@ -122,16 +110,16 @@ func (c *Controller) onReady() {
 
 	mStatus := systray.AddMenuItem("Copperlit · Ready", "Current watch status")
 	mStatus.Disable()
-	mShow := systray.AddMenuItem("Hide Window", "Show or hide Copperlit")
-	mPill := systray.AddMenuItem("Glass Pill (Click-Through)", "Toggle view-only transparent glass timer pill at top of screen")
-	mFloat := systray.AddMenuItem("Float Always-On-Top HUD", "Pop out interactive floating timer")
 	systray.AddSeparator()
 	mPlayPause := systray.AddMenuItem("▶ Start Timer", "Start, pause, or resume the timer")
-	mSave := systray.AddMenuItem("Save Elapsed Time", "Add elapsed minutes to problem")
+	mSave := systray.AddMenuItem("Save Time", "Save elapsed minutes to current task")
 	mSolve := systray.AddMenuItem("Save & Mark Solved", "Save elapsed time and mark problem Solved")
-	mReset := systray.AddMenuItem("⏹ Stop & Reset Timer", "Reset active stopwatch/countdown")
+	mReset := systray.AddMenuItem("⏹ Reset Timer", "Reset active stopwatch/countdown")
+	var mPill *systray.MenuItem
+	if c.cb.OnTogglePill != nil {
+		mPill = systray.AddMenuItem("Glass Pill", "Toggle transparent click-through glass timer pill")
+	}
 	systray.AddSeparator()
-	mSync := systray.AddMenuItem("Sync Now", "Sync contests and submissions from Codeforces")
 	mQuit := systray.AddMenuItem("Quit Copperlit", "Exit application completely")
 
 	c.mu.Lock()
@@ -144,45 +132,34 @@ func (c *Controller) onReady() {
 	default:
 	}
 	c.mStatus = mStatus
-	c.mShow = mShow
-	c.mPill = mPill
-	c.mFloat = mFloat
 	c.mPlayPause = mPlayPause
 	c.mSave = mSave
 	c.mSolve = mSolve
 	c.mReset = mReset
-	c.mSync = mSync
+	c.mPill = mPill
 	c.mQuit = mQuit
 	c.ready = true
 	c.initialized = false
 	c.mu.Unlock()
 
-	c.Update(snap, visible, pulse)
+	c.Update(snap, pulse)
 
-	go c.eventLoop(mShow, mPill, mFloat, mPlayPause, mSave, mSolve, mReset, mSync, mQuit)
+	go c.eventLoop(mPlayPause, mSave, mSolve, mReset, mPill, mQuit)
 }
 
 func (c *Controller) eventLoop(
-	mShow, mPill, mFloat, mPlayPause, mSave, mSolve, mReset, mSync, mQuit *systray.MenuItem,
+	mPlayPause, mSave, mSolve, mReset, mPill, mQuit *systray.MenuItem,
 ) {
+	var pillCh <-chan struct{}
+	if mPill != nil {
+		pillCh = mPill.ClickedCh
+	}
 	for {
 		select {
 		case <-c.stopCh:
 			return
 		case <-systray.TrayOpenedCh:
 			c.refreshMenuStatus()
-		case <-mShow.ClickedCh:
-			if c.cb.OnToggleShow != nil {
-				c.cb.OnToggleShow()
-			}
-		case <-mPill.ClickedCh:
-			if c.cb.OnTogglePill != nil {
-				c.cb.OnTogglePill()
-			}
-		case <-mFloat.ClickedCh:
-			if c.cb.OnToggleFloat != nil {
-				c.cb.OnToggleFloat()
-			}
 		case <-mPlayPause.ClickedCh:
 			if c.cb.OnToggleTimer != nil {
 				c.cb.OnToggleTimer()
@@ -199,9 +176,9 @@ func (c *Controller) eventLoop(
 			if c.cb.OnResetTimer != nil {
 				c.cb.OnResetTimer()
 			}
-		case <-mSync.ClickedCh:
-			if c.cb.OnSyncNow != nil {
-				c.cb.OnSyncNow()
+		case <-pillCh:
+			if c.cb.OnTogglePill != nil {
+				c.cb.OnTogglePill()
 			}
 		case <-mQuit.ClickedCh:
 			if c.cb.OnQuit != nil {
@@ -235,9 +212,9 @@ func (c *Controller) refreshMenuStatus() {
 
 func pillMenuTitle(enabled bool) string {
 	if enabled {
-		return "✓ Glass Pill (Click-Through)"
+		return "✓ Glass Pill"
 	}
-	return "Glass Pill (Click-Through)"
+	return "Glass Pill"
 }
 
 func (c *Controller) SetPillEnabled(enabled bool) {
@@ -255,12 +232,8 @@ func (c *Controller) SetPillEnabled(enabled bool) {
 	mPill.SetTitle(label)
 }
 
-func (c *Controller) Update(snap model.TimerSnapshot, windowVisible bool, pulse bool) {
+func (c *Controller) Update(snap model.TimerSnapshot, pulse bool) {
 	title, tooltip, statusLine, playLabel := formatTrayText(snap)
-	showLabel := "Hide Window"
-	if !windowVisible {
-		showLabel = "Show Window"
-	}
 	hasProblem := snap.Key != ""
 	hasTime := snap.TotalMs > 0
 	hasActiveTime := hasProblem && hasTime
@@ -268,7 +241,6 @@ func (c *Controller) Update(snap model.TimerSnapshot, windowVisible bool, pulse 
 
 	c.mu.Lock()
 	c.lastSnap = snap
-	c.lastVisible = windowVisible
 	c.lastPulse = pulse
 	if !c.ready {
 		c.mu.Unlock()
@@ -308,11 +280,6 @@ func (c *Controller) Update(snap model.TimerSnapshot, windowVisible bool, pulse 
 		c.lastStatusLabel = statusLine
 	}
 
-	needShow := firstInit || showLabel != c.lastShowLabel
-	if needShow {
-		c.lastShowLabel = showLabel
-	}
-
 	needPlayLabel := firstInit || playLabel != c.lastPlayLabel
 	if needPlayLabel {
 		c.lastPlayLabel = playLabel
@@ -340,7 +307,6 @@ func (c *Controller) Update(snap model.TimerSnapshot, windowVisible bool, pulse 
 	}
 
 	mStatus := c.mStatus
-	mShow := c.mShow
 	mPill := c.mPill
 	mPlayPause := c.mPlayPause
 	mSave := c.mSave
@@ -359,9 +325,6 @@ func (c *Controller) Update(snap model.TimerSnapshot, windowVisible bool, pulse 
 	}
 	if needStatus {
 		mStatus.SetTitle(statusLine)
-	}
-	if needShow {
-		mShow.SetTitle(showLabel)
 	}
 	if needPill && mPill != nil {
 		mPill.SetTitle(pillLabel)

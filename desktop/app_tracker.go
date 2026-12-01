@@ -36,12 +36,13 @@ func (a *App) GetBootstrap() (model.Bootstrap, error) {
 	lastSum, _ := a.store.GetMeta("last_sync_summary")
 
 	return model.Bootstrap{
-		AppVersion:      model.AppVersion,
-		Settings:        cfg,
-		Workspace:       workspace,
-		TimerSnapshot:   a.GetTimerSnapshot(),
-		LastSyncAt:      lastAt,
-		LastSyncSummary: lastSum,
+		AppVersion:         model.AppVersion,
+		GlassPillSupported: a.pillCtrl != nil && a.pillCtrl.Supported(),
+		Settings:           cfg,
+		Workspace:          workspace,
+		TimerSnapshot:      a.GetTimerSnapshot(),
+		LastSyncAt:         lastAt,
+		LastSyncSummary:    lastSum,
 	}, nil
 }
 

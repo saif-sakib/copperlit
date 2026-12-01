@@ -49,6 +49,29 @@ function fmtDur(mins) {
   return h + 'h ' + r + 'm';
 }
 
+function fmtHoursShort(mins) {
+  mins = Math.max(0, Math.round(mins || 0));
+  if (mins === 0) return '';
+  if (mins < 60) return mins + 'm';
+  const h = mins / 60;
+  return (Number.isInteger(h) ? h : h.toFixed(1)) + 'h';
+}
+
+function fmtDueShort(iso) {
+  if (!iso) return '';
+  const parts = String(iso).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return String(iso);
+  return new Date(parts[0], parts[1] - 1, parts[2]).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function dueState(iso, status) {
+  if (!iso || status === 'Solved' || status === 'Skipped') return '';
+  const t = todayISO();
+  if (iso < t) return 'overdue';
+  if (iso === t) return 'today';
+  return '';
+}
+
 function fmtClock(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
@@ -147,7 +170,7 @@ function playMobileFanfare(grand) {
 }
 
 function playMobileOvertimeChime() {
-  if (db.celebrationsEnabled === false) return;
+  if (db.soundEnabled === false) return;
   runMobileAudio((ac) => {
     scheduleMobileTone(ac, 329.63, 0.0, 0.5, 0.11, 'sine');
     scheduleMobileTone(ac, 659.25, 0.0, 0.34, 0.18, 'triangle');
@@ -170,7 +193,7 @@ const MOBILE_CUE_NOTES = {
 };
 
 function playMobileCue(cue) {
-  if (db.celebrationsEnabled === false) return;
+  if (db.soundEnabled === false) return;
   const notes = MOBILE_CUE_NOTES[cue];
   if (!notes) return;
   runMobileAudio((ac) => {
@@ -274,7 +297,7 @@ function celebrateSolvedMobile(problems, minutesSaved = 0, forcePreview = false)
   const milestone = [1, 5, 10, 25, 50, 100, 150, 200, 250, 300, 500, 1000].includes(prog.solvedAllTime);
   const grand = goalMet || problems.length > 1 || maxRating >= 1900 || milestone;
 
-  playMobileFanfare(grand);
+  if (db.soundEnabled !== false) playMobileFanfare(grand);
   if (typeof navigator !== 'undefined' && navigator.vibrate) {
     try { navigator.vibrate([30, 40, 60]); } catch {}
   }
@@ -348,6 +371,7 @@ function loadDB() {
       queueSort: 'priority',
       lastSyncAt: '',
       lastSyncSummary: '',
+      soundEnabled: true,
       celebrationsEnabled: true,
       snapshot: {
         schemaVersion: 1,
@@ -382,6 +406,7 @@ function loadDB() {
   if (typeof d.maxTimerRev !== 'number' || Number.isNaN(d.maxTimerRev)) d.maxTimerRev = 0;
   if (typeof d.lastSyncError !== 'string') d.lastSyncError = '';
   if (typeof d.celebrationsEnabled !== 'boolean') d.celebrationsEnabled = true;
+  if (typeof d.soundEnabled !== 'boolean') d.soundEnabled = d.celebrationsEnabled !== false;
   if (!d.deviceId) d.deviceId = genId('mobile');
   return d;
 }
@@ -431,6 +456,10 @@ let syncPendingAgain = false;
 let syncPendingOpts = { silent: true, pollOnly: true };
 let cloudSyncDebounce = null;
 let deferredInstallPrompt = null;
+let confirmSessionKey = '';
+let confirmSessionTimer = 0;
+let confirmDisconnect = false;
+let confirmDisconnectTimer = 0;
 
 function syncedNowMs() {
   return Date.now() + (Number(db.clockOffsetMs) || 0);
@@ -1077,11 +1106,16 @@ function recordSessionLocally(sess) {
   return fullSess;
 }
 
+function hasAnySyncConfigured() {
+  return Boolean(isLANOriginCapable() || (db.cloudToken && db.cloudGistId));
+}
+
 // --- Render ---
 function updateConnPill() {
   const pill = $('conn-pill');
   const sub = $('hdr-sub');
   const pq = pendingQueueCount();
+  $('hdr-sync-btn')?.classList.toggle('hidden', !hasAnySyncConfigured());
   if (storageError) {
     pill.textContent = '⚠ STORAGE';
     pill.className = 'conn-pill err';
@@ -1124,11 +1158,29 @@ function updateConnPill() {
 
 function renderClock(snap = currentTimerSnap()) {
   clearTimeout(clockTimeout);
-  if (activeTab !== 'timer' || document.hidden || !db.setupDismissed) return;
+  if (document.hidden || !db.setupDismissed) return;
+  const isRunning = Boolean(snap.key && snap.running);
+  $('nav-timer-dot')?.classList.toggle('hidden', !isRunning);
+
+  const bar = $('running-bar');
+  if (bar) {
+    const showBar = activeTab !== 'timer' && isRunning;
+    bar.classList.toggle('hidden', !showBar);
+    if (showBar) {
+      $('rb-dot').style.background = snap.kind === 'topic' ? cleanColor(snap.color) : '#f59e0b';
+      $('rb-name').textContent = snap.problemName || snap.key;
+      const rbClock = $('rb-clock');
+      rbClock.textContent = (snap.overtime ? '+' : '') + fmtClock(snap.displayMs);
+      rbClock.className = 'rb-clock' + (snap.overtime ? ' over' : '');
+    }
+  }
+
   if (snap.running) {
     const delay = 1000 - (snap.totalMs % 1000);
     clockTimeout = setTimeout(renderClock, Math.max(16, delay + 4));
   }
+  if (activeTab !== 'timer') return;
+
   const clockEl = $('t-clock');
   clockEl.textContent = (snap.overtime ? '+' : '') + fmtClock(snap.displayMs);
   clockEl.className = 'clock' + (snap.overtime ? ' over' : snap.running ? ' running' : '');
@@ -1226,14 +1278,18 @@ function renderAll() {
   clearTimeout(clockTimeout);
   scheduleMobileOvertimeWatch();
   if (activeTab === 'timer') renderTimer();
-  else if (activeTab === 'today') renderToday();
-  else if (activeTab === 'queue') renderQueue();
-  else renderSync();
+  else {
+    renderClock();
+    if (activeTab === 'today') renderToday();
+    else if (activeTab === 'queue') renderQueue();
+    else renderSync();
+  }
 }
 
 function renderTimer() {
   const snap = currentTimerSnap();
   const topics = (isUsingLiveLAN() ? lanState.studyTopics : db.snapshot.studyTopics).filter((t) => !t.archived);
+  const hasElapsed = snap.running || snap.totalMs > 0;
   // Timer controls
   $('t-dot').style.background = snap.kind === 'topic' ? cleanColor(snap.color) : '#f59e0b';
   $('t-name').textContent = snap.key ? snap.problemName : 'Nothing selected';
@@ -1243,14 +1299,30 @@ function renderTimer() {
   $('mode-up').setAttribute('aria-pressed', String(snap.mode === 'up'));
   $('mode-down').setAttribute('aria-pressed', String(snap.mode === 'down'));
   $('presets-row').classList.toggle('hidden', snap.mode !== 'down');
+  if (document.activeElement !== $('preset-custom')) {
+    $('preset-custom').value = String(snap.limitMin || 30);
+  }
   document.querySelectorAll('.preset').forEach((b) => b.classList.toggle('primary', Number(b.dataset.min) === snap.limitMin));
   $('btn-toggle').textContent = snap.running ? '⏸ Pause' : snap.totalMs > 0 ? '▶ Resume' : '▶ Start';
   $('btn-toggle').disabled = !snap.key;
-  $('btn-reset').disabled = !snap.key;
-  $('btn-save').disabled = !snap.key;
+  $('btn-reset').disabled = !snap.key || !hasElapsed;
+  $('btn-save').disabled = !snap.key || !hasElapsed;
   $('btn-save').textContent = snap.kind === 'topic' ? '✓ Save Session' : 'Save Time';
   $('btn-save-solved').classList.toggle('hidden', snap.kind === 'topic');
   $('btn-save-solved').disabled = !snap.key;
+
+  let bankedText = '';
+  if (snap.key) {
+    if (snap.kind === 'topic') {
+      const t = topics.find((x) => x.id === snap.key);
+      bankedText = `already logged: ${fmtDur(t?.totalMinutes || 0)}`;
+    } else {
+      const probs = isUsingLiveLAN() ? lanState.problems : db.snapshot.problems;
+      const p = (probs || []).find((x) => x.key === snap.key);
+      bankedText = `already logged: ${fmtDur(p?.timeMinutes || 0)}`;
+    }
+  }
+  $('t-logged').textContent = bankedText;
 
   // Topics list
   const tEl = $('topics-list');
@@ -1272,9 +1344,10 @@ function renderTimer() {
           <span style="display:block; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(t.name)}</span>
           <span style="display:block; font-size:11px; color:var(--muted);">${esc(t.category)} · ${fmtDur(t.totalMinutes)}</span>
         </span>
-        <span aria-hidden="true" style="font-size:12px; color:var(--accent); font-weight:700;">Select</span>
+        <span aria-hidden="true" style="font-size:12px; color:${selected ? 'var(--green)' : 'var(--accent)'}; font-weight:700;">${selected ? 'Active' : 'Select'}</span>
       `;
       button.onclick = async () => {
+        if (selected) return;
         if (isUsingLiveLAN()) {
           try { await lanFetch('/api/timer/select', { method: 'POST', body: JSON.stringify({ kind: 'topic', key: t.id }) }); await pollLAN(); }
           catch (e) { showToast(e.message); }
@@ -1323,6 +1396,10 @@ function renderPhoneRoutine(plan) {
   section.classList.toggle('hidden', !plan.items.length);
   const content = $('phone-routine-content');
   content.replaceChildren();
+  const activeItems = plan.items.filter((item) => !item.skipped);
+  const doneCount = activeItems.filter((item) => item.progress >= item.effectiveGoal).length;
+  const tally = $('phone-routine-tally');
+  if (tally) tally.textContent = activeItems.length > 0 ? `${doneCount}/${activeItems.length} done` : '';
   if (!plan.items.length) return;
 
   const run = async (path, payload, control, openTimer = false) => {
@@ -1466,12 +1543,15 @@ function renderToday() {
   b7.innerHTML = '';
   const max7 = Math.max(60, ...stats.last7.map((d) => (d.cfMinutes || 0) + (d.customMinutes || 0)));
   stats.last7.forEach((d) => {
+    const tot = (d.cfMinutes || 0) + (d.customMinutes || 0);
     const cfPct = Math.round(((d.cfMinutes || 0) / max7) * 100);
     const cuPct = Math.round(((d.customMinutes || 0) / max7) * 100);
+    const valLbl = fmtHoursShort(tot);
     const col = document.createElement('div');
     col.className = 'b7-col';
     col.innerHTML = `
-      <div class="b7-stack" title="${esc(d.date)}: ${fmtDur((d.cfMinutes||0)+(d.customMinutes||0))}">
+      <div class="b7-val">${esc(valLbl)}</div>
+      <div class="b7-stack" title="${esc(d.date)}: ${fmtDur(tot)}">
         ${d.cfMinutes ? `<div style="height:${Math.max(4, cfPct)}%; background:#f59e0b;"></div>` : ''}
         ${d.customMinutes ? `<div style="height:${Math.max(4, cuPct)}%; background:#38bdf8;"></div>` : ''}
       </div>
@@ -1487,6 +1567,8 @@ function renderToday() {
     sl.innerHTML = '<div style="color:var(--muted); font-size:13px; text-align:center; padding:8px 0;">No recent sessions.</div>';
   } else {
     stats.recentSessions.slice(0, 12).forEach((s) => {
+      const sk = s.clientId || sessKey(s);
+      const armed = confirmSessionKey === sk;
       const row = document.createElement('div');
       row.className = 'row';
       row.innerHTML = `
@@ -1496,9 +1578,23 @@ function renderToday() {
           <div style="font-size:11px; color:var(--muted);">${esc(s.studyDate)} · ${esc(s.category)}${s.notes ? ' · ' + esc(s.notes) : ''}</div>
         </div>
         <span style="font-family:var(--mono); font-weight:700; font-size:13px;">${fmtDur(s.minutes)}</span>
-        <button class="btn xs" title="Delete session">✕</button>
+        <button type="button" class="btn xs ${armed ? 'danger' : ''}" title="${armed ? 'Confirm delete' : 'Delete session'}">${armed ? 'Delete?' : '✕'}</button>
       `;
-      row.querySelector('button').onclick = () => deleteSession(s);
+      row.querySelector('button').onclick = () => {
+        if (confirmSessionKey === sk) {
+          clearTimeout(confirmSessionTimer);
+          confirmSessionKey = '';
+          deleteSession(s);
+        } else {
+          confirmSessionKey = sk;
+          clearTimeout(confirmSessionTimer);
+          confirmSessionTimer = setTimeout(() => {
+            confirmSessionKey = '';
+            if (activeTab === 'today') renderToday();
+          }, 3000);
+          renderToday();
+        }
+      };
       sl.appendChild(row);
     });
   }
@@ -1510,12 +1606,16 @@ function renderQueue() {
   const sc = activeSortConfig();
   // Queue
   if ($('q-sort').value !== db.queueSort) $('q-sort').value = db.queueSort || 'priority';
+  $('q-search-clear')?.classList.toggle('hidden', !queueSearch);
   const q = queueSearch.trim().toLowerCase();
   const filteredProbs = sortProblems(
     probs.filter((p) => {
       if (queueFilter === 'active' && p.status !== 'Todo' && p.status !== 'In Progress') return false;
       if (queueFilter === 'solved' && p.status !== 'Solved') return false;
-      if (q && !String(p.name || '').toLowerCase().includes(q) && !String(p.key || '').toLowerCase().includes(q)) return false;
+      if (q) {
+        const hay = `${p.name || ''} ${p.key || ''} ${p.contestName || ''} ${(p.tags || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     }),
     db.queueSort || 'priority',
@@ -1534,6 +1634,8 @@ function renderQueue() {
   } else {
     filteredProbs.slice(start, end).forEach((p) => {
       const stClass = p.status === 'In Progress' ? 'InProgress' : esc(p.status);
+      const dueCls = dueState(p.deadline, p.status);
+      const dueText = p.deadline ? 'Do ' + fmtDueShort(p.deadline) : (p.key || '');
       const row = document.createElement('div');
       row.className = 'row' + (snap.kind !== 'topic' && snap.key === p.key ? ' active' : '');
       row.innerHTML = `
@@ -1542,7 +1644,7 @@ function renderQueue() {
           <div style="font-weight:700; color:${ratingCol(p.rating)}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(p.name)}</div>
           <div style="display:flex; gap:6px; align-items:center; margin-top:3px; flex-wrap:wrap;">
             <button type="button" class="chip ${stClass} st-cycle">${esc(p.status)}</button>
-            <span style="font-size:11px; color:var(--muted);">${p.deadline ? 'Do ' + esc(p.deadline) : esc(p.key)}</span>
+            <span class="due-tag ${dueCls}" style="font-size:11px;">${esc(dueText)}</span>
           </div>
         </div>
         <a class="btn sm" style="text-decoration:none;" href="${esc(safeURL(p.problemUrl))}" target="_blank" rel="noopener" aria-label="Open ${esc(p.name)} on Codeforces">↗</a>
@@ -1570,6 +1672,7 @@ function renderQueue() {
 
 function renderSync() {
   // Sync tab
+  $('btn-sync-now')?.classList.toggle('hidden', !hasAnySyncConfigured());
   $('sync-status-text').innerHTML = `
     <div><strong>Active Mode:</strong> ${isUsingLiveLAN() ? 'LAN Live PC' : (db.cloudToken && db.cloudGistId ? 'GitHub Gist Sync' : 'Local Offline Storage')}</div>
     <div style="color:var(--muted); margin-top:3px;"><strong>Last Sync:</strong> ${esc(db.lastSyncSummary || 'Not synced yet')} ${db.lastSyncAt ? '(' + esc(new Date(db.lastSyncAt).toLocaleString()) + ')' : ''}</div>
@@ -1584,9 +1687,13 @@ function renderSync() {
   if (hasCloud) {
     $('cloud-gist-link').href = 'https://gist.github.com/' + encodeURIComponent(db.cloudGistId);
     $('cloud-gist-link').textContent = db.cloudGistId.slice(0, 12) + '…';
+    $('btn-cloud-disconnect').textContent = confirmDisconnect ? 'Tap again to disconnect' : 'Disconnect Cloud Sync';
   }
   if (document.activeElement !== $('cfg-goal-min')) {
     $('cfg-goal-min').value = String(db.snapshot.settings?.goalStudyMin || 120);
+  }
+  if ($('cfg-sound')) {
+    $('cfg-sound').checked = db.soundEnabled !== false;
   }
   if ($('cfg-celebrations')) {
     $('cfg-celebrations').checked = db.celebrationsEnabled !== false;
@@ -1704,6 +1811,12 @@ TOPIC_COLORS.forEach(([name, color], i) => {
 
 // Event bindings
 document.querySelectorAll('.nav-btn').forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
+$('conn-pill').onclick = () => switchTab('sync');
+$('running-bar').onclick = () => switchTab('timer');
+$('running-bar-pause').onclick = (e) => {
+  e.stopPropagation();
+  $('btn-toggle').click();
+};
 
 $('setup-cloud-btn').onclick = async () => {
   $('setup-err').textContent = '';
@@ -1759,6 +1872,22 @@ $('mode-down').onclick = () => setTimerOption('mode', 'down');
 document.querySelectorAll('.preset').forEach((button) => {
   button.onclick = () => setTimerOption('limitMin', Number(button.dataset.min));
 });
+const commitCustomLimit = () => {
+  const input = $('preset-custom');
+  const cur = currentTimerSnap().limitMin || 30;
+  const parsed = Math.round(Number(input.value));
+  const next = Number.isFinite(parsed) && parsed >= 1 ? Math.min(300, parsed) : cur;
+  input.value = String(next);
+  if (next !== cur) void setTimerOption('limitMin', next);
+};
+$('preset-custom').onchange = commitCustomLimit;
+$('preset-custom').onkeydown = (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    commitCustomLimit();
+    $('preset-custom').blur();
+  }
+};
 
 $('btn-toggle').onclick = async () => {
   unlockMobileAudio();
@@ -1905,12 +2034,25 @@ $('nt-submit').onclick = async () => {
   }
 };
 
+function syncQuickLogChips() {
+  const val = Number($('ql-min').value);
+  document.querySelectorAll('.ql-chip').forEach((b) => {
+    b.classList.toggle('primary', Number(b.dataset.m) === val);
+  });
+}
 $('btn-quick-log-toggle').onclick = () => {
   if ($('quick-log-box').classList.toggle('hidden')) return;
   $('ql-date').value = todayISO();
+  syncQuickLogChips();
 };
 $('ql-target').onchange = () => $('ql-custom').classList.toggle('hidden', $('ql-target').value !== '__custom__');
-document.querySelectorAll('.ql-chip').forEach((b) => { b.onclick = () => { $('ql-min').value = b.dataset.m; }; });
+$('ql-min').oninput = syncQuickLogChips;
+document.querySelectorAll('.ql-chip').forEach((b) => {
+  b.onclick = () => {
+    $('ql-min').value = b.dataset.m;
+    syncQuickLogChips();
+  };
+});
 $('ql-submit').onclick = () => {
   unlockMobileAudio();
   const sel = $('ql-target').value;
@@ -1945,6 +2087,7 @@ $('ql-submit').onclick = () => {
 };
 
 $('q-search').oninput = (e) => { queueSearch = e.target.value; queuePage = 0; renderAll(); };
+$('q-search-clear').onclick = () => { queueSearch = ''; $('q-search').value = ''; queuePage = 0; renderAll(); $('q-search').focus(); };
 $('q-sort').onchange = (e) => {
   db.queueSort = e.target.value || 'priority';
   queuePage = 0;
@@ -2000,6 +2143,18 @@ $('btn-cloud-connect').onclick = async () => {
 };
 
 $('btn-cloud-disconnect').onclick = () => {
+  if (!confirmDisconnect) {
+    confirmDisconnect = true;
+    clearTimeout(confirmDisconnectTimer);
+    confirmDisconnectTimer = setTimeout(() => {
+      confirmDisconnect = false;
+      if (activeTab === 'sync') renderSync();
+    }, 3500);
+    renderSync();
+    return;
+  }
+  clearTimeout(confirmDisconnectTimer);
+  confirmDisconnect = false;
   db.cloudToken = '';
   db.cloudGistId = '';
   db.lastCloudEtag = '';
@@ -2021,10 +2176,16 @@ $('btn-save-goal').onclick = () => {
   showToast(`Daily study goal set to ${fmtDur(m)}`);
 };
 
+$('cfg-sound').onchange = (e) => {
+  db.soundEnabled = Boolean(e.target.checked);
+  saveDB();
+  showToast(db.soundEnabled ? 'Sound effects enabled' : 'Sound effects muted');
+};
+
 $('cfg-celebrations').onchange = (e) => {
   db.celebrationsEnabled = Boolean(e.target.checked);
   saveDB();
-  showToast(db.celebrationsEnabled ? 'Solve celebrations enabled' : 'Solve celebrations muted');
+  showToast(db.celebrationsEnabled ? 'Solve celebrations enabled' : 'Solve celebrations hidden');
 };
 
 $('btn-test-celebration').onclick = () => {

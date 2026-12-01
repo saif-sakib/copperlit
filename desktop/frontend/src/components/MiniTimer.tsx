@@ -29,8 +29,22 @@ export function MiniTimer({
   const { displayMs, overtime } = useTimerClock(timer);
   const isTopic = timerSnap.kind === 'topic';
   const hasTarget = Boolean(timerSnap.key);
+  const hasElapsed = running || timerSnap.elapsedMs > 0;
   const rColor = !isTopic && problem ? ratingColor(problem.rating, theme) : 'var(--ink)';
   const clockText = (overtime ? '+' : '') + formatClock(displayMs);
+  const limitMs = Math.max(1, (timerSnap.limitMin || 30) * 60000);
+  const progress = timerSnap.mode === 'down'
+    ? (overtime ? 1 : Math.min(1, Math.max(0, 1 - displayMs / limitMs)))
+    : ((displayMs % 3600000) / 3600000);
+  const barColor = overtime
+    ? '#ef4444'
+    : running
+      ? '#22c55e'
+      : hasElapsed
+        ? 'var(--copper)'
+        : isTopic
+          ? (timerSnap.color || '#38bdf8')
+          : 'var(--accent)';
   const bankedText = isTopic
     ? `${formatDuration(topic?.totalMinutes || 0)} banked`
     : problem
@@ -38,7 +52,16 @@ export function MiniTimer({
       : '';
 
   return (
-    <div class="mini-shell">
+    <div class={`mini-shell ${overtime ? 'over' : running ? 'running' : ''}`}>
+      <div class="mini-progress-bar" aria-hidden="true">
+        <div
+          class="mini-progress-fill"
+          style={{
+            width: `${hasElapsed ? Math.min(100, Math.round(progress * 1000) / 10) : 0}%`,
+            background: barColor,
+          }}
+        />
+      </div>
       <div class="mini-top">
         {hasTarget && (
           <span
@@ -94,16 +117,16 @@ export function MiniTimer({
         <button class="btn primary" onClick={onToggleRun} disabled={!hasTarget}>
           {running ? 'Pause' : timerSnap.elapsedMs > 0 ? 'Resume' : 'Start'}
         </button>
-        <button class="btn" style={{ flex: '0 0 auto', padding: '6px 9px' }} title="Stop & Reset" onClick={onReset} disabled={!hasTarget}>
+        <button class="btn" style={{ flex: '0 0 auto', padding: '6px 9px' }} title="Stop & Reset" onClick={onReset} disabled={!hasTarget || !hasElapsed}>
           ↺
         </button>
         {isTopic ? (
-          <button class="btn success" onClick={() => onSave(false)} disabled={!hasTarget}>
+          <button class="btn success" onClick={() => onSave(false)} disabled={!hasTarget || !hasElapsed}>
             ✓ Save Session
           </button>
         ) : (
           <>
-            <button class="btn" onClick={() => onSave(false)} disabled={!hasTarget}>
+            <button class="btn" onClick={() => onSave(false)} disabled={!hasTarget || !hasElapsed}>
               Save
             </button>
             <button class="btn success" onClick={() => onSave(true)} disabled={!hasTarget}>

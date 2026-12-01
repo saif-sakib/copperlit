@@ -6,7 +6,7 @@ Download the file for your operating system from GitHub Releases. Each release i
 
 ## Windows 10 and 11
 
-Download `copperlit-windows-amd64.exe` for x64 or `copperlit-windows-arm64.exe` for ARM64. The portable executable runs as your standard user. Install the WebView2 Runtime if Windows asks for it. [Microsoft WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)
+Download `copperlit-windows-amd64.exe` for x64 or `copperlit-windows-arm64.exe` for ARM64. The portable executable runs as your standard user. Because release builds are currently unsigned, Windows SmartScreen may ask you to choose **More info → Run anyway** on first launch (both the PowerShell installer and `SHA256SUMS.txt` verify file integrity). Install the WebView2 Runtime if Windows asks for it. [Microsoft WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)
 
 The PowerShell installer checks the downloaded file against the release checksum. It installs to `%LOCALAPPDATA%\Programs\Copperlit` and creates a Start Menu shortcut.
 
@@ -24,7 +24,7 @@ Install Go 1.26 or later and Node.js 20 or later with npm. From the source check
 
 ## Linux x86-64
 
-The release builds require glibc 2.35 or later, GTK 3, and WebKit2GTK 4.1.
+The prebuilt Linux downloads target `x86-64` and require glibc 2.35 or later, GTK 3, and WebKit2GTK 4.1. On ARM64 Linux or older distributions, use `./install.sh --from-source` below.
 
 | Download | How to use it |
 | --- | --- |
@@ -61,7 +61,7 @@ cd copperlit
 
 ## Apple Silicon macOS
 
-Download and extract `copperlit-darwin-arm64.tar.gz`, then run `./copperlit` from Terminal. The current build produces an unsigned executable, which macOS may block on first launch.
+Download and extract `copperlit-darwin-arm64.tar.gz`, then run `./copperlit` from Terminal. Because the release binary is currently unsigned, macOS Gatekeeper may block first launch — allow it under **System Settings → Privacy & Security** or run `xattr -d com.apple.quarantine ./copperlit` in Terminal. **Float Always-On-Top** works on macOS; the click-through **Glass Pill** overlay is Linux and Windows only.
 
 ## Desktop shortcuts
 
@@ -71,7 +71,8 @@ Download and extract `copperlit-darwin-arm64.tar.gz`, then run `./copperlit` fro
 | `Ctrl+R` | Sync now |
 | `Ctrl+H` | Hide to tray or minimize |
 | `/` | Focus Tracker search |
-| `1` through `5` | Open Tracker, Dashboard, Timer, Settings, or Today |
+| `Space` | Start or pause the timer (in Timer view) |
+| `1` through `5` | Open Today, Tracker, Dashboard, Timer, or Settings |
 | `Ctrl++`, `Ctrl+-`, `Ctrl+0` | Adjust or reset zoom |
 
 Use **Float Always-On-Top** in the Timer view to keep a compact timer above other windows.

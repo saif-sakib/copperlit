@@ -1,8 +1,8 @@
-import { useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useWindowProtection } from '../hooks/useWindowProtection';
 import { api } from '../api';
 import type { PlanOrder, Problem, ProblemStatus, Settings, SortBy } from '../types';
-import { dayOffsetFromToday, dueUrgency, formatDueShort, ratingColor } from '../utils/format';
+import { dayOffsetFromToday, dueUrgency, formatDueShort, formatDuration, ratingColor } from '../utils/format';
 
 type QuickFilter = 'active' | 'all' | 'overdue' | 'today' | 'soon' | 'doing' | 'solved';
 
@@ -80,6 +80,18 @@ export function TrackerView({
   const [planMenuOpen, setPlanMenuOpen] = useState(false);
   const [quickHandle, setQuickHandle] = useState('');
   useWindowProtection(!settings.handle && quickHandle.trim() !== '');
+
+  useEffect(() => {
+    if (!planMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setPlanMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [planMenuOpen]);
 
   const counts = useMemo(() => {
     let active = 0, doing = 0, overdue = 0, dueToday = 0, soon = 0, solved = 0;
@@ -199,7 +211,19 @@ export function TrackerView({
               value={search}
               onInput={(e) => changeFilters({ search: (e.target as HTMLInputElement).value })}
             />
-            <span class="kbd-hint">/</span>
+            {search ? (
+              <button
+                type="button"
+                class="search-clear"
+                aria-label="Clear search"
+                title="Clear search"
+                onClick={() => changeFilters({ search: '' })}
+              >
+                ✕
+              </button>
+            ) : (
+              <span class="kbd-hint">/</span>
+            )}
           </div>
 
           <select
@@ -215,7 +239,8 @@ export function TrackerView({
             <option value="1600-1900">1600 – 1899</option>
             <option value="1900-2100">1900 – 2099</option>
             <option value="2100-2400">2100 – 2399</option>
-            <option value="2400-99999">2400+</option>
+            <option value="2400-3000">2400 – 2999</option>
+            <option value="3000-99999">3000+</option>
           </select>
 
           <select
@@ -237,20 +262,20 @@ export function TrackerView({
             </button>
             {planMenuOpen && (
               <div class="dropdown-menu">
-                <button class="dropdown-item" onClick={() => { setPlanMenuOpen(false); onReplan('hard', false); }}>
-                  <strong>Hard → Easy</strong>
+                <button class={`dropdown-item ${settings.planOrder === 'hard' ? 'active' : ''}`} onClick={() => { setPlanMenuOpen(false); onReplan('hard', false); }}>
+                  <strong>{settings.planOrder === 'hard' ? '✓ ' : ''}Hard → Easy</strong>
                   <span class="dropdown-item-sub">Highest rating earliest, unrated last</span>
                 </button>
-                <button class="dropdown-item" onClick={() => { setPlanMenuOpen(false); onReplan('easy', false); }}>
-                  <strong>Easy → Hard</strong>
+                <button class={`dropdown-item ${settings.planOrder === 'easy' ? 'active' : ''}`} onClick={() => { setPlanMenuOpen(false); onReplan('easy', false); }}>
+                  <strong>{settings.planOrder === 'easy' ? '✓ ' : ''}Easy → Hard</strong>
                   <span class="dropdown-item-sub">Lowest rating earliest</span>
                 </button>
-                <button class="dropdown-item" onClick={() => { setPlanMenuOpen(false); onReplan('newest', false); }}>
-                  <strong>Newest contest first</strong>
+                <button class={`dropdown-item ${settings.planOrder === 'newest' ? 'active' : ''}`} onClick={() => { setPlanMenuOpen(false); onReplan('newest', false); }}>
+                  <strong>{settings.planOrder === 'newest' ? '✓ ' : ''}Newest contest first</strong>
                   <span class="dropdown-item-sub">Recent rounds scheduled first</span>
                 </button>
-                <button class="dropdown-item" onClick={() => { setPlanMenuOpen(false); onReplan('random', true); }}>
-                  <strong>Random shuffle</strong>
+                <button class={`dropdown-item ${settings.planOrder === 'random' ? 'active' : ''}`} onClick={() => { setPlanMenuOpen(false); onReplan('random', true); }}>
+                  <strong>{settings.planOrder === 'random' ? '✓ ' : ''}Random shuffle</strong>
                   <span class="dropdown-item-sub">New deterministic shuffle seed</span>
                 </button>
                 <div class="dropdown-sep" />
@@ -278,7 +303,7 @@ export function TrackerView({
             ] as [QuickFilter, string, number][]).map(([id, label, cnt]) => (
               <button
                 key={id}
-                class={`filter-pill ${filter === id ? 'active' : ''}`}
+                class={`filter-pill ${filter === id ? 'active' : ''} ${id === 'overdue' && cnt > 0 ? 'overdue-alert' : ''}`}
                 onClick={() => {
                   changeFilters({ filter: id });
                   if (id === 'active') onToggleHideSolved(true);
@@ -316,7 +341,20 @@ export function TrackerView({
             {filtered.length === 0 ? (
               <tr>
                 <td colSpan={9} style={{ textAlign: 'center', padding: '2.5rem 1rem', color: 'var(--ink-muted)' }}>
-                  No problems match these filters.
+                  <div>No problems match these filters.</div>
+                  {(search || filter !== 'all' || ratingBand !== 'all') && (
+                    <button
+                      type="button"
+                      class="btn sm"
+                      style={{ marginTop: '0.65rem' }}
+                      onClick={() => {
+                        changeFilters({ search: '', filter: 'all', ratingBand: 'all' });
+                        onToggleHideSolved(false);
+                      }}
+                    >
+                      Reset filters
+                    </button>
+                  )}
                 </td>
               </tr>
             ) : (
@@ -381,7 +419,7 @@ export function TrackerView({
                       </select>
                     </td>
                     <td class="mono" style={{ color: p.timeMinutes > 0 ? 'var(--ink)' : 'var(--ink-muted)', fontSize: '0.86rem' }}>
-                      {p.timeMinutes > 0 ? `${p.timeMinutes}m` : '—'}
+                      {p.timeMinutes > 0 ? formatDuration(p.timeMinutes) : '—'}
                     </td>
                     <td>
                       {p.tags.slice(0, 2).map((t) => (

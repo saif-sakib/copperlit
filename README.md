@@ -21,3 +21,7 @@ The desktop app adds the daily plan, Codeforces tracking, a floating timer, and 
 ## Development
 
 The desktop app uses Go, Wails, SQLite, Preact, and TypeScript. GitHub Pages serves the mobile app from `docs/`. [Build, test, and release guide](guides/development.md)
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

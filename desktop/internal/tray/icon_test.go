@@ -99,3 +99,12 @@ func TestFormatTrayTextStates(t *testing.T) {
 		t.Fatalf("unexpected topic formatting: title=%q tip=%q status=%q play=%q", title, tip, status, play)
 	}
 }
+
+func TestPillMenuTitle(t *testing.T) {
+	if got := pillMenuTitle(false); got != "Glass Pill" {
+		t.Fatalf("pillMenuTitle(false) = %q, want %q", got, "Glass Pill")
+	}
+	if got := pillMenuTitle(true); got != "✓ Glass Pill" {
+		t.Fatalf("pillMenuTitle(true) = %q, want %q", got, "✓ Glass Pill")
+	}
+}

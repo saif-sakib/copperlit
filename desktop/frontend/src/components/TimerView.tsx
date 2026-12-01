@@ -1,27 +1,26 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { useWindowProtection } from '../hooks/useWindowProtection';
 import { api } from '../api';
 import { useTimerClock, type TimerReading } from '../hooks/useTimerClock';
-import type { Problem, StudyTopic, ThemeMode, WorkLists } from '../types';
+import type { Problem, StudyTopic, ThemeMode } from '../types';
 import { formatClock, formatDueShort, formatDuration, ratingColor } from '../utils/format';
-
-const TOPIC_COLORS = ['#38bdf8', '#a855f7', '#22c55e', '#f59e0b', '#ec4899', '#ef4444'];
-const CATEGORY_SUGGESTIONS = ['Engineering', 'Backend', 'Systems', 'CS', 'Math', 'Reading', 'Project'];
+import { CATEGORY_SUGGESTIONS, TOPIC_COLORS } from '../utils/topics';
 
 export function TimerView({
-  workLists,
+  problems,
   studyTopics,
   timer,
   currentProblem,
   currentTopic,
   soundEnabled,
   glassPillEnabled,
+  glassPillSupported = true,
   theme,
   onSelectKey,
   onSelectTopic,
   onCreateTopic,
+  onUpdateTopic,
   onDeleteTopic,
-  onRefreshList,
   onSetMode,
   onSetLimit,
   onToggleRun,
@@ -30,22 +29,22 @@ export function TimerView({
   onToggleSound,
   onEnterMini,
   onToggleGlassPill,
-  onHideToTray,
   onOpenLogStudy,
 }: {
-  workLists: WorkLists;
+  problems: Problem[];
   studyTopics: StudyTopic[];
   timer: TimerReading;
   currentProblem: Problem | null;
   currentTopic: StudyTopic | null;
   soundEnabled: boolean;
   glassPillEnabled: boolean;
+  glassPillSupported?: boolean;
   theme: ThemeMode;
   onSelectKey: (key: string) => void;
   onSelectTopic: (topicId: string) => void;
   onCreateTopic: (name: string, category: string, color: string) => Promise<void>;
+  onUpdateTopic: (id: string, name: string, category: string, color: string) => Promise<void>;
   onDeleteTopic: (topicId: string) => Promise<void>;
-  onRefreshList: () => void;
   onSetMode: (m: 'up' | 'down') => void;
   onSetLimit: (min: number) => void;
   onToggleRun: () => void;
@@ -54,7 +53,6 @@ export function TimerView({
   onToggleSound: () => void;
   onEnterMini: () => void;
   onToggleGlassPill: () => void;
-  onHideToTray: () => void;
   onOpenLogStudy: () => void;
 }) {
   const timerSnap = timer.snapshot;
@@ -62,28 +60,85 @@ export function TimerView({
   const [pickerTab, setPickerTab] = useState<'topic' | 'problem'>(
     timerSnap.kind === 'topic' ? 'topic' : 'problem',
   );
+  const [limitDraft, setLimitDraft] = useState(String(limitMin));
+  const [problemSearch, setProblemSearch] = useState('');
   const [newOpen, setNewOpen] = useState(false);
+  const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
+  const [confirmDeleteTopicId, setConfirmDeleteTopicId] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [newCategory, setNewCategory] = useState('Engineering');
-  const [newColor, setNewColor] = useState('#38bdf8');
+  const [newColor, setNewColor] = useState<string>(TOPIC_COLORS[0]);
   const [creating, setCreating] = useState(false);
-  useWindowProtection(newOpen || creating);
+  useWindowProtection(newOpen || creating || editingTopicId !== null || confirmDeleteTopicId !== null);
 
   useEffect(() => {
     setPickerTab(timerSnap.kind === 'topic' ? 'topic' : 'problem');
   }, [timerSnap.kind]);
 
+  useEffect(() => {
+    setLimitDraft(String(limitMin));
+  }, [limitMin]);
+
   const hasTarget = Boolean(timerSnap.key);
+  const hasElapsed = running || elapsedMs > 0;
   const isTopic = timerSnap.kind === 'topic';
   const rColor = !isTopic && currentProblem ? ratingColor(currentProblem.rating, theme) : 'var(--ink)';
-  const inWorkLists =
-    currentProblem &&
-    (workLists.active.some((p) => p.key === currentProblem.key) ||
-      workLists.upcoming.some((p) => p.key === currentProblem.key));
+
+  const matchingProblems = useMemo(() => {
+    const doing: Problem[] = [];
+    const todo: Problem[] = [];
+    for (const p of problems) {
+      if (p.status === 'In Progress') doing.push(p);
+      else if (p.status === 'Todo') todo.push(p);
+    }
+    const base = [...doing, ...todo];
+    if (currentProblem && currentProblem.status !== 'In Progress' && currentProblem.status !== 'Todo') {
+      base.unshift(currentProblem);
+    }
+    const q = problemSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((p) =>
+      `${p.name} ${p.key} ${p.contestName} ${p.tags.join(' ')}`.toLowerCase().includes(q),
+    );
+  }, [problems, currentProblem, problemSearch]);
+
+  const visibleProblems = matchingProblems.slice(0, 25);
 
   const loggedLabel = isTopic
     ? formatDuration(currentTopic?.totalMinutes || 0)
     : `${currentProblem?.timeMinutes || 0} min`;
+
+  const commitLimitDraft = () => {
+    const parsed = Math.round(Number(limitDraft));
+    const next = Number.isFinite(parsed) && parsed >= 1 ? Math.min(300, parsed) : limitMin;
+    setLimitDraft(String(next));
+    if (next !== limitMin) {
+      onSetLimit(next);
+    }
+  };
+
+  const openNewTopicForm = () => {
+    setEditingTopicId(null);
+    setConfirmDeleteTopicId(null);
+    setNewName('');
+    setNewCategory('Engineering');
+    setNewColor(TOPIC_COLORS[0]);
+    setNewOpen(true);
+  };
+
+  const openEditTopicForm = (t: StudyTopic) => {
+    setEditingTopicId(t.id);
+    setConfirmDeleteTopicId(null);
+    setNewName(t.name);
+    setNewCategory(t.category || 'Engineering');
+    setNewColor(t.color || TOPIC_COLORS[0]);
+    setNewOpen(true);
+  };
+
+  const closeTopicForm = () => {
+    setNewOpen(false);
+    setEditingTopicId(null);
+  };
 
   const handleCreateSubmit = async (e: Event) => {
     e.preventDefault();
@@ -91,8 +146,13 @@ export function TimerView({
     if (!trimmed) return;
     setCreating(true);
     try {
-      await onCreateTopic(trimmed, newCategory.trim() || 'General', newColor);
+      if (editingTopicId) {
+        await onUpdateTopic(editingTopicId, trimmed, newCategory.trim() || 'General', newColor);
+      } else {
+        await onCreateTopic(trimmed, newCategory.trim() || 'General', newColor);
+      }
       setNewName('');
+      setEditingTopicId(null);
       setNewOpen(false);
     } finally {
       setCreating(false);
@@ -105,23 +165,22 @@ export function TimerView({
         <div>
           <h1 class="page-title">Study &amp; Upsolve Timer</h1>
           <div class="page-sub">
-            Time any study topic or Codeforces problem · Minimizing or closing keeps it running in your system tray
+            Time any study topic or Codeforces problem · Press Space to start/pause
           </div>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           <button class="btn" onClick={onOpenLogStudy}>
-            + Log Time
+            + Log Study
           </button>
-          <button class="btn" onClick={onHideToTray} title="Minimize to system tray">
-            ⬇ Tray
-          </button>
-          <button
-            class={`btn ${glassPillEnabled ? 'primary' : ''}`}
-            onClick={onToggleGlassPill}
-            title="Tiny transparent click-through timer pill at top of screen (view-only, clicks pass through)"
-          >
-            {glassPillEnabled ? '◉ Glass Pill On' : '◎ Glass Pill'}
-          </button>
+          {glassPillSupported && (
+            <button
+              class={`btn ${glassPillEnabled ? 'primary' : ''}`}
+              onClick={onToggleGlassPill}
+              title="Tiny transparent click-through timer pill at top of screen (view-only, clicks pass through)"
+            >
+              {glassPillEnabled ? '◉ Glass Pill On' : '◎ Glass Pill'}
+            </button>
+          )}
           <button class="btn" onClick={onEnterMini} disabled={!hasTarget}>
             📌 Float Always-On-Top
           </button>
@@ -129,7 +188,7 @@ export function TimerView({
       </div>
 
       <div class="timer-shell">
-        <div class="timer-card">
+        <div class={`timer-card ${timerSnap.overtime ? 'over' : running ? 'running' : elapsedMs > 0 ? 'paused' : ''}`}>
           {/* Active Target Pill */}
           <div class="active-target-pill">
             {hasTarget ? (
@@ -174,9 +233,18 @@ export function TimerView({
                 type="number"
                 min={1}
                 max={300}
+                aria-label="Countdown minutes"
                 style={{ width: '5.2rem', textAlign: 'center' }}
-                value={limitMin}
-                onChange={(e) => onSetLimit(Math.max(1, Math.min(300, Number((e.target as HTMLInputElement).value) || 30)))}
+                value={limitDraft}
+                onInput={(e) => setLimitDraft((e.target as HTMLInputElement).value)}
+                onBlur={commitLimitDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitLimitDraft();
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
               />
               {[20, 30, 45, 60].map((m) => (
                 <button
@@ -202,7 +270,7 @@ export function TimerView({
             >
               {running ? '⏸ Pause' : elapsedMs > 0 ? '▶ Resume' : '▶ Start'}
             </button>
-            <button class="btn" style={{ flex: 1 }} disabled={!hasTarget} onClick={onReset}>
+            <button class="btn" style={{ flex: 1 }} disabled={!hasTarget || !hasElapsed} onClick={onReset}>
               ⏹ Stop / Reset
             </button>
           </div>
@@ -212,7 +280,7 @@ export function TimerView({
               <button
                 class="btn success"
                 style={{ flex: 1 }}
-                disabled={!hasTarget}
+                disabled={!hasTarget || !hasElapsed}
                 onClick={() => onSave(false)}
               >
                 ✓ Save Study Session
@@ -222,7 +290,7 @@ export function TimerView({
                 <button
                   class="btn"
                   style={{ flex: 1 }}
-                  disabled={!hasTarget}
+                  disabled={!hasTarget || !hasElapsed}
                   onClick={() => onSave(false)}
                 >
                   Save Time
@@ -274,7 +342,7 @@ export function TimerView({
             <>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <strong style={{ fontSize: '0.92rem' }}>Your Study Topics</strong>
-                <button class="btn sm" onClick={() => setNewOpen((o) => !o)}>
+                <button class="btn sm" type="button" onClick={() => (newOpen ? closeTopicForm() : openNewTopicForm())}>
                   {newOpen ? 'Cancel' : '+ New Topic'}
                 </button>
               </div>
@@ -320,7 +388,9 @@ export function TimerView({
                       ))}
                     </div>
                     <button type="submit" class="btn primary sm" disabled={creating || !newName.trim()}>
-                      {creating ? 'Adding…' : 'Create & Select'}
+                      {creating
+                        ? (editingTopicId ? 'Saving…' : 'Adding…')
+                        : (editingTopicId ? 'Save Topic' : 'Create & Select')}
                     </button>
                   </div>
                 </form>
@@ -343,18 +413,50 @@ export function TimerView({
                       <span class="mono" style={{ fontSize: '0.8rem', color: 'var(--ink-secondary)' }}>
                         {formatDuration(t.totalMinutes)}
                       </span>
-                      <button
-                        type="button"
-                        class="btn ghost sm"
-                        title="Delete topic (past sessions kept in history)"
-                        style={{ padding: '0.15rem 0.4rem', color: 'var(--ink-muted)' }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void onDeleteTopic(t.id);
-                        }}
-                      >
-                        ×
-                      </button>
+                      {confirmDeleteTopicId === t.id ? (
+                        <div style={{ display: 'flex', gap: '0.25rem', flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            class="btn danger sm"
+                            style={{ padding: '0.15rem 0.45rem' }}
+                            onClick={() => {
+                              setConfirmDeleteTopicId(null);
+                              void onDeleteTopic(t.id);
+                            }}
+                          >
+                            Delete?
+                          </button>
+                          <button
+                            type="button"
+                            class="btn ghost sm"
+                            style={{ padding: '0.15rem 0.4rem' }}
+                            onClick={() => setConfirmDeleteTopicId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', gap: '0.15rem', flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            class="btn ghost sm"
+                            title="Edit topic"
+                            style={{ padding: '0.15rem 0.4rem', color: 'var(--ink-muted)' }}
+                            onClick={() => openEditTopicForm(t)}
+                          >
+                            ✎
+                          </button>
+                          <button
+                            type="button"
+                            class="btn ghost sm"
+                            title="Delete topic (past sessions kept in history)"
+                            style={{ padding: '0.15rem 0.4rem', color: 'var(--ink-muted)' }}
+                            onClick={() => setConfirmDeleteTopicId(t.id)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -369,63 +471,76 @@ export function TimerView({
             <>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <strong style={{ fontSize: '0.92rem' }}>Target CF Problem</strong>
-                <button class="btn ghost sm" onClick={onRefreshList}>↻ Refresh</button>
+                <span class="mono" style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
+                  {matchingProblems.length} available
+                </span>
               </div>
 
-              <select
-                class="select"
-                value={currentProblem?.key || ''}
-                onChange={(e) => onSelectKey((e.target as HTMLSelectElement).value)}
-              >
-                {currentProblem && !inWorkLists && (
-                  <optgroup label="Current">
-                    <option value={currentProblem.key}>
-                      {currentProblem.name} · {currentProblem.rating || '?'} · {formatDueShort(currentProblem.deadline)}
-                    </option>
-                  </optgroup>
+              <div class="search-wrap" style={{ minWidth: 0, maxWidth: 'none' }}>
+                <span class="search-icon">⌕</span>
+                <input
+                  class="input"
+                  placeholder="Search pending problems…"
+                  value={problemSearch}
+                  onInput={(e) => setProblemSearch((e.target as HTMLInputElement).value)}
+                />
+                {problemSearch && (
+                  <button
+                    type="button"
+                    class="search-clear"
+                    aria-label="Clear problem search"
+                    onClick={() => setProblemSearch('')}
+                  >
+                    ✕
+                  </button>
                 )}
-                {workLists.active.length > 0 && (
-                  <optgroup label="In Progress">
-                    {workLists.active.map((p) => (
-                      <option key={p.key} value={p.key}>
-                        {p.name} · {p.rating || '?'} · {formatDueShort(p.deadline)}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {workLists.upcoming.length > 0 && (
-                  <optgroup label="Up Next">
-                    {workLists.upcoming.map((p) => (
-                      <option key={p.key} value={p.key}>
-                        {p.name} · {p.rating || '?'} · {formatDueShort(p.deadline)}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {!currentProblem && workLists.active.length === 0 && workLists.upcoming.length === 0 && (
-                  <option value="">Nothing pending — run Sync Now</option>
-                )}
-              </select>
+              </div>
 
-              {currentProblem ? (
-                <div style={{ padding: '0.85rem', borderRadius: '0.7rem', background: 'var(--surface-2)', border: '1px solid var(--border-subtle)' }}>
-                  <div style={{ fontWeight: 700, fontSize: '1rem', color: rColor, marginBottom: '0.3rem' }}>
-                    {currentProblem.name}
+              <div class="timer-problem-list">
+                {visibleProblems.map((p) => {
+                  const selected = timerSnap.kind !== 'topic' && timerSnap.key === p.key;
+                  const pColor = ratingColor(p.rating, theme);
+                  return (
+                    <div
+                      key={p.key}
+                      class={`topic-item ${selected ? 'active' : ''}`}
+                      onClick={() => onSelectKey(p.key)}
+                    >
+                      <span class="rating-pill" style={{ color: pColor, minWidth: '2.6rem' }}>
+                        {p.rating > 0 ? p.rating : '—'}
+                      </span>
+                      <div class="topic-main">
+                        <div class="topic-name" style={{ color: pColor }}>{p.name}</div>
+                        <div class="topic-sub">
+                          {p.status} · Do by {formatDueShort(p.deadline)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn ghost sm"
+                        title="Open on Codeforces"
+                        style={{ padding: '0.15rem 0.4rem', color: 'var(--ink-muted)' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void api.openExternalURL(p.problemUrl);
+                        }}
+                      >
+                        ↗
+                      </button>
+                    </div>
+                  );
+                })}
+                {matchingProblems.length === 0 && (
+                  <div style={{ color: 'var(--ink-muted)', fontSize: '0.85rem', textAlign: 'center', padding: '1rem 0' }}>
+                    {problems.length === 0
+                      ? 'Nothing pending — run Sync Now or pick a problem from the Tracker.'
+                      : 'No pending problems match your search.'}
                   </div>
-                  <div style={{ fontSize: '0.86rem', color: 'var(--ink-secondary)' }}>
-                    {currentProblem.contestName}
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.55rem', alignItems: 'center', marginTop: '0.55rem', fontSize: '0.86rem' }}>
-                    <span class="rating-pill" style={{ color: rColor }}>{currentProblem.rating || 'Unrated'}</span>
-                    <span>·</span>
-                    <span>{currentProblem.status}</span>
-                    <span>·</span>
-                    <span>Do by {formatDueShort(currentProblem.deadline)}</span>
-                  </div>
-                </div>
-              ) : (
-                <div style={{ color: 'var(--ink-muted)', fontSize: '0.86rem' }}>
-                  Pick a problem above or click ⏱ on any row in the Tracker.
+                )}
+              </div>
+              {matchingProblems.length > 25 && (
+                <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)', textAlign: 'center' }}>
+                  Showing 25 of {matchingProblems.length} — search to narrow
                 </div>
               )}
             </>
@@ -464,12 +579,22 @@ function TimerRing({ timer, loggedLabel }: { timer: TimerReading; loggedLabel: s
         <circle
           cx="105"
           cy="105"
+          r={radius - 11}
+          fill="none"
+          stroke="var(--border-subtle)"
+          stroke-width="1"
+          stroke-dasharray="2 5"
+        />
+        <circle
+          cx="105"
+          cy="105"
           r={radius}
           fill="none"
           stroke="var(--surface-2)"
           stroke-width="8"
         />
         <circle
+          class="timer-ring-fg"
           cx="105"
           cy="105"
           r={radius}

@@ -308,9 +308,7 @@ export function SolveCelebration({
               {lead && (
                 <div class="celebrate-compact-sub" style={{ color: ratingColor(lead.rating, theme) }}>
                   {lead.name || lead.key}
-                  {extraCount + (data.problems.length > 1 ? data.problems.length - 1 : 0) > 0
-                    ? ` +${data.problems.length - 1}`
-                    : ''}
+                  {data.problems.length > 1 ? ` +${data.problems.length - 1}` : ''}
                 </div>
               )}
             </div>

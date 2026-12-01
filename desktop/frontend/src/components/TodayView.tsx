@@ -57,14 +57,17 @@ function focusFor(item: RoutineItem, nextProblem?: Problem): { kind: TimerKind; 
 }
 
 export default function TodayView({
-  today, workspace, nextProblem, onFocus, onLogStudy, onOpenTracker, onTaskDone,
+  today, workspace, nextProblem, hasHandle, newGoalSignal, onFocus, onLogStudy, onOpenTracker, onOpenTimer, onTaskDone,
 }: {
   today: string;
   workspace: Workspace;
   nextProblem?: Problem;
+  hasHandle?: boolean;
+  newGoalSignal?: number;
   onFocus: (kind: TimerKind, key: string, minutes: number) => Promise<void>;
   onLogStudy: (topicId: string) => void;
   onOpenTracker: () => void;
+  onOpenTimer?: () => void;
   onTaskDone?: () => void;
 }) {
   const [tomorrow, setTomorrow] = useState(false);
@@ -79,6 +82,15 @@ export default function TodayView({
   const [confirmRemove, setConfirmRemove] = useState('');
 
   useWindowProtection(editing !== null || pending || confirmRemove !== '');
+
+  useEffect(() => {
+    if (newGoalSignal && newGoalSignal > 0) {
+      setManage(false);
+      setEditing('new');
+      setConfirmRemove('');
+      setActionError('');
+    }
+  }, [newGoalSignal]);
 
   useEffect(() => onEvent('routine:changed', () => setRevision((value) => value + 1)), []);
 
@@ -181,32 +193,39 @@ export default function TodayView({
               setEditing(null);
               setActionError('');
             }}
+            onRemove={editing !== 'new' ? async () => {
+              await api.removeRoutineGoal(editing.id);
+              setEditing(null);
+              setActionError('');
+            } : undefined}
             onCancel={() => setEditing(null)}
           />
         ) : (
           <>
-            <div class="routine-controls">
-              <div class="seg-control" role="group" aria-label="Plan date">
-                <button type="button" class={!tomorrow ? 'active' : ''} aria-pressed={!tomorrow}
-                  disabled={pending} onClick={() => switchDay(false)}>Today</button>
-                <button type="button" class={tomorrow ? 'active' : ''} aria-pressed={tomorrow}
-                  disabled={pending} onClick={() => switchDay(true)}>Tomorrow</button>
+            {!manage && (
+              <div class="routine-controls">
+                <div class="seg-control" role="group" aria-label="Plan date">
+                  <button type="button" class={!tomorrow ? 'active' : ''} aria-pressed={!tomorrow}
+                    disabled={pending} onClick={() => switchDay(false)}>Today</button>
+                  <button type="button" class={tomorrow ? 'active' : ''} aria-pressed={tomorrow}
+                    disabled={pending} onClick={() => switchDay(true)}>Tomorrow</button>
+                </div>
+                {visiblePlan && scheduled.some((item) => item.minimum > 0) && (
+                  <label class="routine-minimum">
+                    <input type="checkbox" checked={visiblePlan.minimumDay} disabled={pending}
+                      onChange={(event) => {
+                        const enabled = event.currentTarget.checked;
+                        void change(() => api.setRoutineMinimumDay(date, enabled), (current) => ({
+                          ...current, minimumDay: enabled, items: current.items.map((item) => ({
+                            ...item, effectiveGoal: enabled && item.minimum > 0 ? item.minimum : item.target,
+                          })),
+                        }));
+                      }} />
+                    <span>Busy-day plan</span>
+                  </label>
+                )}
               </div>
-              {!manage && visiblePlan && scheduled.some((item) => item.minimum > 0) && (
-                <label class="routine-minimum">
-                  <input type="checkbox" checked={visiblePlan.minimumDay} disabled={pending}
-                    onChange={(event) => {
-                      const enabled = event.currentTarget.checked;
-                      void change(() => api.setRoutineMinimumDay(date, enabled), (current) => ({
-                        ...current, minimumDay: enabled, items: current.items.map((item) => ({
-                          ...item, effectiveGoal: enabled && item.minimum > 0 ? item.minimum : item.target,
-                        })),
-                      }));
-                    }} />
-                  <span>Busy-day plan</span>
-                </label>
-              )}
-            </div>
+            )}
 
             {loadError && (
               <div class="routine-error" role="alert">
@@ -260,16 +279,28 @@ export default function TodayView({
                     </div>
                     <div class="routine-row-actions">
                       {nextItem.kind === 'task' ? (
-                        <button class="btn primary" type="button" disabled={pending} onClick={() => void check(nextItem, 'done')}>Mark done</button>
+                        <button class="btn primary" type="button" disabled={pending} onClick={() => void check(nextItem, 'done')}>✓ Mark done</button>
                       ) : (
                         <button class="btn primary" type="button" disabled={pending} onClick={() => start(nextItem)}>
-                          Start {focusFor(nextItem, nextProblem)?.minutes} min
+                          ▶ Start {focusFor(nextItem, nextProblem)?.minutes} min
                         </button>
                       )}
                       {nextLinkedProblem && (
-                        <button class="btn" type="button" onClick={() => void api.openExternalURL(nextLinkedProblem.problemUrl)}>Open problem</button>
+                        <button class="btn" type="button" onClick={() => void api.openExternalURL(nextLinkedProblem.problemUrl)}>Open problem ↗</button>
                       )}
                     </div>
+                  </section>
+                )}
+
+                {!tomorrow && activeItems.length > 0 && done === activeItems.length && (
+                  <section class="routine-complete-banner" aria-label="Daily plan complete">
+                    <div>
+                      <div class="routine-next-label" style={{ color: 'var(--done-fg)' }}>Day complete</div>
+                      <strong style={{ fontSize: '1.05rem', display: 'block', marginTop: '0.15rem' }}>
+                        ✓ All {activeItems.length} scheduled {activeItems.length === 1 ? 'goal' : 'goals'} finished
+                      </strong>
+                    </div>
+                    {targets && <span class="routine-tally complete">{targets}</span>}
                   </section>
                 )}
 
@@ -283,9 +314,35 @@ export default function TodayView({
                       {done}/{activeItems.length} done
                     </span>}
                   </header>
-                  {scheduled.length === 0 && <p class="page-sub routine-empty">
-                    {visiblePlan.goals.length === 0 ? 'Add a study target, a solve goal, or a task you can check off.' : 'No goals scheduled for this day.'}
-                  </p>}
+                  {activeItems.length > 0 && (
+                    <div class="progress-track routine-day-bar" aria-hidden="true">
+                      <div
+                        class={`progress-fill ${done === activeItems.length ? 'done' : ''}`}
+                        style={{ width: `${Math.round((done / activeItems.length) * 100)}%` }}
+                      />
+                    </div>
+                  )}
+                  {scheduled.length === 0 && (
+                    visiblePlan.goals.length === 0 ? (
+                      <div class="routine-empty-box">
+                        <div class="routine-empty-title">Build your daily routine</div>
+                        <p class="page-sub" style={{ margin: 0 }}>
+                          Track recurring study time targets, daily solve goals, specific Codeforces problems, or simple checklist tasks.
+                        </p>
+                        <div class="routine-empty-actions">
+                          <button class="btn primary" type="button" onClick={() => setEditing('new')}>+ Add your first goal</button>
+                          {!hasHandle && workspace.problems.length === 0 && (
+                            <button class="btn" type="button" onClick={onOpenTracker}>Connect Codeforces in Tracker</button>
+                          )}
+                          {onOpenTimer && (
+                            <button class="btn ghost" type="button" onClick={onOpenTimer}>Open Study Timer</button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <p class="page-sub routine-empty">No goals scheduled for this day.</p>
+                    )
+                  )}
                   {scheduled.map((item) => {
                     const finished = complete(item);
                     const numeric = item.kind === 'study' || item.kind === 'solves';
@@ -306,8 +363,19 @@ export default function TodayView({
                           </div>
                           {numeric && !item.skipped && (
                             <>
-                              <progress class="routine-progress" aria-label={`${item.title} progress`}
-                                value={Math.min(item.progress, item.effectiveGoal)} max={item.effectiveGoal} />
+                              <div
+                                class="progress-track routine-progress"
+                                role="progressbar"
+                                aria-label={`${item.title} progress`}
+                                aria-valuenow={Math.min(item.progress, item.effectiveGoal)}
+                                aria-valuemin={0}
+                                aria-valuemax={item.effectiveGoal}
+                              >
+                                <div
+                                  class="progress-fill"
+                                  style={{ width: `${Math.min(100, Math.round((item.progress / Math.max(1, item.effectiveGoal)) * 100))}%` }}
+                                />
+                              </div>
                               <span class="routine-numeric">
                                 {item.kind === 'study' ? formatDuration(item.progress) : item.progress} / {quantity(item, item.effectiveGoal)}
                                 {item.minimum > 0 && <span> · {visiblePlan.minimumDay ? `Full target ${quantity(item, item.target)}` : `Busy day ${quantity(item, item.minimum)}`}</span>}
@@ -317,7 +385,9 @@ export default function TodayView({
                         </div>
                         <div class="routine-row-actions">
                           {!tomorrow && !finished && !item.skipped && focus && (
-                            <button class="btn sm" type="button" disabled={pending} onClick={() => start(item)}>Focus</button>
+                            <button class="btn sm" type="button" disabled={pending} title={`Start a ${focus.minutes}m focus block`} onClick={() => start(item)}>
+                              Focus {focus.minutes}m
+                            </button>
                           )}
                           {!tomorrow && !item.skipped && item.kind === 'study' && !item.missingTarget && (
                             <button class="btn ghost sm" type="button" onClick={() => onLogStudy(item.refKey)}>Log time</button>
@@ -326,7 +396,7 @@ export default function TodayView({
                             <button class="btn sm" type="button" onClick={onOpenTracker}>Open tracker</button>
                           )}
                           {!tomorrow && !finished && !item.skipped && linkedProblem && (
-                            <button class="btn sm" type="button" onClick={() => void api.openExternalURL(linkedProblem.problemUrl)}>Open problem</button>
+                            <button class="btn ghost sm" type="button" title="Open problem on Codeforces" aria-label={`Open ${item.title} on Codeforces`} onClick={() => void api.openExternalURL(linkedProblem.problemUrl)}>↗</button>
                           )}
                           {item.skipped && (
                             <button class="btn sm" type="button" disabled={pending} onClick={() => void check(item, '')}>Undo skip</button>

@@ -402,11 +402,12 @@ type Workspace struct {
 
 type Bootstrap struct {
 	Workspace
-	AppVersion      string        `json:"appVersion"`
-	Settings        Settings      `json:"settings"`
-	TimerSnapshot   TimerSnapshot `json:"timerSnapshot"`
-	LastSyncAt      string        `json:"lastSyncAt"`
-	LastSyncSummary string        `json:"lastSyncSummary"`
+	AppVersion         string        `json:"appVersion"`
+	GlassPillSupported bool          `json:"glassPillSupported"`
+	Settings           Settings      `json:"settings"`
+	TimerSnapshot      TimerSnapshot `json:"timerSnapshot"`
+	LastSyncAt         string        `json:"lastSyncAt"`
+	LastSyncSummary    string        `json:"lastSyncSummary"`
 }
 
 type ImportResult struct {

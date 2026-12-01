@@ -23,13 +23,14 @@ export function routineScheduleLabel(goal: RoutineGoal) {
 }
 
 export function RoutineGoalForm({
-  goal, initialDate, topics, problems, onSave, onCancel,
+  goal, initialDate, topics, problems, onSave, onRemove, onCancel,
 }: {
   goal: RoutineGoal | null;
   initialDate: string;
   topics: StudyTopic[];
   problems: Problem[];
   onSave: (goal: RoutineGoal, newSubject: string) => Promise<void>;
+  onRemove?: () => Promise<void>;
   onCancel: () => void;
 }) {
   const [kind, setKind] = useState<RoutineKind>(goal?.kind ?? 'study');
@@ -53,6 +54,7 @@ export function RoutineGoalForm({
   const [target, setTarget] = useState(String(goal?.target ?? 60));
   const [minimum, setMinimum] = useState(goal?.minimum ? String(goal.minimum) : '');
   const [saving, setSaving] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [error, setError] = useState('');
 
   const problem = problems.find((p) => p.key === selectedProblem);
@@ -240,9 +242,40 @@ export function RoutineGoalForm({
           )}
         </fieldset>
         {error && <p class="routine-error" role="alert">{error}</p>}
-        <div class="routine-form-actions">
-          <button class="btn" type="button" disabled={saving} onClick={onCancel}>Cancel</button>
-          <button class="btn primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save goal'}</button>
+        <div class="routine-form-actions" style={{ justifyContent: goal && onRemove ? 'space-between' : 'flex-end' }}>
+          {goal && onRemove && (
+            <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center' }}>
+              {confirmRemove ? (
+                <>
+                  <button
+                    class="btn danger sm"
+                    type="button"
+                    disabled={saving}
+                    onClick={async () => {
+                      setSaving(true);
+                      setError('');
+                      try {
+                        await onRemove();
+                      } catch (cause) {
+                        setError(cause instanceof Error ? cause.message : String(cause));
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                  >
+                    Confirm remove
+                  </button>
+                  <button class="btn ghost sm" type="button" disabled={saving} onClick={() => setConfirmRemove(false)}>Cancel</button>
+                </>
+              ) : (
+                <button class="btn danger sm" type="button" disabled={saving} onClick={() => setConfirmRemove(true)}>Remove</button>
+              )}
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <button class="btn" type="button" disabled={saving} onClick={onCancel}>Cancel</button>
+            <button class="btn primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save goal'}</button>
+          </div>
         </div>
       </form>
     </section>

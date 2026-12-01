@@ -75,6 +75,7 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [appVersion, setAppVersion] = useState('1.0.0');
+  const [glassPillSupported, setGlassPillSupported] = useState(true);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [workspace, setWorkspace] = useState<Workspace>({ problems: [], studyTopics: [] });
   const { problems, studyTopics } = workspace;
@@ -96,8 +97,9 @@ export function App() {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const selectedProblem = useMemo(() => problems.find((p) => p.key === selectedKey) ?? null, [problems, selectedKey]);
   const [addOpen, setAddOpen] = useState(false);
-  const [logStudy, setLogStudy] = useState<{ topicId?: string } | null>(null);
+  const [logStudy, setLogStudy] = useState<{ topicId?: string; problemKey?: string } | null>(null);
   const logStudyOpen = logStudy !== null;
+  const [newGoalSignal, setNewGoalSignal] = useState(0);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus | null>(null);
@@ -243,6 +245,7 @@ export function App() {
         bootReady.current ? null : restoreDesktopView(),
       ]);
       setAppVersion(boot.appVersion);
+      setGlassPillSupported(boot.glassPillSupported !== false);
       setSettings(boot.settings);
       setWorkspace({ problems: boot.problems, studyTopics: boot.studyTopics });
       setFilters((previous) => resume?.view?.filters ?? {
@@ -535,6 +538,18 @@ export function App() {
     [notifyToast, updateTimerSnap],
   );
 
+  const handleUpdateTopic = useCallback(
+    async (id: string, name: string, category: string, color: string) => {
+      try {
+        const updated = await api.updateStudyTopic(id, name, category, color);
+        notifyToast(`Updated "${updated.name}" (${updated.category})`, 'ok', 'Study Topic Updated');
+      } catch (err: any) {
+        notifyToast(err?.message || String(err), 'err', 'Topic Error');
+      }
+    },
+    [notifyToast],
+  );
+
   const handleDeleteTopic = useCallback(
     async (topicId: string) => {
       try {
@@ -681,20 +696,20 @@ export function App() {
     }
   }, [notifyToast]);
 
-  const { workLists, pendingCount } = useMemo(() => {
-    const active: Problem[] = [];
-    const upcoming: Problem[] = [];
+  const { nextProblem, pendingCount } = useMemo(() => {
+    let firstActive: Problem | undefined;
+    let firstTodo: Problem | undefined;
     let pendingCount = 0;
     for (const problem of problems) {
       if (problem.status === 'In Progress') {
-        active.push(problem);
+        if (!firstActive) firstActive = problem;
         pendingCount += 1;
       } else if (problem.status === 'Todo') {
+        if (!firstTodo) firstTodo = problem;
         pendingCount += 1;
-        if (upcoming.length < 8) upcoming.push(problem);
       }
     }
-    return { workLists: { active, upcoming }, pendingCount };
+    return { nextProblem: firstActive || firstTodo, pendingCount };
   }, [problems]);
 
   const handleSyncCloudNow = useCallback(async () => {
@@ -708,38 +723,56 @@ export function App() {
     }
   }, [notifyToast]);
 
+  const cloudConnected = Boolean(cloudStatus?.connected ?? settings?.cloudSyncEnabled);
+
   const commandActions: CommandAction[] = useMemo(
     () => [
+      ...(timerSnap.key
+        ? [{
+            id: 'timer-toggle',
+            label: timerSnap.running ? 'Pause Active Timer' : 'Start / Resume Timer',
+            shortcut: 'Space',
+            run: handleToggleTimerRun,
+          }]
+        : []),
       { id: 'log-study', label: 'Log Study Session', run: () => setLogStudy({}) },
+      { id: 'add-goal', label: 'Add Daily Goal (Today)', run: () => { setTab('today'); setNewGoalSignal((n) => n + 1); } },
       { id: 'phone-remote', label: 'Phone & Cloud Sync (QR Code)', run: () => setRemoteOpen(true) },
-      { id: 'cloud-sync', label: 'Sync Cloud Now (GitHub Gist)', run: handleSyncCloudNow },
+      ...(cloudConnected
+        ? [{ id: 'cloud-sync', label: 'Sync Cloud Now (GitHub Gist)', run: handleSyncCloudNow }]
+        : []),
       { id: 'sync', label: 'Sync Now with Codeforces', shortcut: 'Ctrl+R', run: handleSyncNow },
       { id: 'tray', label: 'Hide to System Tray', shortcut: 'Ctrl+H', run: handleHideToTray },
       { id: 'zoom-in', label: 'Zoom In UI', shortcut: 'Ctrl++', run: () => applyZoom(zoom + 0.1) },
       { id: 'zoom-out', label: 'Zoom Out UI', shortcut: 'Ctrl+-', run: () => applyZoom(zoom - 0.1) },
       { id: 'zoom-reset', label: 'Reset UI Zoom (100%)', shortcut: 'Ctrl+0', run: () => applyZoom(1.0) },
-      { id: 'tab-today', label: 'Go to Today’s Plan', shortcut: '5', run: () => setTab('today') },
-      { id: 'tab-tracker', label: 'Go to Tracker', shortcut: '1', run: () => setTab('tracker') },
-      { id: 'tab-dash', label: 'Go to Study & Upsolve Dashboard', shortcut: '2', run: () => setTab('dashboard') },
-      { id: 'tab-timer', label: 'Go to Study Timer', shortcut: '3', run: () => setTab('timer') },
-      { id: 'tab-settings', label: 'Go to Settings', shortcut: '4', run: () => setTab('settings') },
-      {
-        id: 'glass-pill',
-        label: settings?.glassPillEnabled
-          ? 'Hide Glass Pill Overlay'
-          : 'Show Glass Pill Overlay (Click-Through)',
-        run: handleToggleGlassPill,
-      },
+      { id: 'tab-today', label: 'Go to Today’s Plan', shortcut: '1', run: () => setTab('today') },
+      { id: 'tab-tracker', label: 'Go to Tracker', shortcut: '2', run: () => setTab('tracker') },
+      { id: 'tab-dash', label: 'Go to Study & Upsolve Dashboard', shortcut: '3', run: () => setTab('dashboard') },
+      { id: 'tab-timer', label: 'Go to Study Timer', shortcut: '4', run: () => setTab('timer') },
+      { id: 'tab-settings', label: 'Go to Settings', shortcut: '5', run: () => setTab('settings') },
+      ...(glassPillSupported
+        ? [{
+            id: 'glass-pill',
+            label: settings?.glassPillEnabled
+              ? 'Hide Glass Pill Overlay'
+              : 'Show Glass Pill Overlay (Click-Through)',
+            run: handleToggleGlassPill,
+          }]
+        : []),
       { id: 'float', label: 'Float Always-On-Top Mini Timer', run: handleEnterMini },
       { id: 'add', label: 'Add Codeforces Problem Manually', run: () => setAddOpen(true) },
       { id: 'plan-hard', label: 'Plan Deadlines: Hard → Easy', run: () => handleReplan('hard', false) },
       { id: 'plan-easy', label: 'Plan Deadlines: Easy → Hard', run: () => handleReplan('easy', false) },
       { id: 'plan-newest', label: 'Plan Deadlines: Newest Contest First', run: () => handleReplan('newest', false) },
       { id: 'plan-random', label: 'Plan Deadlines: Random Shuffle', run: () => handleReplan('random', true) },
+      { id: 'toggle-sidebar', label: sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar', run: () => setSidebarCollapsed((c) => !c) },
       { id: 'theme', label: 'Toggle Dark / Light Theme', run: handleToggleTheme },
     ],
     [
       applyZoom,
+      cloudConnected,
+      glassPillSupported,
       handleEnterMini,
       handleHideToTray,
       handleReplan,
@@ -747,7 +780,11 @@ export function App() {
       handleSyncNow,
       handleToggleGlassPill,
       handleToggleTheme,
+      handleToggleTimerRun,
       settings?.glassPillEnabled,
+      sidebarCollapsed,
+      timerSnap.key,
+      timerSnap.running,
       zoom,
     ],
   );
@@ -799,6 +836,13 @@ export function App() {
       }
       if (paletteOpen || remoteOpen || logStudyOpen || addOpen || selectedKey || miniMode) return;
       if ((e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable]')) return;
+      if (tab === 'timer' && e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (!(e.target as HTMLElement)?.closest?.('button, a')) {
+          e.preventDefault();
+          void handleToggleTimerRun();
+        }
+        return;
+      }
       if (e.key === '/') {
         e.preventDefault();
         if (searchInputRef.current) searchInputRef.current.focus();
@@ -806,11 +850,11 @@ export function App() {
           focusTrackerSearch.current = true;
           setTab('tracker');
         }
-      } else if (e.key === '1') setTab('tracker');
-      else if (e.key === '2') setTab('dashboard');
-      else if (e.key === '3') setTab('timer');
-      else if (e.key === '4') setTab('settings');
-      else if (e.key === '5') setTab('today');
+      } else if (e.key === '1') setTab('today');
+      else if (e.key === '2') setTab('tracker');
+      else if (e.key === '3') setTab('dashboard');
+      else if (e.key === '4') setTab('timer');
+      else if (e.key === '5') setTab('settings');
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -827,7 +871,7 @@ export function App() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [applyZoom, celebration, handleHideToTray, handleSyncNow, addOpen, logStudyOpen, miniMode, paletteOpen, remoteOpen, selectedKey, zoom]);
+  }, [applyZoom, celebration, handleHideToTray, handleSyncNow, handleToggleTimerRun, addOpen, logStudyOpen, miniMode, paletteOpen, remoteOpen, selectedKey, tab, zoom]);
 
   if (loading) return <ViewMessage>Loading Copperlit…</ViewMessage>;
   if (!settings) {
@@ -885,31 +929,34 @@ export function App() {
         </div>
 
         <nav class="nav-list">
-          <button class={`nav-btn ${tab === 'today' ? 'active' : ''}`} onClick={() => setTab('today')} title="Today (5)">
-            <span>✓</span>
+          <button class={`nav-btn ${tab === 'today' ? 'active' : ''}`} onClick={() => setTab('today')} title="Today (1)">
+            <NavIcon name="today" />
             {!sidebarCollapsed && <span>Today</span>}
           </button>
-          <button class={`nav-btn ${tab === 'tracker' ? 'active' : ''}`} onClick={() => setTab('tracker')} title="Tracker (1)">
-            <span>☰</span>
+          <button class={`nav-btn ${tab === 'tracker' ? 'active' : ''}`} onClick={() => setTab('tracker')} title="Tracker (2)">
+            <NavIcon name="tracker" />
             {!sidebarCollapsed && <span>Tracker</span>}
             {!sidebarCollapsed && <span class="nav-badge">{pendingCount}</span>}
           </button>
-          <button class={`nav-btn ${tab === 'dashboard' ? 'active' : ''}`} onClick={() => setTab('dashboard')} title="Dashboard (2)">
-            <span>◔</span>
+          <button class={`nav-btn ${tab === 'dashboard' ? 'active' : ''}`} onClick={() => setTab('dashboard')} title="Dashboard (3)">
+            <NavIcon name="dashboard" />
             {!sidebarCollapsed && <span>Dashboard</span>}
             {!sidebarCollapsed && statsSource.current?.day === localDay && (stats?.studiedTodayMin ?? 0) > 0 && (
               <span class="nav-badge">{formatHoursShort(stats?.studiedTodayMin ?? 0)}</span>
             )}
           </button>
-          <button class={`nav-btn ${tab === 'timer' ? 'active' : ''}`} onClick={() => setTab('timer')} title="Timer (3)">
-            <span>⏱</span>
+          <button class={`nav-btn ${tab === 'timer' ? 'active' : ''}`} onClick={() => setTab('timer')} title="Timer (4)">
+            <NavIcon name="timer" />
             {!sidebarCollapsed && <span>Timer</span>}
             {!sidebarCollapsed && timerSnap.running && (
               <span class="nav-badge" style={{ background: '#16a34a', color: '#fff' }}>LIVE</span>
             )}
+            {sidebarCollapsed && timerSnap.running && (
+              <span class="nav-live-dot" aria-label="Timer running" />
+            )}
           </button>
-          <button class={`nav-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')} title="Settings (4)">
-            <span>⚙</span>
+          <button class={`nav-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')} title="Settings (5)">
+            <NavIcon name="settings" />
             {!sidebarCollapsed && <span>Settings</span>}
           </button>
         </nav>
@@ -918,21 +965,28 @@ export function App() {
 
         {/* Docked live timer preview on non-timer tabs (works for both topics & CF problems) */}
         {!sidebarCollapsed && tab !== 'timer' && timerSnap.key && (timerSnap.running || timerSnap.elapsedMs > 0) && (
-          <div class="docked-timer">
+          <div class={`docked-timer ${timerSnap.overtime ? 'over' : timerSnap.running ? 'running' : ''}`}>
             <div class="docked-timer-top">
-              <span class="docked-timer-name" title={timerSnap.problemName}>
-                {timerSnap.problemName}
-              </span>
+              <div class="docked-timer-title-wrap">
+                <span
+                  class="topic-dot"
+                  style={{ background: timerSnap.kind === 'topic' ? (timerSnap.color || '#38bdf8') : '#f59e0b' }}
+                />
+                <span class="docked-timer-name" title={timerSnap.problemName}>
+                  {timerSnap.problemName}
+                </span>
+              </div>
               <div style={{ display: 'flex', gap: '0.15rem' }}>
-                <button
-                  class="btn ghost sm"
-                  style={settings.glassPillEnabled ? { color: 'var(--done-fg)' } : undefined}
-                  title={settings.glassPillEnabled ? 'Hide Glass Pill Overlay' : 'Show Click-Through Glass Pill'}
-                  onClick={handleToggleGlassPill}
-                >
-                  {settings.glassPillEnabled ? '◉' : '◎'}
-                </button>
-                <button class="btn ghost sm" title="Minimize to Tray" onClick={handleHideToTray}>⬇</button>
+                {glassPillSupported && (
+                  <button
+                    class="btn ghost sm"
+                    style={settings.glassPillEnabled ? { color: 'var(--done-fg)' } : undefined}
+                    title={settings.glassPillEnabled ? 'Hide Glass Pill Overlay' : 'Show Click-Through Glass Pill'}
+                    onClick={handleToggleGlassPill}
+                  >
+                    {settings.glassPillEnabled ? '◉' : '◎'}
+                  </button>
+                )}
                 <button class="btn ghost sm" title="Float Always-On-Top" onClick={handleEnterMini}>📌</button>
               </div>
             </div>
@@ -952,7 +1006,7 @@ export function App() {
             <button class="btn primary" style={{ width: '100%' }} onClick={handleSyncNow} disabled={syncing}>
               {syncing ? '↻ Syncing…' : '↻ Sync Now'}
             </button>
-            <div class="sync-meta">
+            <div class="sync-meta" title={lastSyncSummary || undefined}>
               {syncing
                 ? syncStageMsg
                 : lastSyncAt
@@ -988,15 +1042,6 @@ export function App() {
             📱
           </button>
           {!sidebarCollapsed && (
-            <div class="zoom-bar" title="Zoom UI (Ctrl++ / Ctrl+- / Ctrl+0)">
-              <button type="button" onClick={() => applyZoom(zoom - 0.1)} title="Zoom out (Ctrl+-)">−</button>
-              <button type="button" class="zoom-val" onClick={() => applyZoom(1.0)} title="Reset zoom (Ctrl+0)">
-                {Math.round(zoom * 100)}%
-              </button>
-              <button type="button" onClick={() => applyZoom(zoom + 0.1)} title="Zoom in (Ctrl++)">+</button>
-            </div>
-          )}
-          {!sidebarCollapsed && (
             <button class="btn ghost sm" style={{ flex: 1 }} onClick={() => setPaletteOpen(true)} title="Command Palette">
               ⌘K
             </button>
@@ -1018,10 +1063,13 @@ export function App() {
             <TodayView
               today={localDay}
               workspace={workspace}
-              nextProblem={workLists.active[0] || workLists.upcoming[0]}
+              nextProblem={nextProblem}
+              hasHandle={Boolean(settings.handle.trim())}
+              newGoalSignal={newGoalSignal}
               onFocus={handleRoutineFocus}
               onLogStudy={(topicId) => setLogStudy({ topicId })}
               onOpenTracker={() => setTab('tracker')}
+              onOpenTimer={() => setTab('timer')}
               onTaskDone={() => {
                 unlockAudioContext();
                 playSoundCue(settingsRef.current?.soundEnabled ?? true, 'task');
@@ -1079,18 +1127,31 @@ export function App() {
               onStartTopicTimer={handleSelectTopic}
               onOpenLogStudy={() => setLogStudy({})}
               onDeleteSession={handleDeleteSession}
+              onOpenProblem={(p) => setSelectedKey(p.key)}
+              onFilterTracker={(patch) => {
+                setFilters((prev) => ({
+                  ...prev,
+                  search: '',
+                  filter: 'active',
+                  ratingBand: 'all',
+                  page: 0,
+                  ...patch,
+                }));
+                setTab('tracker');
+              }}
             />
           ))}
 
           {tab === 'timer' && (
             <TimerView
-              workLists={workLists}
+              problems={problems}
               studyTopics={studyTopics}
               timer={timer}
               currentProblem={timerProblem}
               currentTopic={timerTopic}
               soundEnabled={settings.soundEnabled}
               glassPillEnabled={settings.glassPillEnabled}
+              glassPillSupported={glassPillSupported}
               theme={settings.theme}
               onSelectKey={async (k) => {
                 try {
@@ -1102,8 +1163,8 @@ export function App() {
               }}
               onSelectTopic={handleSelectTopic}
               onCreateTopic={handleCreateTopic}
+              onUpdateTopic={handleUpdateTopic}
               onDeleteTopic={handleDeleteTopic}
-              onRefreshList={() => refreshData()}
               onSetMode={async (m) => {
                 unlockAudioContext();
                 const prevMode = timerSnap.mode;
@@ -1126,8 +1187,15 @@ export function App() {
               }}
               onEnterMini={handleEnterMini}
               onToggleGlassPill={handleToggleGlassPill}
-              onHideToTray={handleHideToTray}
-              onOpenLogStudy={() => setLogStudy({})}
+              onOpenLogStudy={() =>
+                setLogStudy(
+                  timerSnap.kind === 'problem' && timerSnap.key
+                    ? { problemKey: timerSnap.key }
+                    : timerSnap.kind === 'topic' && timerSnap.key
+                      ? { topicId: timerSnap.key }
+                      : {},
+                )
+              }
             />
           )}
 
@@ -1137,6 +1205,7 @@ export function App() {
               remoteStatus={remoteStatus}
               cloudStatus={cloudStatus}
               appVersion={appVersion}
+              glassPillSupported={glassPillSupported}
               onPreviewZoom={applyZoom}
               onSave={async (next) => {
                 const saved = await api.saveSettings(next);
@@ -1200,7 +1269,14 @@ export function App() {
       <AddProblemModal
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        onAdded={(p) => notifyToast(`Added ${p.name} (${p.key})`, 'ok')}
+        onAdded={(p) => {
+          if (problems.some((x) => x.key === p.key)) {
+            notifyToast(`${p.name} is already in your tracker — opened details.`, 'info');
+            setSelectedKey(p.key);
+          } else {
+            notifyToast(`Added ${p.name} (${p.key})`, 'ok');
+          }
+        }}
       />
 
       <Suspense fallback={null}>
@@ -1210,6 +1286,7 @@ export function App() {
             topics={studyTopics}
             problems={problems}
             initialTopicId={logStudy?.topicId ?? (timerSnap.kind === 'topic' ? timerSnap.key : undefined)}
+            initialProblemKey={logStudy?.problemKey}
             onClose={() => setLogStudy(null)}
             onSubmit={handleLogManualSession}
           />
@@ -1244,6 +1321,54 @@ export function App() {
       />
     </div>
   );
+}
+
+function NavIcon({ name }: { name: Tab }) {
+  const common = {
+    class: 'nav-ico',
+    viewBox: '0 0 20 20',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '1.75',
+    'stroke-linecap': 'round' as const,
+    'stroke-linejoin': 'round' as const,
+    'aria-hidden': 'true' as const,
+  };
+  switch (name) {
+    case 'today':
+      return (
+        <svg {...common}>
+          <circle cx="10" cy="10" r="7.5" />
+          <path d="M6.8 10.2l2.1 2.1 4.4-4.6" />
+        </svg>
+      );
+    case 'tracker':
+      return (
+        <svg {...common}>
+          <path d="M4 5.5h12M4 10h12M4 14.5h8" />
+        </svg>
+      );
+    case 'dashboard':
+      return (
+        <svg {...common}>
+          <path d="M4 15.5V11M8.5 15.5V6.5M13 15.5V9M16.5 15.5V4.5" />
+        </svg>
+      );
+    case 'timer':
+      return (
+        <svg {...common}>
+          <circle cx="10" cy="11" r="6.5" />
+          <path d="M10 11V7.8M8 2.5h4" />
+        </svg>
+      );
+    case 'settings':
+      return (
+        <svg {...common}>
+          <circle cx="10" cy="10" r="2.6" />
+          <path d="M10 2.5v2M10 15.5v2M3.5 10h2M14.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" />
+        </svg>
+      );
+  }
 }
 
 function DockedClock({ timer }: { timer: TimerReading }) {

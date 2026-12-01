@@ -78,16 +78,17 @@ func NewApp(store *db.Store, appIconPNG []byte) *App {
 	app.restoreInitialTimer()
 	app.remoteSrv = remote.NewServer(app, appIconPNG)
 
+	var onTogglePill func()
+	if app.pillCtrl != nil && app.pillCtrl.Supported() {
+		onTogglePill = func() { _, _ = app.ToggleGlassPill() }
+	}
 	app.trayCtrl = tray.NewController(tray.Callbacks{
 		OnLeftClick:   app.onTrayLeftClick,
-		OnToggleShow:  app.ToggleWindowVisibility,
-		OnTogglePill:  func() { _, _ = app.ToggleGlassPill() },
-		OnToggleFloat: app.ToggleFloatFromTray,
+		OnTogglePill:  onTogglePill,
 		OnToggleTimer: func() { _, _ = app.TimerToggle() },
 		OnSaveTime:    func() { _, _ = app.TimerSaveCurrent(false) },
 		OnSaveSolved:  func() { _, _ = app.TimerSaveCurrent(true) },
 		OnResetTimer:  func() { _ = app.TimerReset() },
-		OnSyncNow:     func() { go app.runBackgroundSync() },
 		OnQuit:        app.QuitApp,
 	})
 
@@ -401,7 +402,7 @@ func (a *App) ToggleGlassPill() (bool, error) {
 
 func (a *App) refreshTray(pulse bool) {
 	snap := a.timerEngine.Snapshot(a.syncedNow())
-	a.trayCtrl.Update(snap, !a.isWindowHidden(), pulse)
+	a.trayCtrl.Update(snap, pulse)
 	if a.pillCtrl != nil {
 		a.pillCtrl.Update(snap, pulse)
 	}
@@ -409,7 +410,7 @@ func (a *App) refreshTray(pulse bool) {
 
 func (a *App) emitTimerSnapshot() model.TimerSnapshot {
 	snap := a.timerEngine.Snapshot(a.syncedNow())
-	a.trayCtrl.Update(snap, !a.isWindowHidden(), false)
+	a.trayCtrl.Update(snap, false)
 	if a.pillCtrl != nil {
 		a.pillCtrl.Update(snap, false)
 	}

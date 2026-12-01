@@ -521,3 +521,26 @@ func TestToggleGlassPillPersistsAndEmitsSettingsChanged(t *testing.T) {
 		t.Fatalf("second ToggleGlassPill: enabled=%v err=%v", enabled, err)
 	}
 }
+
+func TestBootstrapReportsGlassPillSupport(t *testing.T) {
+	store, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	app := NewApp(store, nil)
+	defer func() {
+		app.stopOnce.Do(func() { close(app.stopAuto) })
+		app.stopCloudDebounce()
+	}()
+
+	boot, err := app.GetBootstrap()
+	if err != nil {
+		t.Fatalf("GetBootstrap: %v", err)
+	}
+	want := app.pillCtrl != nil && app.pillCtrl.Supported()
+	if boot.GlassPillSupported != want {
+		t.Fatalf("expected GlassPillSupported=%v, got %v", want, boot.GlassPillSupported)
+	}
+}

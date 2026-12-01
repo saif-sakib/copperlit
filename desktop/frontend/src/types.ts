@@ -308,6 +308,7 @@ export interface Workspace {
 
 export interface Bootstrap extends Workspace {
   appVersion: string;
+  glassPillSupported?: boolean;
   settings: Settings;
   timerSnapshot: TimerSnapshot;
   lastSyncAt: string;

@@ -275,26 +275,29 @@ export function PhoneRemoteModal({
                   </div>
                 )}
 
-                <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'flex-end' }}>
-                  <div class="field" style={{ flex: 1 }}>
-                    <label class="field-label" for="cloud-pwa-url">Hosted Mobile App URL</label>
-                    <input
-                      id="cloud-pwa-url"
-                      class="input mono"
-                      type="url"
-                      style={{ fontSize: '0.8rem' }}
-                      value={pwaUrl}
-                      onInput={(e) => setPwaUrl((e.target as HTMLInputElement).value)}
-                    />
+                <details class="disclosure-inline">
+                  <summary>Advanced: custom hosted app URL</summary>
+                  <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'flex-end', marginTop: '0.6rem' }}>
+                    <div class="field" style={{ flex: 1 }}>
+                      <label class="field-label" for="cloud-pwa-url">Hosted Mobile App URL</label>
+                      <input
+                        id="cloud-pwa-url"
+                        class="input mono"
+                        type="url"
+                        style={{ fontSize: '0.8rem' }}
+                        value={pwaUrl}
+                        onInput={(e) => setPwaUrl((e.target as HTMLInputElement).value)}
+                      />
+                    </div>
+                    <button type="button" class="btn sm" disabled={cloudBusy} onClick={() => void handleSavePWAURL()}>
+                      Save URL
+                    </button>
                   </div>
-                  <button type="button" class="btn sm" disabled={cloudBusy} onClick={() => void handleSavePWAURL()}>
-                    Save URL
-                  </button>
-                </div>
 
-                <div class="field-help" style={{ lineHeight: 1.4 }}>
-                  Use the default Copperlit site or a trusted HTTPS copy that you host.
-                </div>
+                  <div class="field-help" style={{ lineHeight: 1.4, marginTop: '0.35rem' }}>
+                    Use the default Copperlit site or a trusted HTTPS copy that you host.
+                  </div>
+                </details>
               </>
             ) : (
               <form onSubmit={handleConnectCloud} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
@@ -321,28 +324,31 @@ export function PhoneRemoteModal({
                   <span class="field-help">Stored in the system keyring when available, with a local file as a fallback.</span>
                 </div>
 
-                <div class="form-grid">
-                  <div class="field">
-                    <label class="field-label" for="cloud-gist-id">Existing Gist ID (optional)</label>
-                    <input
-                      id="cloud-gist-id"
-                      class="input mono"
-                      placeholder="Leave blank to auto-create/find"
-                      value={gistId}
-                      onInput={(e) => setGistId((e.target as HTMLInputElement).value)}
-                    />
+                <details class="disclosure-inline">
+                  <summary>Advanced options (existing Gist or self-hosted URL)</summary>
+                  <div class="form-grid" style={{ marginTop: '0.6rem' }}>
+                    <div class="field">
+                      <label class="field-label" for="cloud-gist-id">Existing Gist ID (optional)</label>
+                      <input
+                        id="cloud-gist-id"
+                        class="input mono"
+                        placeholder="Leave blank to auto-create/find"
+                        value={gistId}
+                        onInput={(e) => setGistId((e.target as HTMLInputElement).value)}
+                      />
+                    </div>
+                    <div class="field">
+                      <label class="field-label" for="cloud-pwa-url">Hosted Mobile App URL</label>
+                      <input
+                        id="cloud-pwa-url"
+                        class="input mono"
+                        type="url"
+                        value={pwaUrl}
+                        onInput={(e) => setPwaUrl((e.target as HTMLInputElement).value)}
+                      />
+                    </div>
                   </div>
-                  <div class="field">
-                    <label class="field-label" for="cloud-pwa-url">Hosted Mobile App URL</label>
-                    <input
-                      id="cloud-pwa-url"
-                      class="input mono"
-                      type="url"
-                      value={pwaUrl}
-                      onInput={(e) => setPwaUrl((e.target as HTMLInputElement).value)}
-                    />
-                  </div>
-                </div>
+                </details>
 
                 {cloudStatus?.lastError && (
                   <div style={{ padding: '0.55rem 0.7rem', borderRadius: '0.5rem', background: 'var(--overdue-bg)', color: 'var(--overdue-fg)', fontSize: '0.82rem' }}>
@@ -388,10 +394,10 @@ export function PhoneRemoteModal({
               <button
                 type="button"
                 class="btn"
-                disabled={busy}
+                disabled={busy || (running && Math.max(1024, Math.min(65535, Math.round(Number(port) || 18421))) === status?.port)}
                 onClick={() => void applyConfig(true, port)}
               >
-                {running ? 'Apply Port' : 'Enable & Start'}
+                {running ? 'Apply Port' : 'Start on Port'}
               </button>
             </div>
 
@@ -428,7 +434,7 @@ export function PhoneRemoteModal({
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', alignItems: 'center', padding: '0.9rem', borderRadius: '0.75rem', background: 'var(--surface-2)', border: '1px solid var(--border-subtle)' }}>
                 <img
                   src={status.qrDataUrl}
-                  alt="Scan to open Upsolve Remote on phone"
+                  alt="Scan to open Copperlit Remote on phone"
                   style={{
                     width: '12.5rem',
                     height: '12.5rem',

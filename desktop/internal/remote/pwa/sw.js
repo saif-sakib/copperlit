@@ -1,4 +1,4 @@
-const CACHE_NAME = 'copperlit-pwa-v12';
+const CACHE_NAME = 'copperlit-pwa-v15';
 const APP_SHELL = [
   './',
   './index.html',

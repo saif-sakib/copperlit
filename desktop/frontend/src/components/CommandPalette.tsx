@@ -19,6 +19,7 @@ export function CommandPalette({
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -27,6 +28,14 @@ export function CommandPalette({
       setTimeout(() => inputRef.current?.focus(), 10);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const activeEl = listRef.current?.querySelector('.palette-item.active');
+    if (activeEl instanceof HTMLElement) {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [open, cursor, query]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -46,11 +55,12 @@ export function CommandPalette({
   return (
     <div class="modal-backdrop" onClick={onClose}>
       <div class="palette" onClick={(e) => e.stopPropagation()}>
-        <div style={{ padding: '0.7rem 0.85rem', borderBottom: '1px solid var(--border)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.7rem 0.85rem', borderBottom: '1px solid var(--border)' }}>
+          <span style={{ color: 'var(--ink-muted)', fontSize: '0.95rem' }} aria-hidden="true">⌕</span>
           <input
             ref={inputRef}
             class="input"
-            style={{ width: '100%', border: 'none', background: 'transparent', padding: '0.28rem 0.15rem', fontSize: '1rem' }}
+            style={{ flex: 1, border: 'none', boxShadow: 'none', background: 'transparent', padding: '0.28rem 0.1rem', fontSize: '1rem' }}
             placeholder="Type a command…"
             value={query}
             onInput={(e) => {
@@ -72,8 +82,9 @@ export function CommandPalette({
               }
             }}
           />
+          <kbd class="kbd-cap">ESC</kbd>
         </div>
-        <div class="palette-list">
+        <div class="palette-list" ref={listRef}>
           {filtered.length === 0 ? (
             <div style={{ padding: '16px', textAlign: 'center', color: 'var(--ink-muted)' }}>
               No matching commands
@@ -87,7 +98,7 @@ export function CommandPalette({
                 onClick={() => exec(i)}
               >
                 <span>{a.label}</span>
-                {a.shortcut && <span class="mono" style={{ fontSize: '0.8rem', color: 'var(--ink-muted)' }}>{a.shortcut}</span>}
+                {a.shortcut && <kbd class="kbd-cap">{a.shortcut}</kbd>}
               </button>
             ))
           )}
