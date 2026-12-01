@@ -72,14 +72,14 @@ SELECT handle, track_from, indices, include_contests, exclude_contests,
        tried_min_rating, hide_solved, theme,
        auto_sync_on_launch, auto_sync_minutes, notifications_enabled, sound_enabled, celebrations_enabled,
        minimize_to_tray, tray_click_action, glass_pill_enabled, glass_pill_position, remote_enabled, remote_port,
-       cloud_sync_enabled, cloud_gist_id, cloud_pwa_url, ui_zoom
+       cloud_sync_enabled, cloud_provider, cloud_gist_id, cloud_drive_file_id, google_client_id, google_client_secret, cloud_pwa_url, ui_zoom
 FROM settings WHERE id = 1`).Scan(
 		&cfg.Handle, &cfg.TrackFrom, &cfg.Indices, &cfg.IncludeContests, &cfg.ExcludeContests,
 		&cfg.GoalDay, &cfg.GoalWeek, &cfg.GoalStudyMin, &cfg.PlanMode, &cfg.PlanOrder, &autoSolve, &importTried,
 		&cfg.TriedMinRating, &hideSolved, &cfg.Theme,
 		&autoLaunch, &cfg.AutoSyncMinutes, &notif, &sound, &celebrations,
 		&minTray, &cfg.TrayClickAction, &glassPillEn, &cfg.GlassPillPosition, &remoteEn, &cfg.RemotePort,
-		&cloudEn, &cfg.CloudGistID, &cfg.CloudPWAURL, &cfg.UIZoom,
+		&cloudEn, &cfg.CloudProvider, &cfg.CloudGistID, &cfg.CloudDriveFileID, &cfg.GoogleClientID, &cfg.GoogleClientSecret, &cfg.CloudPWAURL, &cfg.UIZoom,
 	)
 	if err != nil {
 		return model.DefaultSettings(), fmt.Errorf("get settings: %w", err)
@@ -95,7 +95,11 @@ FROM settings WHERE id = 1`).Scan(
 	cfg.GlassPillEnabled = glassPillEn != 0
 	cfg.RemoteEnabled = remoteEn != 0
 	cfg.CloudSyncEnabled = cloudEn != 0
+	cfg.CloudProvider = strings.TrimSpace(cfg.CloudProvider)
 	cfg.CloudGistID = strings.TrimSpace(cfg.CloudGistID)
+	cfg.CloudDriveFileID = strings.TrimSpace(cfg.CloudDriveFileID)
+	cfg.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
+	cfg.GoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret)
 	cfg.CloudPWAURL = strings.TrimSpace(cfg.CloudPWAURL)
 	if cfg.CloudPWAURL == "" {
 		cfg.CloudPWAURL = model.DefaultCloudPWAURL
@@ -198,7 +202,11 @@ func saveSettingsRaw(exec executor, cfg model.Settings) (model.Settings, error) 
 	cfg.TrayClickAction = normalizeTrayClickAction(cfg.TrayClickAction)
 	cfg.GlassPillPosition = normalizeGlassPillPosition(cfg.GlassPillPosition)
 	cfg.RemotePort = clampRemotePort(cfg.RemotePort)
+	cfg.CloudProvider = strings.TrimSpace(cfg.CloudProvider)
 	cfg.CloudGistID = strings.TrimSpace(cfg.CloudGistID)
+	cfg.CloudDriveFileID = strings.TrimSpace(cfg.CloudDriveFileID)
+	cfg.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
+	cfg.GoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret)
 	cfg.CloudPWAURL = strings.TrimSpace(cfg.CloudPWAURL)
 	if cfg.CloudPWAURL == "" {
 		cfg.CloudPWAURL = model.DefaultCloudPWAURL
@@ -211,7 +219,7 @@ UPDATE settings SET
 	import_tried = ?, tried_min_rating = ?, hide_solved = ?, theme = ?,
 	auto_sync_on_launch = ?, auto_sync_minutes = ?, notifications_enabled = ?, sound_enabled = ?, celebrations_enabled = ?,
 	minimize_to_tray = ?, tray_click_action = ?, glass_pill_enabled = ?, glass_pill_position = ?, remote_enabled = ?, remote_port = ?,
-	cloud_sync_enabled = ?, cloud_gist_id = ?, cloud_pwa_url = ?, ui_zoom = ?
+	cloud_sync_enabled = ?, cloud_provider = ?, cloud_gist_id = ?, cloud_drive_file_id = ?, google_client_id = ?, google_client_secret = ?, cloud_pwa_url = ?, ui_zoom = ?
 WHERE id = 1`,
 		cfg.Handle, cfg.TrackFrom, cfg.Indices, cfg.IncludeContests, cfg.ExcludeContests,
 		cfg.GoalDay, cfg.GoalWeek, cfg.GoalStudyMin, cfg.PlanMode, cfg.PlanOrder, boolToInt(cfg.AutoSolve),
@@ -219,7 +227,7 @@ WHERE id = 1`,
 		boolToInt(cfg.HideSolved), cfg.Theme, boolToInt(cfg.AutoSyncOnLaunch),
 		cfg.AutoSyncMinutes, boolToInt(cfg.NotificationsEnabled), boolToInt(cfg.SoundEnabled), boolToInt(cfg.CelebrationsEnabled),
 		boolToInt(cfg.MinimizeToTray), cfg.TrayClickAction, boolToInt(cfg.GlassPillEnabled), cfg.GlassPillPosition, boolToInt(cfg.RemoteEnabled), cfg.RemotePort,
-		boolToInt(cfg.CloudSyncEnabled), cfg.CloudGistID, cfg.CloudPWAURL, cfg.UIZoom,
+		boolToInt(cfg.CloudSyncEnabled), cfg.CloudProvider, cfg.CloudGistID, cfg.CloudDriveFileID, cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.CloudPWAURL, cfg.UIZoom,
 	)
 	if err != nil {
 		return cfg, fmt.Errorf("save settings: %w", err)

@@ -88,6 +88,7 @@ interface WailsApp {
   RegenerateRemoteToken(): Promise<RemoteStatus>;
   GetCloudSyncStatus(): Promise<CloudSyncStatus>;
   ConnectCloudSync(token: string, gistId: string, pwaUrl: string): Promise<CloudSyncStatus>;
+  ConnectGoogleDrive(clientID: string, clientSecret: string): Promise<CloudSyncStatus>;
   DisconnectCloudSync(): Promise<CloudSyncStatus>;
   SyncCloudNow(): Promise<CloudSyncResult>;
   UpdateCloudPWAURL(pwaUrl: string): Promise<CloudSyncStatus>;
@@ -201,6 +202,8 @@ export const api = {
   getCloudSyncStatus: () => backend().GetCloudSyncStatus(),
   connectCloudSync: (token: string, gistId: string, pwaUrl: string) =>
     backend().ConnectCloudSync(token, gistId, pwaUrl),
+  connectGoogleDrive: (clientId: string, clientSecret: string) =>
+    backend().ConnectGoogleDrive(clientId, clientSecret),
   disconnectCloudSync: () => backend().DisconnectCloudSync(),
   syncCloudNow: () => backend().SyncCloudNow(),
   updateCloudPwaUrl: (pwaUrl: string) => backend().UpdateCloudPWAURL(pwaUrl),

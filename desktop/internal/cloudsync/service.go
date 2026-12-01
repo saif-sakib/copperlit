@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -23,22 +24,28 @@ import (
 )
 
 type Service struct {
-	store   *db.Store
-	dataDir string
-	client  *GistClient
+	store       *db.Store
+	dataDir     string
+	client      *GistClient
+	driveClient *GoogleDriveClient
 
-	saveToken   func(dataDir, token string) error
-	loadToken   func(dataDir string) (string, error)
-	deleteToken func(dataDir string)
+	saveToken        func(dataDir, token string) error
+	loadToken        func(dataDir string) (string, error)
+	deleteToken      func(dataDir string)
+	saveDriveToken   func(dataDir string, tok secrets.GoogleDriveToken) error
+	loadDriveToken   func(dataDir string) (secrets.GoogleDriveToken, error)
+	deleteDriveToken func(dataDir string)
 
 	clockOffsetMs atomic.Int64
 
-	syncGate        chan struct{}
-	lastETag        string
-	lastGistID      string
-	lastSyncVersion db.ChangeVersion
-	deviceOnce      sync.Once
-	deviceID        string
+	syncGate          chan struct{}
+	lastETag          string
+	lastGistID        string
+	lastDriveFileID   string
+	lastDriveChecksum string
+	lastSyncVersion   db.ChangeVersion
+	deviceOnce        sync.Once
+	deviceID          string
 
 	cacheMu    sync.Mutex
 	cachedPair string
@@ -48,15 +55,20 @@ type Service struct {
 
 func NewService(store *db.Store, dataDir string) *Service {
 	s := &Service{
-		store:       store,
-		dataDir:     dataDir,
-		client:      NewGistClient(),
-		syncGate:    make(chan struct{}, 1),
-		saveToken:   secrets.SaveGitHubToken,
-		loadToken:   secrets.LoadGitHubToken,
-		deleteToken: secrets.DeleteGitHubToken,
+		store:            store,
+		dataDir:          dataDir,
+		client:           NewGistClient(),
+		driveClient:      NewGoogleDriveClient(),
+		syncGate:         make(chan struct{}, 1),
+		saveToken:        secrets.SaveGitHubToken,
+		loadToken:        secrets.LoadGitHubToken,
+		deleteToken:      secrets.DeleteGitHubToken,
+		saveDriveToken:   secrets.SaveGoogleDriveToken,
+		loadDriveToken:   secrets.LoadGoogleDriveToken,
+		deleteDriveToken: secrets.DeleteGoogleDriveToken,
 	}
 	s.client.OnServerTime = s.observeServerTime
+	s.driveClient.OnServerTime = s.observeServerTime
 	s.loadClockOffset()
 	return s
 }
@@ -66,11 +78,13 @@ func NewServiceForTest(store *db.Store, dataDir string, client *GistClient, toke
 	if client == nil {
 		client = NewGistClient()
 	}
+	var unusedDrive secrets.GoogleDriveToken
 	s := &Service{
-		store:    store,
-		dataDir:  dataDir,
-		client:   client,
-		syncGate: make(chan struct{}, 1),
+		store:       store,
+		dataDir:     dataDir,
+		client:      client,
+		driveClient: NewGoogleDriveClient(),
+		syncGate:    make(chan struct{}, 1),
 		saveToken: func(_ string, tok string) error {
 			*tokenPtr = tok
 			return nil
@@ -84,10 +98,86 @@ func NewServiceForTest(store *db.Store, dataDir string, client *GistClient, toke
 		deleteToken: func(_ string) {
 			*tokenPtr = ""
 		},
+		saveDriveToken: func(_ string, tok secrets.GoogleDriveToken) error {
+			unusedDrive = tok
+			return nil
+		},
+		loadDriveToken: func(_ string) (secrets.GoogleDriveToken, error) {
+			if unusedDrive.AccessToken == "" && unusedDrive.RefreshToken == "" {
+				return secrets.GoogleDriveToken{}, errors.New("no token")
+			}
+			return unusedDrive, nil
+		},
+		deleteDriveToken: func(_ string) {
+			unusedDrive = secrets.GoogleDriveToken{}
+		},
 	}
 	s.client.OnServerTime = s.observeServerTime
+	s.driveClient.OnServerTime = s.observeServerTime
 	s.loadClockOffset()
 	return s
+}
+
+// NewDriveServiceForTest constructs an isolated Google Drive Service for tests (never touching OS keyring).
+func NewDriveServiceForTest(
+	store *db.Store,
+	dataDir string,
+	driveClient *GoogleDriveClient,
+	driveTokPtr *secrets.GoogleDriveToken,
+) *Service {
+	if driveClient == nil {
+		driveClient = NewGoogleDriveClient()
+	}
+	var unusedGH string
+	s := NewServiceForTest(store, dataDir, NewGistClient(), &unusedGH)
+	s.driveClient = driveClient
+	s.driveClient.OnServerTime = s.observeServerTime
+	s.saveDriveToken = func(_ string, tok secrets.GoogleDriveToken) error {
+		*driveTokPtr = tok
+		return nil
+	}
+	s.loadDriveToken = func(_ string) (secrets.GoogleDriveToken, error) {
+		if driveTokPtr.AccessToken == "" && driveTokPtr.RefreshToken == "" {
+			return secrets.GoogleDriveToken{}, errors.New("no google drive token")
+		}
+		return *driveTokPtr, nil
+	}
+	s.deleteDriveToken = func(_ string) {
+		*driveTokPtr = secrets.GoogleDriveToken{}
+	}
+	return s
+}
+
+// ActiveProvider returns the enabled and configured cloud sync backend ("gdrive", "gist", or "").
+func ActiveProvider(cfg model.Settings) string {
+	if !cfg.CloudSyncEnabled {
+		return ""
+	}
+	switch strings.TrimSpace(cfg.CloudProvider) {
+	case model.CloudProviderGoogleDrive:
+		if strings.TrimSpace(cfg.CloudDriveFileID) != "" {
+			return model.CloudProviderGoogleDrive
+		}
+		return ""
+	case model.CloudProviderGist:
+		if strings.TrimSpace(cfg.CloudGistID) != "" {
+			return model.CloudProviderGist
+		}
+		return ""
+	default:
+		if strings.TrimSpace(cfg.CloudGistID) != "" {
+			return model.CloudProviderGist
+		}
+		if strings.TrimSpace(cfg.CloudDriveFileID) != "" {
+			return model.CloudProviderGoogleDrive
+		}
+		return ""
+	}
+}
+
+// IsConfigured reports whether Cloud Sync has an active provider configuration.
+func IsConfigured(cfg model.Settings) bool {
+	return ActiveProvider(cfg) != ""
 }
 
 type pairPayload struct {
@@ -245,14 +335,20 @@ func (s *Service) Status() model.CloudSyncStatus {
 		pwaURL = cfg.CloudPWAURL
 	}
 
+	provider := ActiveProvider(cfg)
 	var connected bool
-	var gistURL, pairURL, qr string
+	var gistURL, pairURL, qr, accountEmail string
 	if cfg.CloudGistID != "" {
 		gistURL = "https://gist.github.com/" + cfg.CloudGistID
 	}
-	if cfg.CloudSyncEnabled && strings.TrimSpace(cfg.CloudGistID) != "" {
-		token, err := s.loadToken(s.dataDir)
-		connected = err == nil && strings.TrimSpace(token) != ""
+	switch provider {
+	case model.CloudProviderGoogleDrive:
+		tok, tErr := s.loadDriveToken(s.dataDir)
+		connected = tErr == nil && (strings.TrimSpace(tok.AccessToken) != "" || strings.TrimSpace(tok.RefreshToken) != "")
+		accountEmail = tok.Email
+	case model.CloudProviderGist:
+		token, tErr := s.loadToken(s.dataDir)
+		connected = tErr == nil && strings.TrimSpace(token) != ""
 		if connected && pwaErr == nil {
 			pairURL = buildPairURL(pwaURL, token, cfg.CloudGistID)
 			qr = s.renderPairQR(pairURL)
@@ -269,17 +365,102 @@ func (s *Service) Status() model.CloudSyncStatus {
 	}
 
 	return model.CloudSyncStatus{
-		Connected:       connected,
-		Enabled:         cfg.CloudSyncEnabled,
-		GistID:          cfg.CloudGistID,
-		GistURL:         gistURL,
-		PWAURL:          pwaURL,
-		PairURL:         pairURL,
-		QRDataURL:       qr,
-		LastSyncAt:      lastAt,
-		LastSyncSummary: lastSum,
-		LastError:       lastErr,
+		Connected:            connected,
+		Enabled:              cfg.CloudSyncEnabled,
+		Provider:             provider,
+		AccountEmail:         accountEmail,
+		GistID:               cfg.CloudGistID,
+		GistURL:              gistURL,
+		DriveFileID:          cfg.CloudDriveFileID,
+		GoogleClientID:       cfg.GoogleClientID,
+		HasBuiltinGoogleAuth: HasBuiltinGoogleAuth(),
+		PWAURL:               pwaURL,
+		PairURL:              pairURL,
+		QRDataURL:            qr,
+		LastSyncAt:           lastAt,
+		LastSyncSummary:      lastSum,
+		LastError:            lastErr,
 	}
+}
+
+// ConnectGoogleDrive runs browser OAuth 2.0 + PKCE, finds/creates copperlit-sync.json in Drive appDataFolder, and syncs.
+func (s *Service) ConnectGoogleDrive(
+	ctx context.Context,
+	clientID, clientSecret string,
+	openBrowser func(string),
+) (model.CloudSyncStatus, error) {
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		cfg = model.DefaultSettings()
+	}
+	resolvedID, resolvedSecret := ResolveGoogleCredentials(clientID, clientSecret, cfg.GoogleClientID, cfg.GoogleClientSecret)
+	if resolvedID == "" {
+		return s.Status(), errors.New("enter a Google OAuth Client ID first (see Google Drive Sync guide)")
+	}
+
+	tok, err := s.driveClient.AuthorizeLoopback(ctx, resolvedID, resolvedSecret, openBrowser)
+	if err != nil {
+		s.setLastError(err.Error())
+		return s.Status(), err
+	}
+
+	fileID, _, err := s.driveClient.FindSyncFile(ctx, tok.AccessToken)
+	if err != nil {
+		s.setLastError(err.Error())
+		return s.Status(), err
+	}
+	if fileID == "" {
+		snap, _, err := s.buildLocalSnapshot(s.ServerNow())
+		if err != nil {
+			s.setLastError(err.Error())
+			return s.Status(), err
+		}
+		raw, err := json.MarshalIndent(snap, "", "  ")
+		if err != nil {
+			s.setLastError(err.Error())
+			return s.Status(), err
+		}
+		createdID, _, err := s.driveClient.CreateSyncFile(ctx, tok.AccessToken, raw)
+		if err != nil {
+			s.setLastError(err.Error())
+			return s.Status(), err
+		}
+		fileID = createdID
+	}
+
+	if err := s.saveDriveToken(s.dataDir, tok); err != nil {
+		s.setLastError(err.Error())
+		return s.Status(), err
+	}
+	s.deleteToken(s.dataDir)
+
+	// Re-read settings before persisting so concurrent edits are not clobbered.
+	cfg, err = s.store.GetSettings()
+	if err != nil {
+		cfg = model.DefaultSettings()
+	}
+	cfg.CloudSyncEnabled = true
+	cfg.CloudProvider = model.CloudProviderGoogleDrive
+	cfg.CloudDriveFileID = fileID
+	if strings.TrimSpace(clientID) != "" || strings.TrimSpace(cfg.GoogleClientID) != "" {
+		cfg.GoogleClientID = resolvedID
+		cfg.GoogleClientSecret = resolvedSecret
+	}
+	if _, err := s.store.SaveSettingsPreserveTimestamp(cfg, ""); err != nil {
+		s.setLastError(err.Error())
+		return s.Status(), err
+	}
+	s.lastETag = ""
+	s.lastGistID = ""
+	s.lastDriveFileID = ""
+	s.lastDriveChecksum = ""
+	s.invalidateQR()
+	s.setLastError("")
+
+	if _, err := s.SyncNow(ctx); err != nil {
+		return s.Status(), err
+	}
+	return s.Status(), nil
 }
 
 func (s *Service) Connect(ctx context.Context, token, gistID, pwaURL string) (model.CloudSyncStatus, error) {
@@ -337,18 +518,22 @@ func (s *Service) Connect(ctx context.Context, token, gistID, pwaURL string) (mo
 		s.setLastError(err.Error())
 		return s.Status(), err
 	}
+	s.deleteDriveToken(s.dataDir)
 
 	cfg, err := s.store.GetSettings()
 	if err != nil {
 		cfg = model.DefaultSettings()
 	}
 	cfg.CloudSyncEnabled = true
+	cfg.CloudProvider = model.CloudProviderGist
 	cfg.CloudGistID = gistID
 	cfg.CloudPWAURL = pwaURL
 	if _, err := s.store.SaveSettingsPreserveTimestamp(cfg, ""); err != nil {
 		s.setLastError(err.Error())
 		return s.Status(), err
 	}
+	s.lastDriveFileID = ""
+	s.lastDriveChecksum = ""
 	s.invalidateQR()
 	s.setLastError("")
 
@@ -363,13 +548,17 @@ func (s *Service) Disconnect() (model.CloudSyncStatus, error) {
 	defer func() { <-s.syncGate }()
 	s.lastETag = ""
 	s.lastGistID = ""
+	s.lastDriveFileID = ""
+	s.lastDriveChecksum = ""
 
 	s.deleteToken(s.dataDir)
+	s.deleteDriveToken(s.dataDir)
 	cfg, err := s.store.GetSettings()
 	if err != nil {
 		cfg = model.DefaultSettings()
 	}
 	cfg.CloudSyncEnabled = false
+	cfg.CloudProvider = ""
 	if _, err := s.store.SaveSettingsPreserveTimestamp(cfg, ""); err != nil {
 		return s.Status(), err
 	}
@@ -465,9 +654,17 @@ func (s *Service) sync(ctx context.Context, pollOnly bool) (model.CloudSyncResul
 	if err != nil {
 		return model.CloudSyncResult{}, err
 	}
-	if !cfg.CloudSyncEnabled || cfg.CloudGistID == "" {
+	switch ActiveProvider(cfg) {
+	case model.CloudProviderGoogleDrive:
+		return s.syncGoogleDrive(ctx, cfg, pollOnly)
+	case model.CloudProviderGist:
+		return s.syncGist(ctx, cfg, pollOnly)
+	default:
 		return model.CloudSyncResult{}, errors.New("cloud sync is not configured")
 	}
+}
+
+func (s *Service) syncGist(ctx context.Context, cfg model.Settings, pollOnly bool) (model.CloudSyncResult, error) {
 	token, err := s.loadToken(s.dataDir)
 	if err != nil || strings.TrimSpace(token) == "" {
 		return model.CloudSyncResult{}, errors.New("GitHub token missing — please reconnect Cloud Sync")
@@ -499,7 +696,7 @@ func (s *Service) sync(ctx context.Context, pollOnly bool) (model.CloudSyncResul
 	}
 
 	now := s.ServerNow()
-	merged, changes, version, err := s.mergeWithLocal(remote, cfg.CloudGistID, now)
+	merged, changes, version, err := s.mergeWithLocal(remote, model.CloudProviderGist, cfg.CloudGistID, now)
 	if err != nil {
 		return model.CloudSyncResult{}, err
 	}
@@ -532,7 +729,167 @@ func (s *Service) sync(ctx context.Context, pollOnly bool) (model.CloudSyncResul
 	return result, err
 }
 
-func (s *Service) mergeWithLocal(remote SyncSnapshot, gistID string, now time.Time) (SyncSnapshot, MergeStats, db.ChangeVersion, error) {
+func (s *Service) validDriveToken(ctx context.Context, cfg model.Settings, forceRefresh bool) (secrets.GoogleDriveToken, error) {
+	tok, err := s.loadDriveToken(s.dataDir)
+	if err != nil {
+		return secrets.GoogleDriveToken{}, errors.New("Google Drive session missing — please sign in again")
+	}
+	needsRefresh := forceRefresh || strings.TrimSpace(tok.AccessToken) == ""
+	if !needsRefresh && strings.TrimSpace(tok.Expiry) != "" {
+		if exp, ok := parseRFC3339Any(tok.Expiry); ok && time.Now().UTC().Add(90*time.Second).After(exp) {
+			needsRefresh = true
+		}
+	}
+	if !needsRefresh {
+		return tok, nil
+	}
+	if strings.TrimSpace(tok.RefreshToken) == "" {
+		return secrets.GoogleDriveToken{}, errors.New("Google Drive token expired — please sign in again")
+	}
+	cid, csec := ResolveGoogleCredentials("", "", cfg.GoogleClientID, cfg.GoogleClientSecret)
+	refreshed, err := s.driveClient.RefreshToken(ctx, cid, csec, tok.RefreshToken)
+	if err != nil {
+		return secrets.GoogleDriveToken{}, err
+	}
+	refreshed.Email = tok.Email
+	if refreshed.Email == "" {
+		if email, eErr := s.driveClient.FetchAccountEmail(ctx, refreshed.AccessToken); eErr == nil {
+			refreshed.Email = email
+		}
+	}
+	_ = s.saveDriveToken(s.dataDir, refreshed)
+	return refreshed, nil
+}
+
+func (s *Service) syncGoogleDrive(ctx context.Context, cfg model.Settings, pollOnly bool) (model.CloudSyncResult, error) {
+	tok, err := s.validDriveToken(ctx, cfg, false)
+	if err != nil {
+		return model.CloudSyncResult{}, err
+	}
+	withAuth := func(fn func(accessToken string) error) error {
+		callErr := fn(tok.AccessToken)
+		if isGoogleStatus(callErr, http.StatusUnauthorized) && strings.TrimSpace(tok.RefreshToken) != "" {
+			refreshed, rErr := s.validDriveToken(ctx, cfg, true)
+			if rErr != nil {
+				return rErr
+			}
+			tok = refreshed
+			return fn(tok.AccessToken)
+		}
+		return callErr
+	}
+
+	knownChecksum := ""
+	if pollOnly && s.lastDriveChecksum != "" && cfg.CloudDriveFileID == s.lastDriveFileID {
+		if version, err := s.store.ChangeVersion(); err == nil && version == s.lastSyncVersion {
+			knownChecksum = s.lastDriveChecksum
+		}
+	}
+
+	fileID := cfg.CloudDriveFileID
+	expectedFileID := cfg.CloudDriveFileID
+	var rawRemote []byte
+	var remoteChecksum string
+	var notModified bool
+
+	err = withAuth(func(accessToken string) error {
+		var fErr error
+		rawRemote, remoteChecksum, notModified, fErr = s.driveClient.FetchFileConditional(ctx, accessToken, fileID, knownChecksum)
+		if isGoogleStatus(fErr, http.StatusNotFound) {
+			foundID, _, findErr := s.driveClient.FindSyncFile(ctx, accessToken)
+			if findErr != nil {
+				return findErr
+			}
+			fileID = foundID
+			if fileID == "" {
+				rawRemote, remoteChecksum, notModified = nil, "", false
+				return nil
+			}
+			rawRemote, remoteChecksum, notModified, fErr = s.driveClient.FetchFileConditional(ctx, accessToken, fileID, "")
+		}
+		return fErr
+	})
+	if err != nil {
+		return model.CloudSyncResult{}, err
+	}
+	if fileID != "" && fileID != cfg.CloudDriveFileID {
+		cfg.CloudDriveFileID = fileID
+		_, _ = s.store.SaveSettingsPreserveTimestamp(cfg, "")
+		expectedFileID = fileID
+	}
+	if notModified {
+		return model.CloudSyncResult{
+			NotModified: true, Summary: "Up to date", LastSyncAt: s.ServerNow().UTC().Format(time.RFC3339),
+		}, nil
+	}
+
+	var remote SyncSnapshot
+	remoteEmpty := len(bytes.TrimSpace(rawRemote)) == 0
+	if !remoteEmpty {
+		if err := json.Unmarshal(rawRemote, &remote); err != nil {
+			return model.CloudSyncResult{}, fmt.Errorf("invalid sync JSON in Google Drive: %w", err)
+		}
+		normalizeSnapshot(&remote)
+	}
+
+	now := s.ServerNow()
+	merged, changes, version, err := s.mergeWithLocal(remote, model.CloudProviderGoogleDrive, expectedFileID, now)
+	if err != nil {
+		return model.CloudSyncResult{}, err
+	}
+	result := model.CloudSyncResult{
+		PulledProblems: changes.PulledProblems, PulledTopics: changes.PulledTopics,
+		PulledSessions: changes.PulledSessions, DeletedItems: changes.DeletedItems,
+		TimerUpdated:    changes.AdoptedTimer,
+		SettingsUpdated: changes.AdoptedSettings || changes.AdoptedShuffleSeed,
+	}
+
+	finalChecksum := remoteChecksum
+	if fileID == "" || remoteEmpty || !SnapshotsEquivalent(remote, merged) {
+		payload, err := json.Marshal(merged)
+		if err != nil {
+			return result, err
+		}
+		err = withAuth(func(accessToken string) error {
+			if fileID == "" {
+				createdID, csum, cErr := s.driveClient.CreateSyncFile(ctx, accessToken, payload)
+				if cErr != nil {
+					return cErr
+				}
+				fileID = createdID
+				finalChecksum = csum
+				return nil
+			}
+			csum, uErr := s.driveClient.UpdateFile(ctx, accessToken, fileID, payload)
+			if uErr != nil {
+				return uErr
+			}
+			finalChecksum = csum
+			return nil
+		})
+		if err != nil {
+			return result, err
+		}
+		if fileID != cfg.CloudDriveFileID {
+			if latestCfg, cErr := s.store.GetSettings(); cErr == nil && ActiveProvider(latestCfg) == model.CloudProviderGoogleDrive {
+				latestCfg.CloudDriveFileID = fileID
+				_, _ = s.store.SaveSettingsPreserveTimestamp(latestCfg, "")
+			}
+		}
+		result.PushedChanges = true
+	}
+
+	result.LastSyncAt = now.UTC().Format(time.RFC3339)
+	result.Summary = formatSyncSummary(changes, result.PushedChanges)
+	current, unchanged, err := s.store.SaveCloudSyncSummary(version, result.LastSyncAt, result.Summary)
+	s.lastDriveChecksum = ""
+	if err == nil && unchanged && fileID != "" {
+		s.lastDriveChecksum, s.lastDriveFileID, s.lastSyncVersion = finalChecksum, fileID, current
+	}
+	return result, err
+}
+
+func (s *Service) mergeWithLocal(remote SyncSnapshot, provider, targetID string, now time.Time) (SyncSnapshot, MergeStats, db.ChangeVersion, error) {
 	for range 4 {
 		version, err := s.store.ChangeVersion()
 		if err != nil {
@@ -542,7 +899,11 @@ func (s *Service) mergeWithLocal(remote SyncSnapshot, gistID string, now time.Ti
 		if err != nil {
 			return SyncSnapshot{}, MergeStats{}, version, err
 		}
-		if !cfg.CloudSyncEnabled || cfg.CloudGistID != gistID {
+		currentID := cfg.CloudGistID
+		if provider == model.CloudProviderGoogleDrive {
+			currentID = cfg.CloudDriveFileID
+		}
+		if ActiveProvider(cfg) != provider || currentID != targetID {
 			return SyncSnapshot{}, MergeStats{}, version, errors.New("cloud sync connection changed")
 		}
 		merged, changes := MergeSnapshots(local, remote, now)

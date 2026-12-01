@@ -29,3 +29,13 @@ desktop/*.deb
 desktop/*.AppImage
 desktop/*.tar.gz
 desktop/*.zip
+
+# Android build outputs & local config
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.keystore
+*.jks
+*.apk
+*.aab

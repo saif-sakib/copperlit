@@ -480,13 +480,15 @@ export function SettingsView({
               <div class="field-label" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
                 <span>Phone &amp; Cloud Sync</span>
                 <span class={`timer-badge ${cloudStatus?.connected ? 'running' : 'idle'}`}>
-                  {cloudStatus?.connected ? '☁ Cloud On' : '☁ Cloud Off'}
+                  {cloudStatus?.connected
+                    ? (cloudStatus.provider === 'gdrive' ? '☁ Google Drive' : '☁ GitHub Gist')
+                    : '☁ Cloud Off'}
                 </span>
                 <span class={`timer-badge ${remoteStatus?.running ? 'running' : 'idle'}`}>
                   {remoteStatus?.running ? `● LAN :${remoteStatus.port}` : '○ LAN Off'}
                 </span>
               </div>
-              <div class="field-help">Offline mobile app, optional GitHub Gist sync, and live LAN or Tailscale controls.</div>
+              <div class="field-help">Offline mobile app, Google Drive or GitHub Gist cloud sync, and live LAN or Tailscale controls.</div>
             </div>
             <div style={{ display: 'flex', gap: '0.4rem' }}>
               {cloudStatus?.connected && (

@@ -185,7 +185,10 @@ export function App() {
       if (
         !prev ||
         (prev.cloudSyncEnabled === next.enabled &&
+          prev.cloudProvider === (next.provider || '') &&
           prev.cloudGistId === next.gistId &&
+          prev.cloudDriveFileId === (next.driveFileId || '') &&
+          prev.googleClientId === (next.googleClientId || prev.googleClientId) &&
           prev.cloudPwaUrl === next.pwaUrl)
       ) {
         return prev;
@@ -193,7 +196,10 @@ export function App() {
       return {
         ...prev,
         cloudSyncEnabled: next.enabled,
+        cloudProvider: next.provider || '',
         cloudGistId: next.gistId,
+        cloudDriveFileId: next.driveFileId || '',
+        googleClientId: next.googleClientId ?? prev.googleClientId,
         cloudPwaUrl: next.pwaUrl,
       };
     });
@@ -739,7 +745,11 @@ export function App() {
       { id: 'add-goal', label: 'Add Daily Goal (Today)', run: () => { setTab('today'); setNewGoalSignal((n) => n + 1); } },
       { id: 'phone-remote', label: 'Phone & Cloud Sync (QR Code)', run: () => setRemoteOpen(true) },
       ...(cloudConnected
-        ? [{ id: 'cloud-sync', label: 'Sync Cloud Now (GitHub Gist)', run: handleSyncCloudNow }]
+        ? [{
+            id: 'cloud-sync',
+            label: cloudStatus?.provider === 'gdrive' ? 'Sync Google Drive Now' : 'Sync Cloud Now',
+            run: handleSyncCloudNow,
+          }]
         : []),
       { id: 'sync', label: 'Sync Now with Codeforces', shortcut: 'Ctrl+R', run: handleSyncNow },
       { id: 'tray', label: 'Hide to System Tray', shortcut: 'Ctrl+H', run: handleHideToTray },
@@ -772,6 +782,7 @@ export function App() {
     [
       applyZoom,
       cloudConnected,
+      cloudStatus?.provider,
       glassPillSupported,
       handleEnterMini,
       handleHideToTray,

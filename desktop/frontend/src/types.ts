@@ -131,7 +131,11 @@ export interface Settings {
   remoteEnabled: boolean;
   remotePort: number;
   cloudSyncEnabled: boolean;
+  cloudProvider: string;
   cloudGistId: string;
+  cloudDriveFileId: string;
+  googleClientId: string;
+  googleClientSecret: string;
   cloudPwaUrl: string;
   uiZoom: number;
 }
@@ -154,8 +158,13 @@ export interface RemoteStatus {
 export interface CloudSyncStatus {
   connected: boolean;
   enabled: boolean;
+  provider?: string;
+  accountEmail?: string;
   gistId: string;
   gistUrl: string;
+  driveFileId?: string;
+  googleClientId?: string;
+  hasBuiltinGoogleAuth?: boolean;
   pwaUrl: string;
   pairUrl: string;
   qrDataUrl: string;

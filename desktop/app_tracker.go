@@ -264,7 +264,8 @@ func (a *App) SaveSettings(cfg model.Settings) (model.Settings, error) {
 	if err != nil {
 		return model.Settings{}, err
 	}
-	cfg.CloudSyncEnabled, cfg.CloudGistID, cfg.CloudPWAURL = prev.CloudSyncEnabled, prev.CloudGistID, prev.CloudPWAURL
+	cfg.CloudSyncEnabled, cfg.CloudProvider, cfg.CloudGistID, cfg.CloudDriveFileID, cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.CloudPWAURL =
+		prev.CloudSyncEnabled, prev.CloudProvider, prev.CloudGistID, prev.CloudDriveFileID, prev.GoogleClientID, prev.GoogleClientSecret, prev.CloudPWAURL
 	cfg.RemoteEnabled, cfg.RemotePort = prev.RemoteEnabled, prev.RemotePort
 	saved, err := a.store.SaveSettings(cfg)
 	if err == nil {

@@ -1,10 +1,13 @@
-.PHONY: all build build-windows frontend test test-cross test-pwa sync-pwa check-pwa install uninstall clean
+.PHONY: all build build-windows frontend test test-cross test-pwa sync-pwa check-pwa install uninstall clean test-android build-android build-android-release install-android
 
 BINARY := desktop/build/bin/copperlit
 WEBKIT_TAG := $(shell pkg-config --exists webkit2gtk-4.1 2>/dev/null && echo ",webkit2_41")
 BUILD_TAGS := desktop,production$(WEBKIT_TAG)
 LDFLAGS := -s -w
 PWA_FILES := index.html app.css sync.js app.js sw.js manifest.webmanifest icon-192.png icon-512.png
+ANDROID_HOME ?= $(HOME)/Android/Sdk
+ANDROID_JAVA_HOME := $(if $(wildcard /usr/lib/jvm/java-21-openjdk/bin/javac),/usr/lib/jvm/java-21-openjdk,$(JAVA_HOME))
+ANDROID_ENV := ANDROID_HOME="$(ANDROID_HOME)" $(if $(ANDROID_JAVA_HOME),JAVA_HOME="$(ANDROID_JAVA_HOME)",)
 
 all: build
 
@@ -60,3 +63,15 @@ uninstall:
 
 clean:
 	rm -rf desktop/build/bin desktop/dist desktop/out desktop/frontend/dist desktop/rsrc_windows_*.syso
+
+test-android:
+	cd android && $(ANDROID_ENV) ./gradlew testDebugUnitTest
+
+build-android:
+	cd android && $(ANDROID_ENV) ./gradlew assembleDebug
+
+build-android-release:
+	cd android && $(ANDROID_ENV) ./gradlew assembleRelease
+
+install-android: build-android-release
+	"$(ANDROID_HOME)/platform-tools/adb" install -r android/app/build/outputs/apk/release/app-release.apk

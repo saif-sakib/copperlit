@@ -93,3 +93,74 @@ func DeleteGitHubToken(dataDir string) {
 	deleteCredential(githubKeyringAccount)
 	_ = os.Remove(githubFallbackPath(dataDir))
 }
+
+const googleDriveKeyringAccount = "google:drive_token"
+
+// GoogleDriveToken stores OAuth 2.0 credentials for the user's private Google Drive appDataFolder.
+type GoogleDriveToken struct {
+	AccessToken  string `json:"accessToken"`
+	RefreshToken string `json:"refreshToken"`
+	Expiry       string `json:"expiry,omitempty"` // RFC3339 UTC
+	Email        string `json:"email,omitempty"`
+}
+
+func gdriveFallbackPath(dataDir string) string {
+	return filepath.Join(dataDir, "gdrive.cred")
+}
+
+// SaveGoogleDriveToken stores the Google OAuth token in the OS keyring or a 0600 fallback file.
+func SaveGoogleDriveToken(dataDir string, tok GoogleDriveToken) error {
+	tok.AccessToken = strings.TrimSpace(tok.AccessToken)
+	tok.RefreshToken = strings.TrimSpace(tok.RefreshToken)
+	tok.Email = strings.TrimSpace(tok.Email)
+	if tok.AccessToken == "" && tok.RefreshToken == "" {
+		return errors.New("google drive token required")
+	}
+	b, err := json.Marshal(tok)
+	if err != nil {
+		return err
+	}
+	raw := string(b)
+	if err := keyring.Set(keyringService, googleDriveKeyringAccount, raw); err == nil {
+		_ = os.Remove(gdriveFallbackPath(dataDir))
+		return nil
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(gdriveFallbackPath(dataDir), b, 0o600)
+}
+
+// LoadGoogleDriveToken retrieves the Google OAuth token from the OS keyring or local fallback file.
+func LoadGoogleDriveToken(dataDir string) (GoogleDriveToken, error) {
+	raw, err := loadCredential(googleDriveKeyringAccount, func() (string, error) {
+		b, err := os.ReadFile(gdriveFallbackPath(dataDir))
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(string(b)) == "" {
+			return "", errors.New("empty google drive token")
+		}
+		return string(b), nil
+	})
+	if err != nil {
+		return GoogleDriveToken{}, err
+	}
+	var tok GoogleDriveToken
+	if err := json.Unmarshal([]byte(raw), &tok); err != nil {
+		return GoogleDriveToken{}, err
+	}
+	tok.AccessToken = strings.TrimSpace(tok.AccessToken)
+	tok.RefreshToken = strings.TrimSpace(tok.RefreshToken)
+	tok.Email = strings.TrimSpace(tok.Email)
+	if tok.AccessToken == "" && tok.RefreshToken == "" {
+		return GoogleDriveToken{}, errors.New("empty google drive token")
+	}
+	return tok, nil
+}
+
+// DeleteGoogleDriveToken removes the Google OAuth token from both OS keyring and local fallback storage.
+func DeleteGoogleDriveToken(dataDir string) {
+	deleteCredential(googleDriveKeyringAccount)
+	_ = os.Remove(gdriveFallbackPath(dataDir))
+}

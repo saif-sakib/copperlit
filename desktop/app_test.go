@@ -24,7 +24,11 @@ func TestSaveSettingsPreservesCloudAndRemoteConfig(t *testing.T) {
 		t.Fatalf("GetSettings: %v", err)
 	}
 	cfg.CloudSyncEnabled = true
+	cfg.CloudProvider = model.CloudProviderGoogleDrive
 	cfg.CloudGistID = "gist_abc123"
+	cfg.CloudDriveFileID = "drive_xyz789"
+	cfg.GoogleClientID = "google_cid_123"
+	cfg.GoogleClientSecret = "google_sec_456"
 	cfg.CloudPWAURL = "https://example.github.io/upsolve_tracker/"
 	cfg.RemoteEnabled = true
 	cfg.RemotePort = 19000
@@ -42,7 +46,11 @@ func TestSaveSettingsPreservesCloudAndRemoteConfig(t *testing.T) {
 	stale, _ := store.GetSettings()
 	stale.UIZoom = 1.25
 	stale.CloudSyncEnabled = false
+	stale.CloudProvider = ""
 	stale.CloudGistID = ""
+	stale.CloudDriveFileID = ""
+	stale.GoogleClientID = ""
+	stale.GoogleClientSecret = ""
 	stale.CloudPWAURL = ""
 	stale.RemoteEnabled = false
 	stale.RemotePort = 18421
@@ -51,7 +59,13 @@ func TestSaveSettingsPreservesCloudAndRemoteConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("app.SaveSettings: %v", err)
 	}
-	if !saved.CloudSyncEnabled || saved.CloudGistID != "gist_abc123" || saved.CloudPWAURL != "https://example.github.io/upsolve_tracker/" {
+	if !saved.CloudSyncEnabled ||
+		saved.CloudProvider != model.CloudProviderGoogleDrive ||
+		saved.CloudGistID != "gist_abc123" ||
+		saved.CloudDriveFileID != "drive_xyz789" ||
+		saved.GoogleClientID != "google_cid_123" ||
+		saved.GoogleClientSecret != "google_sec_456" ||
+		saved.CloudPWAURL != "https://example.github.io/upsolve_tracker/" {
 		t.Fatalf("expected CloudSync fields preserved, got %+v", saved)
 	}
 	if !saved.RemoteEnabled || saved.RemotePort != 19000 {

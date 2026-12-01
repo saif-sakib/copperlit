@@ -71,6 +71,11 @@ const (
 	PillPosTopRight  = "top_right"
 )
 
+const (
+	CloudProviderGist        = "gist"
+	CloudProviderGoogleDrive = "gdrive"
+)
+
 type RatingBand struct {
 	Min          int    `json:"min"`
 	MaxExclusive int    `json:"maxExclusive"`
@@ -140,7 +145,11 @@ type Settings struct {
 	RemoteEnabled        bool    `json:"remoteEnabled"`
 	RemotePort           int     `json:"remotePort"`
 	CloudSyncEnabled     bool    `json:"cloudSyncEnabled"`
+	CloudProvider        string  `json:"cloudProvider"`
 	CloudGistID          string  `json:"cloudGistId"`
+	CloudDriveFileID     string  `json:"cloudDriveFileId"`
+	GoogleClientID       string  `json:"googleClientId"`
+	GoogleClientSecret   string  `json:"googleClientSecret"`
 	CloudPWAURL          string  `json:"cloudPwaUrl"`
 	UIZoom               float64 `json:"uiZoom"`
 }
@@ -161,16 +170,21 @@ type RemoteStatus struct {
 }
 
 type CloudSyncStatus struct {
-	Connected       bool   `json:"connected"`
-	Enabled         bool   `json:"enabled"`
-	GistID          string `json:"gistId"`
-	GistURL         string `json:"gistUrl"`
-	PWAURL          string `json:"pwaUrl"`
-	PairURL         string `json:"pairUrl"`
-	QRDataURL       string `json:"qrDataUrl"`
-	LastSyncAt      string `json:"lastSyncAt"`
-	LastSyncSummary string `json:"lastSyncSummary"`
-	LastError       string `json:"lastError"`
+	Connected            bool   `json:"connected"`
+	Enabled              bool   `json:"enabled"`
+	Provider             string `json:"provider"`
+	AccountEmail         string `json:"accountEmail,omitempty"`
+	GistID               string `json:"gistId"`
+	GistURL              string `json:"gistUrl"`
+	DriveFileID          string `json:"driveFileId,omitempty"`
+	GoogleClientID       string `json:"googleClientId,omitempty"`
+	HasBuiltinGoogleAuth bool   `json:"hasBuiltinGoogleAuth"`
+	PWAURL               string `json:"pwaUrl"`
+	PairURL              string `json:"pairUrl"`
+	QRDataURL            string `json:"qrDataUrl"`
+	LastSyncAt           string `json:"lastSyncAt"`
+	LastSyncSummary      string `json:"lastSyncSummary"`
+	LastError            string `json:"lastError"`
 }
 
 type CloudSyncResult struct {

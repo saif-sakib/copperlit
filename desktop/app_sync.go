@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/cloudsync"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/planner"
 	"github.com/Saif-Sakib/upsolve_tracker/desktop/internal/remote"
@@ -134,7 +135,7 @@ func (a *App) runBackgroundCloudSync(pollOnly bool) {
 		return
 	}
 	cfg, err := a.store.GetSettings()
-	if err != nil || !cfg.CloudSyncEnabled || cfg.CloudGistID == "" {
+	if err != nil || !cloudsync.IsConfigured(cfg) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -204,7 +205,7 @@ func (a *App) scheduleCloudSyncDelay(delay time.Duration) {
 		return
 	}
 	cfg, err := a.store.GetSettings()
-	if err != nil || !cfg.CloudSyncEnabled || strings.TrimSpace(cfg.CloudGistID) == "" {
+	if err != nil || !cloudsync.IsConfigured(cfg) {
 		return
 	}
 	a.cloudDebounceMu.Lock()
@@ -479,6 +480,22 @@ func (a *App) ConnectCloudSync(token, gistID, pwaURL string) (model.CloudSyncSta
 	defer cancel()
 
 	st, err := a.cloudSync.Connect(ctx, token, gistID, pwaURL)
+	if err == nil {
+		a.applySyncedTimerState()
+		a.emitDataRefresh()
+		a.emitUI("cloud:synced", st)
+	}
+	return st, err
+}
+
+func (a *App) ConnectGoogleDrive(clientID, clientSecret string) (model.CloudSyncStatus, error) {
+	if a.cloudSync == nil {
+		return model.CloudSyncStatus{}, fmt.Errorf("cloud sync unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	st, err := a.cloudSync.ConnectGoogleDrive(ctx, clientID, clientSecret, a.OpenExternalURL)
 	if err == nil {
 		a.applySyncedTimerState()
 		a.emitDataRefresh()

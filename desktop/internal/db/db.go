@@ -181,7 +181,11 @@ CREATE TABLE IF NOT EXISTS settings (
 	remote_enabled INTEGER NOT NULL DEFAULT 0,
 	remote_port INTEGER NOT NULL DEFAULT 18421,
 	cloud_sync_enabled INTEGER NOT NULL DEFAULT 0,
+	cloud_provider TEXT NOT NULL DEFAULT '',
 	cloud_gist_id TEXT NOT NULL DEFAULT '',
+	cloud_drive_file_id TEXT NOT NULL DEFAULT '',
+	google_client_id TEXT NOT NULL DEFAULT '',
+	google_client_secret TEXT NOT NULL DEFAULT '',
 	cloud_pwa_url TEXT NOT NULL DEFAULT '',
 	ui_zoom REAL NOT NULL DEFAULT 1.0
 );
@@ -318,6 +322,16 @@ CREATE TABLE IF NOT EXISTS routine_minimum_days (
 			return fmt.Errorf("migrate cloud_pwa_url: %w", err)
 		}
 	}
+	for _, col := range []string{"cloud_provider", "cloud_drive_file_id", "google_client_id", "google_client_secret"} {
+		if !s.hasColumn("settings", col) {
+			if _, err := s.db.Exec(`ALTER TABLE settings ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return fmt.Errorf("migrate %s: %w", col, err)
+			}
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE settings SET cloud_provider = 'gist' WHERE cloud_sync_enabled = 1 AND cloud_gist_id != '' AND cloud_provider = ''`); err != nil {
+		return fmt.Errorf("backfill cloud_provider: %w", err)
+	}
 	if _, err := s.db.Exec(`UPDATE settings SET cloud_pwa_url = ? WHERE rtrim(trim(cloud_pwa_url), '/') = rtrim(?, '/')`,
 		model.DefaultCloudPWAURL, model.LegacyCloudPWAURL); err != nil {
 		return fmt.Errorf("update default phone app URL: %w", err)
@@ -346,15 +360,15 @@ INSERT OR IGNORE INTO settings (
 	tried_min_rating, hide_solved, theme,
 	auto_sync_on_launch, auto_sync_minutes, notifications_enabled, sound_enabled, celebrations_enabled,
 	minimize_to_tray, tray_click_action, glass_pill_enabled, glass_pill_position, remote_enabled, remote_port,
-	cloud_sync_enabled, cloud_gist_id, cloud_pwa_url, ui_zoom
-) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	cloud_sync_enabled, cloud_provider, cloud_gist_id, cloud_drive_file_id, google_client_id, google_client_secret, cloud_pwa_url, ui_zoom
+) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		def.Handle, def.TrackFrom, def.Indices, def.IncludeContests, def.ExcludeContests,
 		def.GoalDay, def.GoalWeek, def.GoalStudyMin, def.PlanMode, def.PlanOrder, boolToInt(def.AutoSolve),
 		boolToInt(def.ImportTried), def.TriedMinRating,
 		boolToInt(def.HideSolved), def.Theme, boolToInt(def.AutoSyncOnLaunch),
 		def.AutoSyncMinutes, boolToInt(def.NotificationsEnabled), boolToInt(def.SoundEnabled), boolToInt(def.CelebrationsEnabled),
 		boolToInt(def.MinimizeToTray), def.TrayClickAction, boolToInt(def.GlassPillEnabled), def.GlassPillPosition, boolToInt(def.RemoteEnabled), def.RemotePort,
-		boolToInt(def.CloudSyncEnabled), def.CloudGistID, def.CloudPWAURL, def.UIZoom,
+		boolToInt(def.CloudSyncEnabled), def.CloudProvider, def.CloudGistID, def.CloudDriveFileID, def.GoogleClientID, def.GoogleClientSecret, def.CloudPWAURL, def.UIZoom,
 	)
 	if err != nil {
 		return fmt.Errorf("seed settings: %w", err)

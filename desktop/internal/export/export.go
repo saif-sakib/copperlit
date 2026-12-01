@@ -155,7 +155,8 @@ func ImportJSON(store *db.Store, data []byte) (model.ImportResult, error) {
 		if _, hasGlassPillPos := rawSettings.Settings["glassPillPosition"]; !hasGlassPillPos {
 			next.GlassPillPosition = existing.GlassPillPosition
 		}
-		next.CloudSyncEnabled, next.CloudGistID, next.CloudPWAURL = existing.CloudSyncEnabled, existing.CloudGistID, existing.CloudPWAURL
+		next.CloudSyncEnabled, next.CloudProvider, next.CloudGistID, next.CloudDriveFileID, next.GoogleClientID, next.GoogleClientSecret, next.CloudPWAURL =
+			existing.CloudSyncEnabled, existing.CloudProvider, existing.CloudGistID, existing.CloudDriveFileID, existing.GoogleClientID, existing.GoogleClientSecret, existing.CloudPWAURL
 		next.RemoteEnabled, next.RemotePort = existing.RemoteEnabled, existing.RemotePort
 		if _, err := store.SaveSettings(next); err != nil {
 			res.Warnings = append(res.Warnings, "settings not restored: "+err.Error())
