@@ -1,4 +1,4 @@
-package com.copperlit.app.ui
+package com.copperlit.app.ui.tabs
 
 import android.content.Context
 import android.graphics.Color
@@ -18,6 +18,8 @@ import com.copperlit.app.R
 import com.copperlit.app.cf.ProblemPlanner
 import com.copperlit.app.model.*
 import com.copperlit.app.sync.StoredDriveAuth
+import com.copperlit.app.ui.common.UiHelpers
+import com.copperlit.app.ui.widgets.DriveSyncView
 
 /**
  * Full standalone phone settings & CF config tab so the Android app needs zero Desktop dependency.

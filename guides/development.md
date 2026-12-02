@@ -8,10 +8,12 @@
 | --- | --- |
 | `desktop/` | Wails entry point, Go backend, and native window integration |
 | `desktop/internal/` | SQLite, timer, tracker, sync, and other desktop services |
-| `desktop/frontend/` | Preact and TypeScript desktop interface |
+| `desktop/frontend/src/` | Preact + TypeScript desktop UI (`views/`, `modals/`, `components/`, `hooks/`, `utils/`) |
 | `desktop/build/` | App icons and the Linux packaging script |
-| `android/` | Native Android app and Gradle build |
+| `android/` | Native Android app (`ui/tabs/`, `ui/widgets/`, `ui/common/`, `timer/`, `sync/`, `cf/`, `data/`) |
 | `docs/` | Mobile web app served by GitHub Pages |
+| `guides/` | Installation, sync, Android release, and development guides |
+| `scripts/` | Asset build and icon generation scripts (`render-app-icon.py`) |
 | `tests/` | Mobile JavaScript regression tests |
 
 Edit the mobile web app in `docs/` and update the service worker cache version in `docs/sw.js` when cached files change. The Android launcher artwork in `android/app/src/main/res/` is the source for the desktop and web icons. Run `make sync-app-icon` with Python 3 and `rsvg-convert` to regenerate those assets.

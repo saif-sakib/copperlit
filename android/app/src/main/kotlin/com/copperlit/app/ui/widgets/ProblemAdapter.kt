@@ -1,4 +1,4 @@
-package com.copperlit.app.ui
+package com.copperlit.app.ui.widgets
 
 import android.graphics.Color
 import android.text.TextUtils
@@ -13,6 +13,7 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.copperlit.app.R
 import com.copperlit.app.model.*
+import com.copperlit.app.ui.common.UiHelpers
 import java.time.LocalDate
 
 class ProblemAdapter(

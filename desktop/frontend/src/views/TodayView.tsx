@@ -3,7 +3,7 @@ import { useWindowProtection } from '../hooks/useWindowProtection';
 import { api, onEvent } from '../api';
 import type { Problem, RoutineDay, RoutineGoal, RoutineItem, TimerKind, Workspace } from '../types';
 import { formatDuration } from '../utils/format';
-import { RoutineGoalForm, routineScheduleLabel } from './RoutineGoalForm';
+import { RoutineGoalForm, routineScheduleLabel } from '../components/RoutineGoalForm';
 
 function nextDate(date: string) {
   const day = new Date(date + 'T00:00:00Z');

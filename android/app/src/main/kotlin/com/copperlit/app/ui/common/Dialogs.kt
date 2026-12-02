@@ -1,4 +1,4 @@
-package com.copperlit.app.ui
+package com.copperlit.app.ui.common
 
 import android.app.DatePickerDialog
 import android.content.Context

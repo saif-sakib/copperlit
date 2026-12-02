@@ -22,8 +22,10 @@ The primary target is **`desktop/`** (Go 1.26+, Wails v2, SQLite, Preact, and Vi
 | Secret GitHub Gist merge & API client | `desktop/internal/cloudsync/{merge.go,gist.go,service.go}` |
 | Timer engine, OS tray, click-through glass pill, OS toast/audio, secrets, CSV/JSON I/O | `desktop/internal/{timer,tray,pill,notify,secrets,export}/` |
 | GitHub Pages Mobile PWA | `docs/{index.html,app.css,sync.js,app.js,sw.js,manifest.webmanifest,icon.png}` |
-| Desktop UI (Preact + TypeScript + Vite) | `desktop/frontend/src/{App.tsx,api.ts,types.ts,styles/app.css,components/}` |
-| Build, install, Windows resources, CI releases | `Makefile`, `install.sh`, `install.ps1`, `desktop/{build,winres}/`, `.github/workflows/release.yml` |
+| Desktop UI (Preact + TypeScript + Vite) | `desktop/frontend/src/{App.tsx,api.ts,types.ts,styles/app.css,views/,modals/,components/,hooks/,utils/}` |
+| Android UI & Shell | `android/app/src/main/kotlin/com/copperlit/app/{MainActivity.kt,ui/tabs/,ui/widgets/,ui/common/,ui/FocusAmbientActivity.kt}` |
+| Android Services, CF, Sync & DB | `android/app/src/main/kotlin/com/copperlit/app/{timer/,sync/,cf/,data/,model/}` |
+| Build, install, Windows resources, CI releases | `Makefile`, `install.sh`, `install.ps1`, `scripts/`, `tests/`, `desktop/{build,winres}/`, `.github/workflows/` |
 | Installation, phone setup, and development guides | `guides/` |
 
 ---

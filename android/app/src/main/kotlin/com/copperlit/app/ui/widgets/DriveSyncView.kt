@@ -1,4 +1,4 @@
-package com.copperlit.app.ui
+package com.copperlit.app.ui.widgets
 
 import android.content.Context
 import android.graphics.Color
@@ -15,6 +15,7 @@ import android.widget.TextView
 import com.copperlit.app.R
 import com.copperlit.app.sync.GoogleAuth
 import com.copperlit.app.sync.StoredDriveAuth
+import com.copperlit.app.ui.common.UiHelpers
 
 class DriveSyncView(
     context: Context,

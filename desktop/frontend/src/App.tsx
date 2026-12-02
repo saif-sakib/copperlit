@@ -2,15 +2,14 @@ import { lazy, Suspense } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import appIcon from '../../build/appicon.svg';
 import { api, onEvent, restoreDesktopView, saveDesktopView, type DesktopViewState } from './api';
-import { AddProblemModal } from './components/AddProblemModal';
-import { CommandAction, CommandPalette } from './components/CommandPalette';
 import { MiniTimer } from './components/MiniTimer';
-import { ProblemDrawer } from './components/ProblemDrawer';
 import { SolveCelebration } from './components/SolveCelebration';
 import { ToastStack } from './components/Toast';
-import type { TrackerFilters } from './components/TrackerView';
 import { useTimerClock, type TimerReading } from './hooks/useTimerClock';
 import { useWindowProtection } from './hooks/useWindowProtection';
+import { AddProblemModal } from './modals/AddProblemModal';
+import { CommandAction, CommandPalette } from './modals/CommandPalette';
+import { ProblemDrawer } from './modals/ProblemDrawer';
 import type {
   CloudSyncStatus,
   DashboardStats,
@@ -28,14 +27,15 @@ import type {
 } from './types';
 import { isGrandCelebration, playOvertimeChime, playSolveFanfare, playSoundCue } from './utils/celebrate';
 import { formatClock, formatDuration, formatHoursShort, formatRelativeTime, todayISO, unlockAudioContext } from './utils/format';
+import type { TrackerFilters } from './views/TrackerView';
 
-const DashboardView = lazy(() => import('./components/DashboardView').then((module) => ({ default: module.DashboardView })));
-const LogStudyModal = lazy(() => import('./components/LogStudyModal').then((module) => ({ default: module.LogStudyModal })));
-const PhoneSyncModal = lazy(() => import('./components/PhoneSyncModal').then((module) => ({ default: module.PhoneSyncModal })));
-const SettingsView = lazy(() => import('./components/SettingsView').then((module) => ({ default: module.SettingsView })));
-const TimerView = lazy(() => import('./components/TimerView').then((module) => ({ default: module.TimerView })));
-const TodayView = lazy(() => import('./components/TodayView'));
-const TrackerView = lazy(() => import('./components/TrackerView').then((module) => ({ default: module.TrackerView })));
+const DashboardView = lazy(() => import('./views/DashboardView').then((module) => ({ default: module.DashboardView })));
+const LogStudyModal = lazy(() => import('./modals/LogStudyModal').then((module) => ({ default: module.LogStudyModal })));
+const PhoneSyncModal = lazy(() => import('./modals/PhoneSyncModal').then((module) => ({ default: module.PhoneSyncModal })));
+const SettingsView = lazy(() => import('./views/SettingsView').then((module) => ({ default: module.SettingsView })));
+const TimerView = lazy(() => import('./views/TimerView').then((module) => ({ default: module.TimerView })));
+const TodayView = lazy(() => import('./views/TodayView'));
+const TrackerView = lazy(() => import('./views/TrackerView').then((module) => ({ default: module.TrackerView })));
 
 type Tab = DesktopViewState['tab'];
 

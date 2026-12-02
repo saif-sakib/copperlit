@@ -1,4 +1,4 @@
-package com.copperlit.app.ui
+package com.copperlit.app.ui.common
 
 import android.content.Context
 import android.content.Intent

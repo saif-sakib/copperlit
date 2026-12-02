@@ -32,6 +32,7 @@ desktop/*.zip
 
 # Android build outputs & local config
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties

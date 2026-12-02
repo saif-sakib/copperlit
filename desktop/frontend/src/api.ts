@@ -19,7 +19,7 @@ import type {
   TimerSnapshot,
   Workspace,
 } from './types';
-import type { TrackerFilters } from './components/TrackerView';
+import type { TrackerFilters } from './views/TrackerView';
 
 export interface DesktopViewState {
   tab: 'today' | 'tracker' | 'dashboard' | 'timer' | 'settings';
