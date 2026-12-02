@@ -1,4 +1,4 @@
-name: Desktop CI and Release
+name: CI and Release
 
 on:
   push:
@@ -164,8 +164,56 @@ jobs:
           path: desktop/out/*
           if-no-files-found: error
 
+  build-android-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set Android version from release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "Expected a release tag like v1.0.0 or v1.0.0-rc.1"
+            exit 1
+          fi
+          echo "COPPERLIT_ANDROID_VERSION_NAME=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK 36
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build Android release APK
+        working-directory: android
+        run: |
+          ./gradlew --max-workers=2 --no-parallel -PcopperlitSigning=local assembleRelease
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/copperlit-android.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-android-apk
+          path: android/out/copperlit-android.apk
+          if-no-files-found: error
+
   release:
-    needs: build
+    needs: [build, build-android-apk]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     permissions:

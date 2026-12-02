@@ -161,11 +161,11 @@ class TimerTabView(
             val pad = UiHelpers.dp(ctx, 4)
             setPadding(pad, pad, pad, pad)
         }
-        modeUpBtn = UiHelpers.makeButton(ctx, "Stopwatch", R.drawable.bg_pill, compact = true) {
+        modeUpBtn = UiHelpers.makeButton(ctx, "Stopwatch", R.drawable.bg_btn_secondary, compact = true) {
             UiHelpers.hapticTick(modeUpBtn)
             callbacks.onSetTimerMode("up")
         }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
-        modeDownBtn = UiHelpers.makeButton(ctx, "Countdown", R.drawable.bg_pill, compact = true) {
+        modeDownBtn = UiHelpers.makeButton(ctx, "Countdown", R.drawable.bg_btn_secondary, compact = true) {
             UiHelpers.hapticTick(modeDownBtn)
             callbacks.onSetTimerMode("down")
         }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }

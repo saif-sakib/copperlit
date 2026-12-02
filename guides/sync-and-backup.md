@@ -1,42 +1,55 @@
-# Phone, sync, and backups
+# Sync, Web App & Backups
 
-[Project overview](../README.md) · [Open Copperlit](https://saif-sakib.github.io/copperlit/)
+[Overview](../README.md) · [All Guides](README.md) · [Desktop Install](install.md) · [Android Setup](android.md) · [Open Web App](https://saif-sakib.github.io/copperlit/)
 
-## Use Copperlit without an account
+Copperlit is **offline-first**: all data lives locally on your computer or phone, and syncing is completely optional.
 
-The public web app is the same for every user. Open it once while online and choose **Start without an account**. The timer and study log work offline and are stored in that browser.
+---
 
-To add an icon, use **Add to Home Screen** in Copperlit for instructions, or use your browser’s install menu. If a Samsung Galaxy reports **Home screen layout is locked**, touch and hold a blank spot on your phone’s Home screen, tap **Settings**, turn off **Lock Home screen layout**, and retry. [Samsung Home screen guide](https://www.samsung.com/us/support/answer/ANS10001898/)
+## 1. Choose Your Sync Option
 
-## Choose how to sync
+| Option | Best For | How It Works |
+| --- | --- | --- |
+| **Google Drive Sync** *(Recommended)* | **Desktop + Native Android App** | Merges problems, study topics, sessions, and live timer state privately inside your own Google Drive `appDataFolder` (`copperlit-sync.json`). Zero Copperlit backend. See [Google Drive Sync Guide](google-drive-sync.md). |
+| **GitHub Gist Sync** | **Desktop + Hosted Web PWA** | Syncs via a secret GitHub Gist using a personal GitHub token (`gist` scope). Open **Phone & Cloud** on Desktop and switch provider to **GitHub Gist**. |
+| **Offline-Only (Local Storage)** | **Single-device use** | Keeps everything in local SQLite (Desktop/Android) or browser storage (Web PWA) with zero accounts. |
 
-| Option | What it does |
+### Pairing the Web PWA via GitHub Gist
+
+1. On Desktop, open **Phone & Cloud**, switch the provider to **GitHub Gist**, and paste a GitHub token with `gist` scope (Copperlit can create a secret Gist or reuse an existing one).
+2. Scan the cloud QR code on your phone and tap **Connect Cloud Sync**.
+
+> **Security note:** The pairing link embeds your GitHub token, and anyone with a secret Gist URL can read it. Share the public [Copperlit Web App](https://saif-sakib.github.io/copperlit/) link rather than your pairing link. [GitHub guide to secret Gists](https://docs.github.com/en/get-started/writing-on-github/editing-and-sharing-content-with-gists/creating-gists)
+
+---
+
+## 2. Use the Web App (No Account or Install Required)
+
+Open [Copperlit Web App](https://saif-sakib.github.io/copperlit/) while online and choose **Start without an account**. Your timer and study logs work offline and stay saved in that browser.
+
+- **Add to Home Screen:** Tap **Add to Home Screen** inside Copperlit or use your browser's install menu.
+- **Samsung Galaxy tip:** If you see *Home screen layout is locked*, long-press a blank spot on the Home screen → **Settings** → turn off **Lock Home screen layout**, then retry. [Samsung Home screen guide](https://www.samsung.com/us/support/answer/ANS10001898/)
+
+---
+
+## 3. Back Up & Restore Your Data
+
+All platforms support portable backups that work across devices:
+
+- **Desktop:** Open **Settings** to export/import a full **JSON backup** (problems, study topics/sessions, routines) or **CSV** (problem queue).
+- **Android:** Open **Settings → Timer Alerts & Backups** to export/import **JSON** or **CSV** files.
+- **Web PWA:** Open **Sync → Local Data Backup** to export or import a JSON snapshot before clearing browser data.
+
+---
+
+## 4. Desktop SQLite Database Locations
+
+Click **Open Data Folder** in Desktop **Settings** to open your exact profile directory:
+
+| OS | Default Database Path |
 | --- | --- |
-| Native Android App + Google Drive Sync (Recommended) | Offline-first Kotlin Android app paired with your private Google Drive App Data folder (`copperlit-sync.json`). Zero backend, automatic bi-directional merge with Desktop. See the [Google Drive Sync guide](google-drive-sync.md). |
-| Local storage (offline-only) | Runs the focus timer and saves problems and study sessions locally in the Android app or mobile web browser without any account. |
-| GitHub Gist sync (Web PWA + Desktop) | Syncs via a secret GitHub Gist when using the hosted mobile web PWA (`docs/`) alongside Desktop. |
+| **Linux** | `~/.local/share/copperlit/tracker.db` |
+| **Windows** | `%APPDATA%\copperlit\tracker.db` |
+| **macOS** | `~/Library/Application Support/copperlit/tracker.db` |
 
-### Native Android app & Google Drive sync
-
-Build and install the native Android APK from `android/` with `make build-android-release` or `make install-android`, then open Google Drive Sync in Copperlit’s Settings and follow the [Google Drive Sync guide](google-drive-sync.md) to sign in with your own Google account on Desktop and Android.
-
-### GitHub Gist cloud sync (Web PWA)
-
-In the web PWA **Sync** tab or desktop **Phone & Cloud Sync** dialog (switching provider to **GitHub Gist**), connect a token from your own GitHub account with `gist` permission. You can use an existing secret Gist or have Copperlit create one. To pair your phone from the desktop, scan the cloud QR code and tap **Connect Cloud Sync**.
-
-The pairing link contains your GitHub token. Anyone with the Gist URL can read the data in a secret Gist. Use the public Copperlit link when sharing the app. [GitHub guide to secret Gists](https://docs.github.com/en/get-started/writing-on-github/editing-and-sharing-content-with-gists/creating-gists)
-
-## Back up your data
-
-- **Desktop** — Use **Settings** to export or import a JSON backup. It includes problems, study data, and daily routines. **Import Problems CSV** and **Export Problems CSV** are available for the problem tracker.
-- **Phone** — Open **Sync → Local Data Backup** to export or import a JSON file before clearing browser storage or moving to another browser.
-
-The desktop stores its SQLite database under the active Copperlit data folder. **Open Data Folder** in Settings shows the exact location for your profile.
-
-| System | Default database |
-| --- | --- |
-| Linux | `~/.local/share/copperlit/tracker.db` |
-| Windows | `%APPDATA%\copperlit\tracker.db` |
-| macOS | `~/Library/Application Support/copperlit/tracker.db` |
-
-Older desktop profiles retain their existing location after an upgrade.
+Upgrading Copperlit preserves any existing database profile automatically.

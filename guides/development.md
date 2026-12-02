@@ -1,6 +1,6 @@
 # Build, test, and release
 
-[Project overview](../README.md) · [Platform prerequisites](install.md)
+[Overview](../README.md) · [All Guides](README.md) · [Desktop Install](install.md) · [Android Setup](android.md)
 
 ## Project layout
 
@@ -36,9 +36,9 @@ For a separate frontend change, run `npm ci`, `npm run typecheck`, and `npm run 
 
 Install Android SDK Platform 36 and use Java 21. Run `make test-android` for unit tests or `make build-android-release` for a locally installable APK. The [Android CI workflow](../.github/workflows/android.yml) runs unit tests, release lint, and bundle packaging for changes in `android/`. Use the [Google Play release guide](play-store-release.md) to build with your upload key.
 
-## Desktop releases
+## Releases
 
-The [Desktop CI and Release workflow](../.github/workflows/release.yml) checks Linux, Windows, and Apple Silicon macOS. It uploads testable artifacts for branch and pull request builds. A version tag such as `v1.0.0` publishes the desktop downloads and their SHA256 checksums when the build matrix passes.
+The [CI and Release workflow](../.github/workflows/release.yml) builds Linux, Windows, Apple Silicon macOS, and the Android APK (`copperlit-android.apk`). It uploads testable artifacts for branch and pull request builds. A version tag such as `v1.0.0` publishes all desktop downloads, `copperlit-android.apk`, and `SHA256SUMS.txt` when the builds pass.
 
 Linux packages are built by `bash desktop/build/package-linux.sh` after the frontend bundle is built. It produces a tarball, Debian package, and AppImage under `desktop/out/`. The staging files are temporary. Use the same Ubuntu 22.04 build dependencies as CI to reproduce the release artifacts.
 

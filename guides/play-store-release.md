@@ -1,6 +1,6 @@
 # Google Play Store Publishing Guide (Copperlit Android)
 
-[Project overview](../README.md) · [Google Drive Sync setup](google-drive-sync.md)
+[Overview](../README.md) · [All Guides](README.md) · [Android Setup](android.md) · [Google Drive Sync](google-drive-sync.md)
 
 Copperlit Android includes a local SQLite database, Codeforces tracking, a focus timer, and optional Google Drive sync. Install Android SDK Platform 36 and Java 21 for the build. [Google Play target API requirements](https://support.google.com/googleplay/android-developer/answer/11926878)
 

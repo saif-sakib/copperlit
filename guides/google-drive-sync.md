@@ -1,6 +1,6 @@
 # Google Drive Sync (Zero Backend)
 
-[Project overview](../README.md) · [Phone & data guide](phone-and-data.md) · [Play Store guide](play-store-release.md)
+[Overview](../README.md) · [All Guides](README.md) · [Sync & Backups](sync-and-backup.md) · [Android Setup](android.md) · [Play Store Guide](play-store-release.md)
 
 Copperlit syncs your problems, study topics, sessions, timer state, and portable settings between **Desktop** and the **native Android app** using a single `copperlit-sync.json` file stored inside each user's private Google Drive **App Data folder** (`https://www.googleapis.com/auth/drive.appdata`).
 

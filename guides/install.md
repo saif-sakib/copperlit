@@ -1,51 +1,79 @@
-# Install Copperlit
+# Install Copperlit Desktop
 
-[Project overview](../README.md) · [Desktop downloads](https://github.com/Saif-Sakib/copperlit/releases) · [Phone setup](phone-and-data.md)
+[Overview](../README.md) · [All Guides](README.md) · [Android Setup](android.md) · [Sync & Backups](sync-and-backup.md)
 
-Download the file for your operating system from GitHub Releases. Each release includes `SHA256SUMS.txt`. If the release list is empty, use the hosted app or follow the source build steps below.
+Download the build for your operating system from [GitHub Releases](https://github.com/Saif-Sakib/copperlit/releases). Every tagged release includes `SHA256SUMS.txt` for checksum verification.
+
+> If no tagged release has been published yet, you can either download a workflow artifact from [GitHub Actions](https://github.com/Saif-Sakib/copperlit/actions) or use the source build instructions below.
+
+---
+
+## Quick Picker: Which File Should I Download?
+
+| OS | Recommended Download | Easiest Install |
+| --- | --- | --- |
+| **Windows 10 / 11 (x64)** | `copperlit-windows-amd64.exe` (or `.zip`) | Run the PowerShell 1-liner below, or double-click `copperlit-windows-amd64.exe`. |
+| **Windows 10 / 11 (ARM64)** | `copperlit-windows-arm64.exe` | Run the PowerShell 1-liner below, or double-click `copperlit-windows-arm64.exe`. |
+| **Ubuntu / Debian / Mint** | `copperlit-linux-amd64.deb` | `sudo apt install ./copperlit-linux-amd64.deb` |
+| **Other Linux (x86-64)** | `Copperlit-x86_64.AppImage` or `copperlit-linux-amd64.tar.gz` | Run the bash 1-liner below, or `chmod +x Copperlit-x86_64.AppImage && ./Copperlit-x86_64.AppImage`. |
+| **macOS (Apple Silicon)** | `copperlit-darwin-arm64.tar.gz` | Extract archive and run `./copperlit`. |
+
+Looking for mobile? See the [Android App Guide](android.md) or [Web App](https://saif-sakib.github.io/copperlit/).
+
+---
 
 ## Windows 10 and 11
 
-Download `copperlit-windows-amd64.exe` for x64 or `copperlit-windows-arm64.exe` for ARM64. The portable executable runs as your standard user. Because release builds are currently unsigned, Windows SmartScreen may ask you to choose **More info → Run anyway** on first launch (both the PowerShell installer and `SHA256SUMS.txt` verify file integrity). Install the WebView2 Runtime if Windows asks for it. [Microsoft WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)
-
-The PowerShell installer checks the downloaded file against the release checksum. It installs to `%LOCALAPPDATA%\Programs\Copperlit` and creates a Start Menu shortcut.
+**Automatic installer (recommended):** verifies the release checksum, installs to `%LOCALAPPDATA%\Programs\Copperlit`, and creates a Start Menu shortcut:
 
 ```powershell
 irm https://raw.githubusercontent.com/Saif-Sakib/copperlit/main/install.ps1 | iex
 ```
 
-### Build on Windows
+**Manual download:** download `copperlit-windows-amd64.exe` (standard 64-bit PCs) or `copperlit-windows-arm64.exe` (ARM PCs) from [GitHub Releases](https://github.com/Saif-Sakib/copperlit/releases).
+- Release binaries are currently unsigned, so Windows SmartScreen may prompt on first run — choose **More info → Run anyway**.
+- Install the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if Windows asks for it (already preinstalled on Windows 11 and modern Windows 10).
 
-Install Go 1.26 or later and Node.js 20 or later with npm. From the source checkout, run the installer with `-FromSource`. Add `-DesktopShortcut` if you want a Desktop icon.
+### Build on Windows from Source
+
+Install [Go 1.26+](https://go.dev/dl/) and [Node.js 20+](https://nodejs.org/en/download), then run:
 
 ```powershell
+git clone https://github.com/Saif-Sakib/copperlit.git
+cd copperlit
 .\install.ps1 -FromSource
 ```
 
-## Linux x86-64
+Add `-DesktopShortcut` if you also want a Desktop icon.
 
-The prebuilt Linux downloads target `x86-64` and require glibc 2.35 or later, GTK 3, and WebKit2GTK 4.1. On ARM64 Linux or older distributions, use `./install.sh --from-source` below.
+---
 
-| Download | How to use it |
-| --- | --- |
-| `copperlit-linux-amd64.deb` | On Ubuntu 22.04+, Debian 12+, and compatible distributions, run `sudo apt install ./copperlit-linux-amd64.deb`. |
-| `Copperlit-x86_64.AppImage` | Run `chmod +x Copperlit-x86_64.AppImage`, then `./Copperlit-x86_64.AppImage`. Without FUSE, add `--appimage-extract-and-run`. |
-| `copperlit-linux-amd64.tar.gz` | Extract and run `./copperlit`, or use the user installer below. |
+## Linux (x86-64)
 
-The user installer verifies the release archive, installs into `~/.local/bin`, and adds an application launcher.
+Prebuilt downloads require **glibc 2.35+**, **GTK 3**, and **WebKit2GTK 4.1**. On ARM64 Linux or older distributions, build from source with `./install.sh --from-source`.
+
+**Automatic installer (recommended):** verifies checksum, installs into `~/.local/bin/copperlit`, and registers a desktop launcher:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Saif-Sakib/copperlit/main/install.sh | bash
 ```
 
-### Build on Linux
+**Manual downloads:**
 
-Install Go 1.26 or later and Node.js 20 or later with npm. The source build detects WebKit2GTK 4.1 and falls back to 4.0 when available. [Go downloads](https://go.dev/dl/) · [Node.js downloads](https://nodejs.org/en/download)
+| File | How to install / run |
+| --- | --- |
+| `copperlit-linux-amd64.deb` | On Ubuntu 22.04+, Debian 12+, Pop!_OS, or Linux Mint: `sudo apt install ./copperlit-linux-amd64.deb` |
+| `Copperlit-x86_64.AppImage` | `chmod +x Copperlit-x86_64.AppImage && ./Copperlit-x86_64.AppImage` (if FUSE is missing, pass `--appimage-extract-and-run`) |
+| `copperlit-linux-amd64.tar.gz` | `tar -xzf copperlit-linux-amd64.tar.gz && ./copperlit` |
 
-- **Arch or Manjaro** — `sudo pacman -S base-devel gtk3 webkit2gtk-4.1`
-- **Ubuntu, Debian, Mint, or Pop!_OS** — `sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev`
-- **Fedora** — `sudo dnf install gcc pkgconf-pkg-config gtk3-devel webkit2gtk4.1-devel`
-- **openSUSE** — `sudo zypper install gcc pkg-config gtk3-devel webkit2gtk3-devel`
+### Build on Linux from Source
+
+Install [Go 1.26+](https://go.dev/dl/), [Node.js 20+](https://nodejs.org/en/download), and your distro's GTK3 + WebKit2GTK dev packages:
+
+- **Arch / Manjaro:** `sudo pacman -S base-devel gtk3 webkit2gtk-4.1`
+- **Ubuntu / Debian / Mint / Pop!_OS:** `sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev`
+- **Fedora:** `sudo dnf install gcc pkgconf-pkg-config gtk3-devel webkit2gtk4.1-devel`
+- **openSUSE:** `sudo zypper install gcc pkg-config gtk3-devel webkit2gtk3-devel`
 
 ```sh
 git clone https://github.com/Saif-Sakib/copperlit.git
@@ -53,17 +81,26 @@ cd copperlit
 ./install.sh --from-source
 ```
 
-### Linux tray and display
+### Linux Tray & Display Tips
 
-- With a working system tray, closing or minimizing the window can keep the timer running in the background. GNOME users can enable AppIndicator and KStatusNotifierItem Support. Without a tray host, the app uses the taskbar and normal window closing.
-- With a tray host, the app releases the hidden window and WebKit once idle. Tray controls or the application launcher reopen it. Ongoing edits and file dialogs keep the window loaded.
-- To try WebKit GPU acceleration, run `COPPERLIT_WEBVIEW_ACCELERATION=1 copperlit`. For a blank window on NVIDIA with Wayland, try `WEBKIT_DISABLE_DMABUF_RENDERER=1 copperlit`.
+- **Background tray:** With a system tray host (GNOME users can enable the *AppIndicator and KStatusNotifierItem Support* extension), closing or minimizing hides Copperlit to the tray so timers keep running with minimal memory.
+- **GPU / Wayland tweaks:** Try `COPPERLIT_WEBVIEW_ACCELERATION=1 copperlit` for WebKit GPU acceleration, or `WEBKIT_DISABLE_DMABUF_RENDERER=1 copperlit` if an NVIDIA Wayland setup shows a blank window.
 
-## Apple Silicon macOS
+---
 
-Download and extract `copperlit-darwin-arm64.tar.gz`, then run `./copperlit` from Terminal. Because the release binary is currently unsigned, macOS Gatekeeper may block first launch — allow it under **System Settings → Privacy & Security** or run `xattr -d com.apple.quarantine ./copperlit` in Terminal. **Float Always-On-Top** works on macOS; the click-through **Glass Pill** overlay is Linux and Windows only.
+## macOS (Apple Silicon)
 
-## Desktop shortcuts
+1. Download `copperlit-darwin-arm64.tar.gz` from [GitHub Releases](https://github.com/Saif-Sakib/copperlit/releases).
+2. Extract it and run `./copperlit` from Terminal.
+3. Because the release binary is currently unsigned, macOS Gatekeeper may block first launch — allow it in **System Settings → Privacy & Security**, or run:
+   ```sh
+   xattr -d com.apple.quarantine ./copperlit
+   ```
+- **Float Always-On-Top** works on macOS; the click-through **Glass Pill** overlay is Linux and Windows only.
+
+---
+
+## Desktop Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
@@ -72,7 +109,7 @@ Download and extract `copperlit-darwin-arm64.tar.gz`, then run `./copperlit` fro
 | `Ctrl+H` | Hide to tray or minimize |
 | `/` | Focus Tracker search |
 | `Space` | Start or pause the timer (in Timer view) |
-| `1` through `5` | Open Today, Tracker, Dashboard, Timer, or Settings |
+| `1` – `5` | Switch between Today, Tracker, Dashboard, Timer, and Settings |
 | `Ctrl++`, `Ctrl+-`, `Ctrl+0` | Adjust or reset zoom |
 
-Use **Float Always-On-Top** in the Timer view to keep a compact timer above other windows.
+Use **Float Always-On-Top** in the Timer view to keep a compact floating timer above other windows.

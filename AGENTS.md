@@ -26,7 +26,7 @@ The primary target is **`desktop/`** (Go 1.26+, Wails v2, SQLite, Preact, and Vi
 | Android UI & Shell | `android/app/src/main/kotlin/com/copperlit/app/{MainActivity.kt,ui/tabs/,ui/widgets/,ui/common/,ui/FocusAmbientActivity.kt}` |
 | Android Services, CF, Sync & DB | `android/app/src/main/kotlin/com/copperlit/app/{timer/,sync/,cf/,data/,model/}` |
 | Build, install, Windows resources, CI releases | `Makefile`, `install.sh`, `install.ps1`, `scripts/`, `tests/`, `desktop/{build,winres}/`, `.github/workflows/` |
-| Installation, phone setup, and development guides | `guides/` |
+| Installation, Android, sync, and development guides | `guides/{README.md,install.md,android.md,sync-and-backup.md,google-drive-sync.md,development.md,play-store-release.md}` |
 
 ---
 
