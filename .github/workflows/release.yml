@@ -8,9 +8,25 @@ on:
       - 'v*'
   pull_request:
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: 'Build Apple Silicon macOS archive (uses macOS ARM64 runner)'
+        type: boolean
+        default: true
+      macos_runner:
+        description: 'macOS runner image for Apple Silicon build'
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-latest
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 env:
   APP_VERSION_SYMBOL: github.com/Saif-Sakib/upsolve_tracker/desktop/internal/model.AppVersion
@@ -25,8 +41,6 @@ jobs:
             target: linux-amd64
           - os: windows-latest
             target: windows
-          - os: macos-latest
-            target: darwin-arm64
 
     runs-on: ${{ matrix.os }}
 
@@ -145,8 +159,61 @@ jobs:
             throw "Installed Copperlit self-test failed with exit code $($p.ExitCode)"
           }
 
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: desktop/out/*
+          if-no-files-found: error
+
+  build-macos:
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.include_macos)
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set version from release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "Expected a release tag like v1.0.0 or v1.0.0-rc.1"
+            exit 1
+          fi
+          echo "COPPERLIT_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          cache-dependency-path: desktop/go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/frontend/package-lock.json
+
+      - name: Build frontend & run TypeScript check
+        working-directory: desktop/frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Run Go vet & unit tests
+        working-directory: desktop
+        run: |
+          go vet ./...
+          go test ./...
+
       - name: Build & package macOS ARM64
-        if: matrix.target == 'darwin-arm64'
         working-directory: desktop
         run: |
           mkdir -p dist out
@@ -160,7 +227,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: dist-${{ matrix.target }}
+          name: dist-darwin-arm64
           path: desktop/out/*
           if-no-files-found: error
 
@@ -213,8 +280,13 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build, build-android-apk]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, build-android-apk, build-macos]
+    if: >-
+      !cancelled() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.build.result == 'success' &&
+      needs.build-android-apk.result == 'success' &&
+      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
     runs-on: ubuntu-22.04
     permissions:
       contents: write

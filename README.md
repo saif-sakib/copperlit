@@ -33,7 +33,7 @@ Pick your device below — no account is required to get started.
 | **Android (8.0+)** | `copperlit-android.apk` | Download from [Releases](https://github.com/Saif-Sakib/copperlit/releases), open the `.apk` on your phone, allow unknown apps if prompted, and tap **Install**. |
 | **Browser / iPhone (PWA)** | *No download needed* | Open the [Copperlit Web App](https://saif-sakib.github.io/copperlit/) and choose **Start without an account** (works offline). |
 
-> **If [GitHub Releases](https://github.com/Saif-Sakib/copperlit/releases) has no tagged release yet:** open the latest successful run in [GitHub Actions](https://github.com/Saif-Sakib/copperlit/actions) to grab CI artifacts (`dist-windows`, `dist-linux-amd64`, `dist-darwin-arm64`, `dist-android-apk`), or follow [Build from Source](#build-from-source) below.
+> **If [GitHub Releases](https://github.com/Saif-Sakib/copperlit/releases) has no tagged release yet:** open the latest successful run in [GitHub Actions](https://github.com/Saif-Sakib/copperlit/actions) to grab CI artifacts (`dist-windows`, `dist-linux-amd64`, `dist-android-apk`, and `dist-darwin-arm64` *(on release tags or manual runs)*), or follow [Build from Source](#build-from-source) below.
 
 ### Quick Terminal Installers (Desktop)
 

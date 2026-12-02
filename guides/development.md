@@ -38,7 +38,7 @@ Install Android SDK Platform 36 and use Java 21. Run `make test-android` for uni
 
 ## Releases
 
-The [CI and Release workflow](../.github/workflows/release.yml) builds Linux, Windows, Apple Silicon macOS, and the Android APK (`copperlit-android.apk`). It uploads testable artifacts for branch and pull request builds. A version tag such as `v1.0.0` publishes all desktop downloads, `copperlit-android.apk`, and `SHA256SUMS.txt` when the builds pass.
+The [CI and Release workflow](../.github/workflows/release.yml) builds Linux, Windows, and the Android APK (`copperlit-android.apk`) on branch pushes and pull requests and uploads their artifacts. Apple Silicon macOS (`copperlit-darwin-arm64.tar.gz`) builds on `v*` release tags and manual `workflow_dispatch` runs (defaulting to `macos-15`, with `include_macos` and `macos_runner` dispatch inputs). A version tag such as `v1.0.0` publishes the built desktop archives, `copperlit-android.apk`, and `SHA256SUMS.txt` once builds pass.
 
 Linux packages are built by `bash desktop/build/package-linux.sh` after the frontend bundle is built. It produces a tarball, Debian package, and AppImage under `desktop/out/`. The staging files are temporary. Use the same Ubuntu 22.04 build dependencies as CI to reproduce the release artifacts.
 
