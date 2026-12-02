@@ -15,13 +15,16 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
@@ -88,6 +91,9 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
     private var queueQuery = ""
     private var cfSyncBusy = false
     private var launchCfChecked = false
+    private var lastTimerVisualKey = ""
+    private var lastToggleVisualKey = ""
+    private var lastLiveBannerVisualKey = ""
 
     private var pendingOverlayEnable = false
     private var pendingDeleteSessionId: String? = null
@@ -97,17 +103,40 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         refreshTodayViews()
     }
 
-    // Header & Bottom Nav
+    private class NavItemView(
+        val root: LinearLayout,
+        val pillFrame: FrameLayout,
+        val pillBg: View,
+        val icon: ImageView,
+        val label: TextView,
+        val badgeView: TextView? = null,
+        val dotView: View? = null,
+    )
+
+    // Header, Live Banner & Bottom Nav
+    private lateinit var headerSyncPill: LinearLayout
+    private lateinit var headerSyncDot: View
     private lateinit var headerSyncBadge: TextView
+    private lateinit var liveTimerBanner: LinearLayout
+    private lateinit var liveBannerDot: View
+    private lateinit var liveBannerTitle: TextView
+    private lateinit var liveBannerClock: TextView
+    private lateinit var liveBannerBtn: TextView
     private lateinit var contentHost: FrameLayout
+    private lateinit var bottomDivider: View
+    private lateinit var bottomNav: LinearLayout
     private val tabContainers = HashMap<Tab, View>()
-    private val navButtons = HashMap<Tab, TextView>()
+    private val navItems = HashMap<Tab, NavItemView>()
+    private var navTimerLiveDot: View? = null
+    private var navQueueDueBadge: TextView? = null
 
     // Timer Tab
+    private lateinit var targetAccentBar: View
     private lateinit var timerKindBadge: TextView
     private lateinit var timerTargetTitle: TextView
     private lateinit var timerTargetMeta: TextView
     private lateinit var timerBankedPill: TextView
+    private lateinit var timerOpenCfBtn: TextView
     private lateinit var modeUpBtn: TextView
     private lateinit var modeDownBtn: TextView
     private lateinit var countdownPresetRow: HorizontalScrollView
@@ -116,6 +145,7 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
     private lateinit var timerRing: TimerRingView
     private lateinit var timerClockText: TextView
     private lateinit var timerStateHint: TextView
+    private lateinit var timerRingSubHint: TextView
     private lateinit var timerToggleBtn: TextView
     private lateinit var timerResetBtn: TextView
     private lateinit var takeBreakBtn: TextView
@@ -140,17 +170,20 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
     private lateinit var todaySolveStreakSub: TextView
     private lateinit var breakdownContainer: LinearLayout
     private lateinit var sevenDayChart: SevenDayChartView
+    private lateinit var sevenDayDetailText: TextView
     private lateinit var sessionsContainer: LinearLayout
 
     // Queue Tab
     private lateinit var queueQuickSetupCard: LinearLayout
     private lateinit var queueQuickHandleInput: EditText
     private lateinit var queueSyncCfBtn: TextView
+    private lateinit var queueSearchBox: LinearLayout
+    private lateinit var queueSearchClearBtn: ImageView
     private lateinit var queueCountBadge: TextView
     private lateinit var queueSortBtn: TextView
     private val queueFilterBtns = HashMap<QueueFilter, TextView>()
     private lateinit var queueRecycler: RecyclerView
-    private lateinit var queueEmptyText: TextView
+    private lateinit var queueEmptyContainer: LinearLayout
     private lateinit var problemAdapter: ProblemAdapter
 
     // Dedicated Sync & Settings Tabs
@@ -416,33 +449,115 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             setBackgroundColor(UiHelpers.c(this@MainActivity, R.color.surface))
             setPadding(headerH, headerV, headerH, headerV)
         }
-        val brandDot = UiHelpers.makeDot(this, UiHelpers.c(this, R.color.copper), sizeDp = 11)
-        val brandTitle = UiHelpers.makeLabel(this, "Copperlit", sizeSp = 17f, bold = true).apply {
+        val brandBadge = FrameLayout(this).apply {
+            val sz = UiHelpers.dp(this@MainActivity, 28)
+            layoutParams = LinearLayout.LayoutParams(sz, sz)
+            background = GradientDrawable().apply {
+                cornerRadius = UiHelpers.dp(this@MainActivity, 8).toFloat()
+                setColor(0xFF163F43.toInt())
+            }
+            val icon = ImageView(this@MainActivity).apply {
+                val iconSz = UiHelpers.dp(this@MainActivity, 20)
+                layoutParams = FrameLayout.LayoutParams(iconSz, iconSz, Gravity.CENTER)
+                setImageResource(R.drawable.ic_brand_hourglass)
+                contentDescription = "Copperlit"
+            }
+            addView(icon)
+        }
+        val brandTitle = UiHelpers.makeLabel(this, "Copperlit", sizeSp = 17.5f, bold = true).apply {
+            letterSpacing = -0.02f
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = UiHelpers.dp(this@MainActivity, 9)
             }
         }
-        headerSyncBadge = UiHelpers.makePill(
-            this,
-            "Offline",
-            Color.argb(38, 125, 139, 158),
-            UiHelpers.c(this, R.color.ink_secondary),
-            hPadDp = 10,
-            vPadDp = 5,
-        ).apply {
+        headerSyncDot = UiHelpers.makeDot(this, UiHelpers.c(this, R.color.ink_secondary), sizeDp = 7)
+        headerSyncBadge = UiHelpers.makeLabel(this, "Offline", sizeSp = 11.5f, colorRes = R.color.ink_secondary, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = UiHelpers.dp(this@MainActivity, 6) }
+        }
+        headerSyncPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 5), UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 5))
+            background = UiHelpers.makeRippleBg(
+                fillColor = Color.argb(38, 125, 139, 158),
+                cornerRadiusPx = UiHelpers.dp(this@MainActivity, 999).toFloat(),
+            )
+            addView(headerSyncDot)
+            addView(headerSyncBadge)
             setOnClickListener {
+                UiHelpers.hapticTick(this)
                 selectTab(Tab.SETTINGS)
                 settingsTabView.scrollTo(0, 0)
             }
         }
-        header.addView(brandDot)
+        header.addView(brandBadge)
         header.addView(brandTitle)
-        header.addView(headerSyncBadge)
+        header.addView(headerSyncPill)
 
         val topDivider = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiHelpers.dp(this@MainActivity, 1))
             setBackgroundColor(UiHelpers.c(this@MainActivity, R.color.border))
         }
+
+        // Live running timer banner shown when browsing Today/Queue/Settings
+        liveTimerBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setPadding(UiHelpers.dp(this@MainActivity, 12), UiHelpers.dp(this@MainActivity, 8), UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                leftMargin = UiHelpers.dp(this@MainActivity, 14)
+                rightMargin = UiHelpers.dp(this@MainActivity, 14)
+                topMargin = UiHelpers.dp(this@MainActivity, 8)
+            }
+            background = UiHelpers.makeRippleBg(
+                fillColor = Color.argb(34, 34, 197, 94),
+                cornerRadiusPx = UiHelpers.dp(this@MainActivity, 12).toFloat(),
+                strokeColor = Color.argb(120, 34, 197, 94),
+                strokeWidthPx = UiHelpers.dp(this@MainActivity, 1),
+            )
+            setOnClickListener {
+                UiHelpers.hapticTick(this)
+                selectTab(Tab.TIMER)
+            }
+        }
+        liveBannerDot = UiHelpers.makeDot(this, UiHelpers.c(this, R.color.green), sizeDp = 8)
+        liveBannerTitle = UiHelpers.makeLabel(this, "", sizeSp = 13f, bold = true).apply {
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = UiHelpers.dp(this@MainActivity, 8)
+                marginEnd = UiHelpers.dp(this@MainActivity, 8)
+            }
+        }
+        liveBannerClock = UiHelpers.makeLabel(this, "00:00", sizeSp = 13.5f, bold = true, tabular = true).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 8) }
+        }
+        liveBannerBtn = UiHelpers.makeButton(this, "Pause", R.drawable.bg_btn_secondary, compact = true) {
+            UiHelpers.hapticTick(liveBannerBtn)
+            handleToggleTimer()
+        }.apply {
+            minimumHeight = UiHelpers.dp(this@MainActivity, 30)
+            setPadding(UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 4), UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 4))
+            textSize = 11.5f
+        }
+        liveTimerBanner.addView(liveBannerDot)
+        liveTimerBanner.addView(liveBannerTitle)
+        liveTimerBanner.addView(liveBannerClock)
+        liveTimerBanner.addView(liveBannerBtn)
 
         contentHost = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -457,52 +572,120 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             contentHost.addView(it)
         }
 
-        val bottomDivider = View(this).apply {
+        bottomDivider = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiHelpers.dp(this@MainActivity, 1))
             setBackgroundColor(UiHelpers.c(this@MainActivity, R.color.border))
         }
 
         val navH = UiHelpers.dp(this, 6)
-        val navV = UiHelpers.dp(this, 8)
-        val bottomNav = LinearLayout(this).apply {
+        val navV = UiHelpers.dp(this, 6)
+        bottomNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(UiHelpers.c(this@MainActivity, R.color.surface))
             setPadding(navH, navV, navH, navV)
         }
+        data class NavSpec(val tab: Tab, val label: String, val iconRes: Int)
         listOf(
-            Tab.TIMER to "Timer",
-            Tab.TODAY to "Today",
-            Tab.QUEUE to "Queue",
-            Tab.SETTINGS to "Settings",
-        ).forEach { (tab, label) ->
-            val btn = TextView(this).apply {
-                text = label
+            NavSpec(Tab.TIMER, "Timer", R.drawable.ic_nav_timer),
+            NavSpec(Tab.TODAY, "Today", R.drawable.ic_nav_today),
+            NavSpec(Tab.QUEUE, "Queue", R.drawable.ic_nav_queue),
+            NavSpec(Tab.SETTINGS, "Settings", R.drawable.ic_nav_settings),
+        ).forEach { spec ->
+            val pillBg = View(this).apply {
+                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                background = GradientDrawable().apply {
+                    cornerRadius = UiHelpers.dp(this@MainActivity, 14).toFloat()
+                    setColor(Color.TRANSPARENT)
+                }
+            }
+            val iconView = ImageView(this).apply {
+                val sz = UiHelpers.dp(this@MainActivity, 20)
+                layoutParams = FrameLayout.LayoutParams(sz, sz, Gravity.CENTER)
+                setImageResource(spec.iconRes)
+                setColorFilter(UiHelpers.c(this@MainActivity, R.color.ink_muted))
+            }
+            val pillFrame = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(UiHelpers.dp(this@MainActivity, 54), UiHelpers.dp(this@MainActivity, 28))
+                addView(pillBg)
+                addView(iconView)
+            }
+            var dotView: View? = null
+            var badgeView: TextView? = null
+            if (spec.tab == Tab.TIMER) {
+                dotView = UiHelpers.makeDot(this, UiHelpers.c(this, R.color.green), sizeDp = 7).apply {
+                    visibility = View.GONE
+                    layoutParams = FrameLayout.LayoutParams(UiHelpers.dp(this@MainActivity, 7), UiHelpers.dp(this@MainActivity, 7), Gravity.TOP or Gravity.END).apply {
+                        topMargin = UiHelpers.dp(this@MainActivity, 2)
+                        marginEnd = UiHelpers.dp(this@MainActivity, 8)
+                    }
+                }
+                navTimerLiveDot = dotView
+                pillFrame.addView(dotView)
+            } else if (spec.tab == Tab.QUEUE) {
+                badgeView = TextView(this).apply {
+                    visibility = View.GONE
+                    textSize = 9.5f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(UiHelpers.c(this@MainActivity, R.color.bg))
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    minWidth = UiHelpers.dp(this@MainActivity, 16)
+                    setPadding(UiHelpers.dp(this@MainActivity, 4), UiHelpers.dp(this@MainActivity, 1), UiHelpers.dp(this@MainActivity, 4), UiHelpers.dp(this@MainActivity, 1))
+                    background = GradientDrawable().apply {
+                        cornerRadius = UiHelpers.dp(this@MainActivity, 999).toFloat()
+                        setColor(UiHelpers.c(this@MainActivity, R.color.copper))
+                    }
+                    layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiHelpers.dp(this@MainActivity, 15), Gravity.TOP or Gravity.END).apply {
+                        marginEnd = UiHelpers.dp(this@MainActivity, 3)
+                    }
+                }
+                navQueueDueBadge = badgeView
+                pillFrame.addView(badgeView)
+            }
+            val labelView = UiHelpers.makeLabel(this, spec.label, sizeSp = 11f, colorRes = R.color.ink_muted).apply {
                 gravity = Gravity.CENTER
-                textSize = 12f
-                setTypeface(typeface, Typeface.BOLD)
-                val p = UiHelpers.dp(this@MainActivity, 9)
-                setPadding(0, p, 0, p)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = UiHelpers.dp(this@MainActivity, 3)
+                }
+            }
+            val itemRoot = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                minimumHeight = UiHelpers.dp(this@MainActivity, 54)
+                isClickable = true
+                isFocusable = true
+                setPadding(0, UiHelpers.dp(this@MainActivity, 4), 0, UiHelpers.dp(this@MainActivity, 4))
+                background = UiHelpers.makeRippleBg(Color.TRANSPARENT, UiHelpers.dp(this@MainActivity, 12).toFloat())
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginStart = UiHelpers.dp(this@MainActivity, 2)
                     marginEnd = UiHelpers.dp(this@MainActivity, 2)
                 }
-                setOnClickListener { selectTab(tab) }
+                addView(pillFrame)
+                addView(labelView)
+                setOnClickListener {
+                    UiHelpers.hapticTick(this)
+                    selectTab(spec.tab)
+                }
             }
-            navButtons[tab] = btn
-            bottomNav.addView(btn)
+            navItems[spec.tab] = NavItemView(itemRoot, pillFrame, pillBg, iconView, labelView, badgeView, dotView)
+            bottomNav.addView(itemRoot)
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
             header.setPadding(headerH + bars.left, headerV + bars.top, headerH + bars.right, headerV)
-            contentHost.setPadding(bars.left, 0, bars.right, 0)
-            bottomNav.setPadding(navH + bars.left, navV, navH + bars.right, navV + maxOf(bars.bottom, ime.bottom))
+            contentHost.setPadding(bars.left, 0, bars.right, if (imeVisible) ime.bottom else 0)
+            bottomDivider.visibility = if (imeVisible) View.GONE else View.VISIBLE
+            bottomNav.visibility = if (imeVisible) View.GONE else View.VISIBLE
+            bottomNav.setPadding(navH + bars.left, navV, navH + bars.right, navV + bars.bottom)
             insets
         }
 
         root.addView(header)
         root.addView(topDivider)
+        root.addView(liveTimerBanner)
         root.addView(contentHost)
         root.addView(bottomDivider)
         root.addView(bottomNav)
@@ -510,16 +693,35 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
     }
 
     private fun selectTab(tab: Tab) {
+        val changed = activeTab != tab
         activeTab = tab
-        tabContainers.forEach { (t, v) -> v.visibility = if (t == tab) View.VISIBLE else View.GONE }
-        navButtons.forEach { (t, btn) ->
-            val selected = t == tab
-            btn.setTextColor(UiHelpers.c(this, if (selected) R.color.ink else R.color.ink_muted))
-            btn.background = GradientDrawable().apply {
-                cornerRadius = UiHelpers.dp(this@MainActivity, 10).toFloat()
-                setColor(if (selected) UiHelpers.c(this@MainActivity, R.color.surface2) else Color.TRANSPARENT)
+        tabContainers.forEach { (t, v) ->
+            v.animate().cancel()
+            if (t == tab) {
+                if (changed && v.visibility != View.VISIBLE) {
+                    v.alpha = 0f
+                    v.visibility = View.VISIBLE
+                    v.animate().alpha(1f).setDuration(130L).start()
+                } else {
+                    v.alpha = 1f
+                    v.visibility = View.VISIBLE
+                }
+            } else {
+                v.visibility = View.GONE
+                v.alpha = 1f
             }
         }
+        navItems.forEach { (t, item) ->
+            val selected = t == tab
+            val tintCol = UiHelpers.c(this, if (selected) R.color.accent else R.color.ink_muted)
+            item.icon.setColorFilter(tintCol)
+            item.label.setTextColor(tintCol)
+            item.label.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+            UiHelpers.unwrapGradient(item.pillBg.background)?.setColor(
+                if (selected) Color.argb(42, 56, 189, 248) else Color.TRANSPARENT,
+            )
+        }
+        renderLiveTimerBanner(latestTimer)
         when (tab) {
             Tab.TODAY -> refreshTodayViews()
             Tab.QUEUE -> refreshQueueList()
@@ -543,7 +745,27 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             setPadding(p, p, p, UiHelpers.dp(this@MainActivity, 24))
         }
 
-        val targetCard = UiHelpers.makeCard(this, padDp = 14)
+        val targetCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+            setBackgroundResource(R.drawable.bg_card)
+            val p = UiHelpers.dp(this@MainActivity, 14)
+            setPadding(p, p, p, p)
+        }
+        targetAccentBar = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                UiHelpers.dp(this@MainActivity, 4),
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 12) }
+            background = GradientDrawable().apply {
+                cornerRadius = UiHelpers.dp(this@MainActivity, 99).toFloat()
+                setColor(UiHelpers.c(this@MainActivity, R.color.accent))
+            }
+        }
+        val targetBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
         val targetTop = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -560,42 +782,44 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             UiHelpers.c(this, R.color.surface2),
             UiHelpers.c(this, R.color.ink_secondary),
         ).apply { fontFeatureSettings = "tnum" }
+        timerOpenCfBtn = UiHelpers.makeButton(
+            this,
+            "Open CF",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_open_external,
+            iconSizeDp = 13,
+        ) {
+            val prob = db.getProblem(latestTimer.key) ?: return@makeButton
+            UiHelpers.openExternalUrl(this, prob.problemUrl.ifEmpty { cfProblemUrl(prob.contestId, prob.index) })
+        }.apply {
+            visibility = View.GONE
+            minimumHeight = UiHelpers.dp(this@MainActivity, 28)
+            setPadding(UiHelpers.dp(this@MainActivity, 9), UiHelpers.dp(this@MainActivity, 4), UiHelpers.dp(this@MainActivity, 9), UiHelpers.dp(this@MainActivity, 4))
+            textSize = 11.5f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = UiHelpers.dp(this@MainActivity, 6) }
+        }
         val spacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
         targetTop.addView(timerKindBadge)
         targetTop.addView(spacer)
         targetTop.addView(timerBankedPill)
+        targetTop.addView(timerOpenCfBtn)
 
-        timerTargetTitle = UiHelpers.makeLabel(this, "Select topic or problem", sizeSp = 17f, bold = true)
+        timerTargetTitle = UiHelpers.makeLabel(this, "Select topic or problem", sizeSp = 17f, bold = true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
         timerTargetMeta = UiHelpers.makeLabel(this, "", sizeSp = 12.5f, colorRes = R.color.ink_secondary)
-        targetCard.addView(targetTop)
-        targetCard.addView(UiHelpers.space(this, heightDp = 8))
-        targetCard.addView(timerTargetTitle)
-        targetCard.addView(UiHelpers.space(this, heightDp = 3))
-        targetCard.addView(timerTargetMeta)
-
-        // Compact floating Glass Pill + AOD Lock-Screen quick controls under target card
-        val overlayBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 10) }
-        }
-        timerPillBtn = UiHelpers.makeButton(this, "Glass Pill: Off", R.drawable.bg_btn_secondary, compact = true) {
-            val active = db.getMeta(GlassPillOverlay.META_ENABLED) == "1" && GlassPillOverlay.canDrawOverlays(this)
-            onTogglePill(!active)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = UiHelpers.dp(this@MainActivity, 8)
-            }
-        }
-        val aodQuickBtn = UiHelpers.makeButton(this, "AOD / Lock Screen", R.drawable.bg_btn_secondary, compact = true) {
-            onOpenAmbientMode()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        overlayBar.addView(timerPillBtn)
-        overlayBar.addView(aodQuickBtn)
+        targetBody.addView(targetTop)
+        targetBody.addView(UiHelpers.space(this, heightDp = 8))
+        targetBody.addView(timerTargetTitle)
+        targetBody.addView(UiHelpers.space(this, heightDp = 3))
+        targetBody.addView(timerTargetMeta)
+        targetCard.addView(targetAccentBar)
+        targetCard.addView(targetBody)
 
         val timerCard = UiHelpers.makeCard(this, padDp = 16)
         val modeRow = LinearLayout(this).apply {
@@ -606,9 +830,11 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             setPadding(pad, pad, pad, pad)
         }
         modeUpBtn = UiHelpers.makeButton(this, "Stopwatch", R.drawable.bg_pill, compact = true) {
+            UiHelpers.hapticTick(modeUpBtn)
             timerService?.setMode("up")
         }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
         modeDownBtn = UiHelpers.makeButton(this, "Countdown", R.drawable.bg_pill, compact = true) {
+            UiHelpers.hapticTick(modeDownBtn)
             timerService?.setMode("down")
         }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
         modeRow.addView(modeUpBtn)
@@ -620,6 +846,7 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         }
         countdownPresetRow = HorizontalScrollView(this).apply {
             isFillViewport = true
+            isHorizontalScrollBarEnabled = false
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -629,9 +856,9 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         }
         listOf(15, 25, 30, 45, 60).forEach { m ->
             val btn = UiHelpers.makeButton(this, "${m}m", R.drawable.bg_btn_secondary, compact = true) {
+                UiHelpers.hapticTick(presets)
                 timerService?.setLimitMinutes(m)
             }.apply {
-                maxLines = 1
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -648,17 +875,23 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                 timerService?.setLimitMinutes(mins)
             }
         }.apply {
-            maxLines = 1
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         presets.addView(customPresetBtn)
 
-        val ringSize = UiHelpers.dp(this, 224)
+        val ringSize = UiHelpers.dp(this, 208)
         val ringFrame = FrameLayout(this).apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Focus timer ring, tap to start or pause"
             layoutParams = LinearLayout.LayoutParams(ringSize, ringSize).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = UiHelpers.dp(this@MainActivity, 16)
-                bottomMargin = UiHelpers.dp(this@MainActivity, 16)
+                topMargin = UiHelpers.dp(this@MainActivity, 14)
+                bottomMargin = UiHelpers.dp(this@MainActivity, 14)
+            }
+            setOnClickListener {
+                UiHelpers.hapticTick(this)
+                handleToggleTimer()
             }
         }
         timerRing = TimerRingView(this).apply {
@@ -676,35 +909,73 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         timerClockText = UiHelpers.makeLabel(this, "00:00", sizeSp = 38f, bold = true, tabular = true).apply {
             gravity = Gravity.CENTER
         }
+        timerRingSubHint = UiHelpers.makeLabel(this, "30s min to save", sizeSp = 11f, colorRes = R.color.ink_muted).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+        }
         ringCenter.addView(timerStateHint)
         ringCenter.addView(UiHelpers.space(this, heightDp = 2))
         ringCenter.addView(timerClockText)
+        ringCenter.addView(UiHelpers.space(this, heightDp = 2))
+        ringCenter.addView(timerRingSubHint)
         ringFrame.addView(timerRing)
         ringFrame.addView(ringCenter)
 
-        val primaryControls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        timerToggleBtn = UiHelpers.makeButton(this, "Start Focus", R.drawable.bg_btn_primary) {
+        timerToggleBtn = UiHelpers.makeButton(
+            this,
+            "Start Focus",
+            R.drawable.bg_btn_primary,
+            iconRes = R.drawable.ic_play,
+        ) {
+            UiHelpers.hapticTick(timerToggleBtn)
             handleToggleTimer()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f).apply {
-                marginEnd = UiHelpers.dp(this@MainActivity, 8)
-            }
+            minimumHeight = UiHelpers.dp(this@MainActivity, 48)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
         }
-        takeBreakBtn = UiHelpers.makeButton(this, "Take break", R.drawable.bg_btn_secondary) {
+
+        val secondaryControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 8) }
+        }
+        takeBreakBtn = UiHelpers.makeButton(
+            this,
+            "Take Break",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_break,
+            iconSizeDp = 15,
+        ) {
+            UiHelpers.hapticTick(takeBreakBtn)
             timerService?.startBreak()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = UiHelpers.dp(this@MainActivity, 8)
             }
         }
-        timerResetBtn = UiHelpers.makeButton(this, "Reset", R.drawable.bg_btn_secondary) {
+        timerResetBtn = UiHelpers.makeButton(
+            this,
+            "Reset",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_reset,
+            iconSizeDp = 15,
+        ) {
+            UiHelpers.hapticTick(timerResetBtn)
             timerService?.reset()
         }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
-        primaryControls.addView(timerToggleBtn)
-        primaryControls.addView(takeBreakBtn)
-        primaryControls.addView(timerResetBtn)
-        breakTotalsText = UiHelpers.makeLabel(this, "", sizeSp = 12f, colorRes = R.color.ink_secondary).apply {
+        secondaryControls.addView(takeBreakBtn)
+        secondaryControls.addView(timerResetBtn)
+
+        breakTotalsText = UiHelpers.makeLabel(this, "", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true).apply {
             gravity = Gravity.CENTER
+            visibility = View.GONE
             setPadding(0, UiHelpers.dp(this@MainActivity, 8), 0, 0)
         }
 
@@ -713,12 +984,24 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 8) }
+            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 10) }
         }
-        timerSaveBtn = UiHelpers.makeButton(this, "Save Session", R.drawable.bg_btn_success) {
+        timerSaveBtn = UiHelpers.makeButton(
+            this,
+            "Save Session",
+            R.drawable.bg_btn_success,
+            iconRes = R.drawable.ic_check,
+            iconSizeDp = 16,
+        ) {
             saveTimerSession(markSolved = false)
         }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
-        timerSaveSolvedBtn = UiHelpers.makeButton(this, "Save & Solved", R.drawable.bg_btn_primary) {
+        timerSaveSolvedBtn = UiHelpers.makeButton(
+            this,
+            "Save & Solved",
+            R.drawable.bg_btn_primary,
+            iconRes = R.drawable.ic_check,
+            iconSizeDp = 16,
+        ) {
             saveTimerSession(markSolved = true)
         }.apply {
             visibility = View.GONE
@@ -732,9 +1015,49 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         timerCard.addView(modeRow)
         timerCard.addView(countdownPresetRow)
         timerCard.addView(ringFrame)
-        timerCard.addView(primaryControls)
+        timerCard.addView(timerToggleBtn)
+        timerCard.addView(secondaryControls)
         timerCard.addView(breakTotalsText)
         timerCard.addView(saveControls)
+
+        // Compact floating Glass Pill + AOD Lock-Screen quick strip below Timer Hero Card
+        val overlayBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        timerPillBtn = UiHelpers.makeButton(
+            this,
+            "Glass Pill: Off",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_pill,
+            iconSizeDp = 15,
+        ) {
+            UiHelpers.hapticTick(timerPillBtn)
+            val active = db.getMeta(GlassPillOverlay.META_ENABLED) == "1" && GlassPillOverlay.canDrawOverlays(this)
+            onTogglePill(!active)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = UiHelpers.dp(this@MainActivity, 8)
+            }
+        }
+        val aodQuickBtn = UiHelpers.makeButton(
+            this,
+            "AOD Mode",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_aod,
+            iconSizeDp = 15,
+        ) {
+            onOpenAmbientMode()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        overlayBar.addView(timerPillBtn)
+        overlayBar.addView(aodQuickBtn)
 
         val topicsCard = UiHelpers.makeCard(this, padDp = 14)
         val topicsHdr = LinearLayout(this).apply {
@@ -744,7 +1067,14 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         val topicsTitle = UiHelpers.makeLabel(this, "Study Topics", sizeSp = 15f, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val addTopicBtn = UiHelpers.makeButton(this, "+ New Topic", R.drawable.bg_btn_secondary, compact = true) {
+        val addTopicBtn = UiHelpers.makeButton(
+            this,
+            "New Topic",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_add,
+            iconSizeDp = 15,
+        ) {
             Dialogs.showNewTopicDialog(this) { name, cat, colHex ->
                 val created = db.createTopic(name, cat, colHex)
                 selectTimerTarget(KIND_TOPIC, created.id)
@@ -760,9 +1090,10 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         topicsCard.addView(topicsListContainer)
 
         col.addView(targetCard)
-        col.addView(overlayBar)
         col.addView(UiHelpers.space(this, heightDp = 12))
         col.addView(timerCard)
+        col.addView(UiHelpers.space(this, heightDp = 10))
+        col.addView(overlayBar)
         col.addView(UiHelpers.space(this, heightDp = 12))
         col.addView(topicsCard)
         scroll.addView(col)
@@ -797,6 +1128,7 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         val svc = timerService ?: return
         try {
             val msg = svc.saveCurrent(markSolved = markSolved)
+            UiHelpers.hapticConfirm(timerSaveBtn)
             UiHelpers.toast(this, msg)
         } catch (e: Exception) {
             UiHelpers.toast(this, e.message ?: "Unable to save session")
@@ -819,22 +1151,31 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
     }
 
     private fun renderTimerSnapshot(snap: TimerSnapshot) {
-        val accentInt = parseHexColorOrDefault(snap.color, UiHelpers.c(this, R.color.accent))
-        if (snap.kind == KIND_PROBLEM) {
-            val col = ratingColorInt(snap.problemRating)
-            timerKindBadge.text = if (snap.problemRating > 0) "CF ${snap.problemRating}" else "CF PROBLEM"
-            timerKindBadge.setTextColor(col)
-            (timerKindBadge.background as? GradientDrawable)?.setColor(
-                Color.argb(40, Color.red(col), Color.green(col), Color.blue(col)),
-            )
-            timerSaveSolvedBtn.visibility = View.VISIBLE
-        } else {
-            timerKindBadge.text = "STUDY TOPIC"
-            timerKindBadge.setTextColor(accentInt)
-            (timerKindBadge.background as? GradientDrawable)?.setColor(
-                Color.argb(40, Color.red(accentInt), Color.green(accentInt), Color.blue(accentInt)),
-            )
-            timerSaveSolvedBtn.visibility = View.GONE
+        val rawAccent = parseHexColorOrDefault(snap.color, UiHelpers.c(this, R.color.accent))
+        val targetColor = if (snap.kind == KIND_PROBLEM) ratingColorInt(snap.problemRating) else rawAccent
+        val targetVisualKey = "${snap.kind}:${snap.problemRating}:$targetColor"
+        if (targetVisualKey != lastTimerVisualKey) {
+            lastTimerVisualKey = targetVisualKey
+            UiHelpers.unwrapGradient(targetAccentBar.background)?.setColor(targetColor)
+            if (snap.kind == KIND_PROBLEM) {
+                timerKindBadge.text = if (snap.problemRating > 0) "CF ${snap.problemRating}" else "CF PROBLEM"
+                timerKindBadge.setTextColor(targetColor)
+                UiHelpers.updatePillBg(
+                    timerKindBadge,
+                    Color.argb(40, Color.red(targetColor), Color.green(targetColor), Color.blue(targetColor)),
+                )
+                timerOpenCfBtn.visibility = View.VISIBLE
+                timerSaveSolvedBtn.visibility = View.VISIBLE
+            } else {
+                timerKindBadge.text = "STUDY TOPIC"
+                timerKindBadge.setTextColor(targetColor)
+                UiHelpers.updatePillBg(
+                    timerKindBadge,
+                    Color.argb(40, Color.red(targetColor), Color.green(targetColor), Color.blue(targetColor)),
+                )
+                timerOpenCfBtn.visibility = View.GONE
+                timerSaveSolvedBtn.visibility = View.GONE
+            }
         }
 
         timerTargetTitle.text = snap.title
@@ -849,25 +1190,40 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         styleModeChip(modeDownBtn, isDown)
         countdownPresetRow.visibility = if (isDown && !snap.onBreak) View.VISIBLE else View.GONE
         presetBtns.forEach { (mins, btn) -> UiHelpers.styleChip(this, btn, snap.limitMin == mins) }
-        UiHelpers.styleChip(this, customPresetBtn, !presetBtns.containsKey(snap.limitMin))
+        val isCustomLimit = !presetBtns.containsKey(snap.limitMin)
+        val customLabel = if (isCustomLimit) "${snap.limitMin}m" else "Custom"
+        if (customPresetBtn.text != customLabel) customPresetBtn.text = customLabel
+        UiHelpers.styleChip(this, customPresetBtn, isCustomLimit)
 
         timerClockText.text = snap.visibleClockText
         timerStateHint.text = when {
             snap.onBreak -> "ON BREAK"
             !snap.running && snap.totalMs > 0L -> "PAUSED"
-            snap.overtime -> "OVERTIME"
+            overtime -> "OVERTIME"
             snap.running && isDown -> "COUNTDOWN · ${snap.limitMin}m"
             snap.running -> "FOCUSING"
             else -> if (isDown) "${snap.limitMin}m COUNTDOWN" else "STOPWATCH"
         }
         timerStateHint.setTextColor(
-            UiHelpers.c(this, when {
-                snap.onBreak -> R.color.copper
-                overtime -> R.color.red
-                snap.running -> R.color.accent
-                else -> R.color.ink_muted
-            }),
+            UiHelpers.c(
+                this,
+                when {
+                    snap.onBreak -> R.color.copper
+                    overtime -> R.color.red
+                    snap.running -> R.color.accent
+                    else -> R.color.ink_muted
+                },
+            ),
         )
+        timerRingSubHint.text = when {
+            snap.onBreak -> "Break running"
+            snap.totalMs >= 30_000L -> {
+                val m = ((snap.totalMs + 29_999L) / 60_000L).toInt().coerceAtLeast(1)
+                "+${m}m ready"
+            }
+            snap.running -> "Tap ring to pause"
+            else -> "30s min to save"
+        }
 
         val ringFrac = if (snap.onBreak) {
             0f
@@ -878,24 +1234,99 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         } else {
             0f
         }
-        timerRing.setState(ringFrac, accentInt, overtime)
+        timerRing.setState(ringFrac, rawAccent, overtime, running = snap.running, onBreak = snap.onBreak)
 
-        timerToggleBtn.text = when {
-            snap.onBreak -> "End break"
-            snap.running -> "Pause"
-            snap.totalMs > 0L -> "Resume"
-            else -> "Start Focus"
+        val toggleVisualKey = when {
+            snap.onBreak -> "break"
+            snap.running -> "running"
+            snap.totalMs > 0L -> "paused"
+            else -> "ready"
         }
-        timerToggleBtn.setBackgroundResource(
-            if (snap.running) R.drawable.bg_btn_danger else R.drawable.bg_btn_primary,
-        )
+        if (toggleVisualKey != lastToggleVisualKey) {
+            lastToggleVisualKey = toggleVisualKey
+            when (toggleVisualKey) {
+                "break" -> {
+                    timerToggleBtn.setBackgroundResource(R.drawable.bg_btn_primary)
+                    timerToggleBtn.setTextColor(UiHelpers.c(this, R.color.ink))
+                    UiHelpers.setButtonContent(
+                        timerToggleBtn,
+                        "End Break",
+                        R.drawable.ic_check,
+                        iconSizeDp = 16,
+                        tintColor = UiHelpers.c(this, R.color.ink),
+                    )
+                }
+                "running" -> {
+                    timerToggleBtn.setBackgroundResource(R.drawable.bg_btn_amber)
+                    val amberText = 0xFFFDE68A.toInt()
+                    timerToggleBtn.setTextColor(amberText)
+                    UiHelpers.setButtonContent(
+                        timerToggleBtn,
+                        "Pause",
+                        R.drawable.ic_pause,
+                        iconSizeDp = 16,
+                        tintColor = amberText,
+                    )
+                }
+                "paused" -> {
+                    timerToggleBtn.setBackgroundResource(R.drawable.bg_btn_primary)
+                    timerToggleBtn.setTextColor(UiHelpers.c(this, R.color.ink))
+                    UiHelpers.setButtonContent(
+                        timerToggleBtn,
+                        "Resume",
+                        R.drawable.ic_play,
+                        iconSizeDp = 16,
+                        tintColor = UiHelpers.c(this, R.color.ink),
+                    )
+                }
+                else -> {
+                    timerToggleBtn.setBackgroundResource(R.drawable.bg_btn_primary)
+                    timerToggleBtn.setTextColor(UiHelpers.c(this, R.color.ink))
+                    UiHelpers.setButtonContent(
+                        timerToggleBtn,
+                        "Start Focus",
+                        R.drawable.ic_play,
+                        iconSizeDp = 16,
+                        tintColor = UiHelpers.c(this, R.color.ink),
+                    )
+                }
+            }
+        }
         takeBreakBtn.visibility = if (snap.onBreak) View.GONE else View.VISIBLE
         val count = snap.breaksToday.count
-        val breaks = if (count == 1) "1 break" else "$count breaks"
-        val breakSummary = "Today · $breaks · ${TimeFmt.formatClock(snap.breaksToday.durationMs)}"
-        if (breakTotalsText.text != breakSummary) breakTotalsText.text = breakSummary
+        if (count == 0 && !snap.onBreak) {
+            breakTotalsText.visibility = View.GONE
+        } else {
+            breakTotalsText.visibility = View.VISIBLE
+            val breaks = if (count == 1) "1 break" else "$count breaks"
+            val breakSummary = "Today · $breaks · ${TimeFmt.formatClock(snap.breaksToday.durationMs)}"
+            if (breakTotalsText.text != breakSummary) breakTotalsText.text = breakSummary
+        }
         timerResetBtn.alpha = if (snap.totalMs > 0L || snap.running || snap.onBreak) 1f else 0.55f
         timerSaveBtn.alpha = if (snap.totalMs >= 30_000L) 1f else 0.55f
+
+        navTimerLiveDot?.let { dot ->
+            val live = snap.running || snap.onBreak
+            dot.visibility = if (live) View.VISIBLE else View.GONE
+            if (live) {
+                val dotCol = UiHelpers.c(
+                    this,
+                    when {
+                        snap.onBreak -> R.color.copper
+                        overtime -> R.color.red
+                        else -> R.color.green
+                    },
+                )
+                (dot.background as? GradientDrawable)?.setColor(dotCol)
+            }
+        }
+        renderLiveTimerBanner(snap)
+        if (::problemAdapter.isInitialized) {
+            problemAdapter.setActiveTimerTarget(
+                if (snap.kind == KIND_PROBLEM) snap.key else "",
+                snap.running,
+            )
+        }
 
         val targetKey = "${snap.kind}:${snap.key}"
         if (targetKey != lastRenderedTargetKey) {
@@ -904,11 +1335,49 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         }
     }
 
+    private fun renderLiveTimerBanner(snap: TimerSnapshot) {
+        val show = (snap.running || snap.onBreak) && activeTab != Tab.TIMER
+        if (!show) {
+            liveTimerBanner.visibility = View.GONE
+            return
+        }
+        liveTimerBanner.visibility = View.VISIBLE
+        val stateKey = when {
+            snap.onBreak -> "break"
+            snap.overtime -> "overtime"
+            else -> "focus"
+        }
+        if (stateKey != lastLiveBannerVisualKey) {
+            lastLiveBannerVisualKey = stateKey
+            val (fill, stroke, dotCol) = when (stateKey) {
+                "break" -> Triple(Color.argb(34, 245, 158, 11), Color.argb(125, 245, 158, 11), UiHelpers.c(this, R.color.copper))
+                "overtime" -> Triple(Color.argb(34, 239, 68, 68), Color.argb(125, 239, 68, 68), UiHelpers.c(this, R.color.red))
+                else -> Triple(Color.argb(34, 34, 197, 94), Color.argb(125, 34, 197, 94), UiHelpers.c(this, R.color.green))
+            }
+            UiHelpers.unwrapGradient(liveTimerBanner.background)?.apply {
+                setColor(fill)
+                setStroke(UiHelpers.dp(this@MainActivity, 1), stroke)
+            }
+            (liveBannerDot.background as? GradientDrawable)?.setColor(dotCol)
+            liveBannerClock.setTextColor(dotCol)
+            liveBannerBtn.text = if (snap.onBreak) "End Break" else "Pause"
+        }
+        liveBannerTitle.text = if (snap.onBreak) "On Break · ${snap.title}" else snap.title
+        liveBannerClock.text = snap.visibleClockText
+    }
+
     private fun styleModeChip(v: TextView, selected: Boolean) {
+        val isModeDrawable = v.getTag(R.id.tag_drawable_state) == "mode"
+        if (isModeDrawable && v.getTag(R.id.tag_chip_selected) as? Boolean == selected) return
+        v.setTag(R.id.tag_chip_selected, selected)
         v.setTextColor(UiHelpers.c(this, if (selected) R.color.ink else R.color.ink_muted))
-        v.background = GradientDrawable().apply {
-            cornerRadius = UiHelpers.dp(this@MainActivity, 9).toFloat()
-            setColor(if (selected) UiHelpers.c(this@MainActivity, R.color.primary) else Color.TRANSPARENT)
+        val fill = if (selected) UiHelpers.c(this, R.color.primary) else Color.TRANSPARENT
+        val gd = if (isModeDrawable) UiHelpers.unwrapGradient(v.background) else null
+        if (gd != null) {
+            gd.setColor(fill)
+        } else {
+            v.setTag(R.id.tag_drawable_state, "mode")
+            v.background = UiHelpers.makeRippleBg(fill, UiHelpers.dp(this, 9).toFloat())
         }
     }
 
@@ -917,7 +1386,12 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         val topics = db.listStudyTopics()
         if (topics.isEmpty()) {
             topicsListContainer.addView(
-                UiHelpers.makeLabel(this, "No study topics yet. Tap + New Topic to add one.", colorRes = R.color.ink_muted),
+                UiHelpers.makeEmptyState(
+                    this,
+                    R.drawable.ic_nav_timer,
+                    "No study topics yet",
+                    "Tap New Topic to track algorithms, books, or systems study.",
+                ),
             )
             return
         }
@@ -926,21 +1400,24 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                val p = UiHelpers.dp(this@MainActivity, 11)
+                val p = UiHelpers.dp(this@MainActivity, 12)
                 setPadding(p, p, p, p)
+                isClickable = true
+                isFocusable = true
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 7) }
-                background = GradientDrawable().apply {
-                    cornerRadius = UiHelpers.dp(this@MainActivity, 10).toFloat()
-                    setColor(UiHelpers.c(this@MainActivity, R.color.surface2))
-                    setStroke(
-                        UiHelpers.dp(this@MainActivity, 1),
-                        UiHelpers.c(this@MainActivity, if (selected) R.color.accent else R.color.border),
-                    )
+                ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 8) }
+                background = UiHelpers.makeRippleBg(
+                    fillColor = UiHelpers.c(this@MainActivity, if (selected) R.color.surface_elevated else R.color.surface2),
+                    cornerRadiusPx = UiHelpers.dp(this@MainActivity, 12).toFloat(),
+                    strokeColor = UiHelpers.c(this@MainActivity, if (selected) R.color.accent else R.color.border),
+                    strokeWidthPx = UiHelpers.dp(this@MainActivity, if (selected) 2 else 1),
+                )
+                setOnClickListener {
+                    UiHelpers.hapticTick(this)
+                    selectTimerTarget(KIND_TOPIC, t.id)
                 }
-                setOnClickListener { selectTimerTarget(KIND_TOPIC, t.id) }
             }
             val dot = UiHelpers.makeDot(this, parseHexColorOrDefault(t.color), sizeDp = 10)
             val textCol = LinearLayout(this).apply {
@@ -952,6 +1429,28 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             }
             textCol.addView(UiHelpers.makeLabel(this, t.name, sizeSp = 14f, bold = true))
             textCol.addView(UiHelpers.makeLabel(this, t.category, sizeSp = 11.5f, colorRes = R.color.ink_muted))
+            if (selected) {
+                val activePill = UiHelpers.makePill(
+                    this,
+                    "Active",
+                    Color.argb(40, 56, 189, 248),
+                    UiHelpers.c(this, R.color.accent),
+                    hPadDp = 7,
+                    vPadDp = 2,
+                ).apply {
+                    textSize = 10f
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 6) }
+                }
+                row.addView(dot)
+                row.addView(textCol)
+                row.addView(activePill)
+            } else {
+                row.addView(dot)
+                row.addView(textCol)
+            }
             val timePill = UiHelpers.makeLabel(
                 this,
                 TimeFmt.formatDuration(t.totalMinutes),
@@ -965,7 +1464,15 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 8) }
             }
-            val editBtn = UiHelpers.makeButton(this, "✎", R.drawable.bg_btn_secondary, compact = true) {
+            val editBtn = UiHelpers.makeIconButton(
+                this,
+                R.drawable.ic_edit,
+                "Edit ${t.name}",
+                bgRes = R.drawable.bg_btn_secondary,
+                iconSizeDp = 16,
+                tintColorRes = R.color.ink_secondary,
+                sizeDp = 34,
+            ) {
                 Dialogs.showEditTopicDialog(
                     context = this,
                     topic = t,
@@ -985,8 +1492,6 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                     },
                 )
             }
-            row.addView(dot)
-            row.addView(textCol)
             row.addView(timePill)
             row.addView(editBtn)
             topicsListContainer.addView(row)
@@ -997,6 +1502,21 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
     // Today Tab
     // -------------------------------------------------------------------------
 
+    private fun makeKpiHeader(dotColorRes: Int, title: String): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(UiHelpers.makeDot(this@MainActivity, UiHelpers.c(this@MainActivity, dotColorRes), sizeDp = 7))
+        addView(
+            UiHelpers.makeLabel(this@MainActivity, title, sizeSp = 10.5f, colorRes = R.color.ink_muted, bold = true).apply {
+                letterSpacing = 0.04f
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = UiHelpers.dp(this@MainActivity, 6) }
+            },
+        )
+    }
+
     private fun buildTodayTab(): View {
         val scroll = ScrollView(this)
         val col = LinearLayout(this).apply {
@@ -1006,14 +1526,20 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         }
 
         // KPI Row 1: Studied Today & Problems Solved
-        val kpiRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val kpiRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+        }
         val studiedCard = UiHelpers.makeCard(this, padDp = 14).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                 marginEnd = UiHelpers.dp(this@MainActivity, 6)
             }
         }
         todayStudiedVal = UiHelpers.makeLabel(this, "0m", sizeSp = 21f, bold = true, tabular = true)
-        todayGoalSub = UiHelpers.makeLabel(this, "Goal 2h", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true)
+        todayGoalSub = UiHelpers.makeLabel(this, "Goal 2h", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
         todayGoalTrack = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 1f
@@ -1033,19 +1559,22 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             }
         }
         todayGoalTrack.addView(todayGoalFill)
-        studiedCard.addView(UiHelpers.makeLabel(this, "STUDIED TODAY", sizeSp = 10.5f, colorRes = R.color.ink_muted, bold = true))
+        studiedCard.addView(makeKpiHeader(R.color.green, "STUDIED TODAY"))
         studiedCard.addView(UiHelpers.space(this, heightDp = 4))
         studiedCard.addView(todayStudiedVal)
         studiedCard.addView(todayGoalSub)
         studiedCard.addView(todayGoalTrack)
 
         val solvedCard = UiHelpers.makeCard(this, padDp = 14).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                 marginStart = UiHelpers.dp(this@MainActivity, 6)
             }
         }
         todaySolvedVal = UiHelpers.makeLabel(this, "0 / 2", sizeSp = 21f, bold = true, tabular = true)
-        todaySolvedSub = UiHelpers.makeLabel(this, "0 / 10 this week", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true)
+        todaySolvedSub = UiHelpers.makeLabel(this, "0 / 10 this week", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
         todaySolvedTrack = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 1f
@@ -1065,7 +1594,7 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             }
         }
         todaySolvedTrack.addView(todaySolvedFill)
-        solvedCard.addView(UiHelpers.makeLabel(this, "PROBLEMS SOLVED", sizeSp = 10.5f, colorRes = R.color.ink_muted, bold = true))
+        solvedCard.addView(makeKpiHeader(R.color.copper, "PROBLEMS SOLVED"))
         solvedCard.addView(UiHelpers.space(this, heightDp = 4))
         solvedCard.addView(todaySolvedVal)
         solvedCard.addView(todaySolvedSub)
@@ -1077,30 +1606,39 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         // KPI Row 2: Streaks & Queue health
         val kpiRow2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = UiHelpers.dp(this@MainActivity, 10) }
         }
-        val studyStreakCard = UiHelpers.makeCard(this, padDp = 12).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        val studyStreakCard = UiHelpers.makeCard(this, padDp = 14).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                 marginEnd = UiHelpers.dp(this@MainActivity, 6)
             }
         }
-        todayStudyStreakVal = UiHelpers.makeLabel(this, "0d", sizeSp = 18f, bold = true, tabular = true)
-        todayStudyStreakSub = UiHelpers.makeLabel(this, "Best 0d", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true)
-        studyStreakCard.addView(UiHelpers.makeLabel(this, "STUDY STREAK", sizeSp = 10.5f, colorRes = R.color.ink_muted, bold = true))
+        todayStudyStreakVal = UiHelpers.makeLabel(this, "0d", sizeSp = 19f, bold = true, tabular = true)
+        todayStudyStreakSub = UiHelpers.makeLabel(this, "Best 0d", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        studyStreakCard.addView(makeKpiHeader(R.color.accent, "STUDY STREAK"))
+        studyStreakCard.addView(UiHelpers.space(this, heightDp = 4))
         studyStreakCard.addView(todayStudyStreakVal)
         studyStreakCard.addView(todayStudyStreakSub)
 
-        val solveStreakCard = UiHelpers.makeCard(this, padDp = 12).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        val solveStreakCard = UiHelpers.makeCard(this, padDp = 14).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                 marginStart = UiHelpers.dp(this@MainActivity, 6)
             }
         }
-        todaySolveStreakVal = UiHelpers.makeLabel(this, "0d", sizeSp = 18f, bold = true, tabular = true)
-        todaySolveStreakSub = UiHelpers.makeLabel(this, "0 pending", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true)
-        solveStreakCard.addView(UiHelpers.makeLabel(this, "SOLVE STREAK", sizeSp = 10.5f, colorRes = R.color.ink_muted, bold = true))
+        todaySolveStreakVal = UiHelpers.makeLabel(this, "0d", sizeSp = 19f, bold = true, tabular = true)
+        todaySolveStreakSub = UiHelpers.makeLabel(this, "0 pending", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        solveStreakCard.addView(makeKpiHeader(R.color.copper, "SOLVE STREAK"))
+        solveStreakCard.addView(UiHelpers.space(this, heightDp = 4))
         solveStreakCard.addView(todaySolveStreakVal)
         solveStreakCard.addView(todaySolveStreakSub)
 
@@ -1116,7 +1654,14 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         val bTitle = UiHelpers.makeLabel(this, "Today's Breakdown", sizeSp = 15f, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val logStudyBtn = UiHelpers.makeButton(this, "+ Log Study", R.drawable.bg_btn_primary, compact = true) {
+        val logStudyBtn = UiHelpers.makeButton(
+            this,
+            "Log Study",
+            R.drawable.bg_btn_primary,
+            compact = true,
+            iconRes = R.drawable.ic_add,
+            iconSizeDp = 15,
+        ) {
             Dialogs.showLogStudyDialog(
                 this,
                 db.listStudyTopics(),
@@ -1161,14 +1706,49 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         chartHdr.addView(UiHelpers.makeDot(this, UiHelpers.c(this, R.color.accent), sizeDp = 8))
         chartHdr.addView(UiHelpers.makeLabel(this, " Study", sizeSp = 11f, colorRes = R.color.ink_secondary))
 
+        sevenDayDetailText = UiHelpers.makeLabel(
+            this,
+            "Tap any bar for details",
+            sizeSp = 11.5f,
+            colorRes = R.color.ink_muted,
+            tabular = true,
+        ).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 4) }
+        }
+
         sevenDayChart = SevenDayChartView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                UiHelpers.dp(this@MainActivity, 168),
+                UiHelpers.dp(this@MainActivity, 174),
             )
+            onDaySelected = { day ->
+                UiHelpers.hapticTick(this)
+                if (day == null) {
+                    sevenDayDetailText.text = "Tap any bar for details"
+                    sevenDayDetailText.setTextColor(UiHelpers.c(this@MainActivity, R.color.ink_muted))
+                } else {
+                    val parts = buildString {
+                        append("${day.label} · ${TimeFmt.formatDuration(day.totalMinutes)}")
+                        if (day.totalMinutes > 0) {
+                            append(" (CF ${TimeFmt.formatDuration(day.cfMinutes)} · Study ${TimeFmt.formatDuration(day.customMinutes)})")
+                        }
+                        if (day.solvedCount > 0) {
+                            append(" · ${day.solvedCount} solved")
+                        }
+                    }
+                    sevenDayDetailText.text = parts
+                    sevenDayDetailText.setTextColor(UiHelpers.c(this@MainActivity, R.color.ink_secondary))
+                }
+            }
         }
         chartCard.addView(chartHdr)
-        chartCard.addView(UiHelpers.space(this, heightDp = 8))
+        chartCard.addView(sevenDayDetailText)
+        chartCard.addView(UiHelpers.space(this, heightDp = 6))
         chartCard.addView(sevenDayChart)
 
         // Recent Sessions card
@@ -1196,14 +1776,22 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         val goalMin = stats.goalStudyMin.coerceAtLeast(15)
         val studyPct = ((stats.studiedTodayMin.toFloat() / goalMin.toFloat()) * 100f).toInt().coerceIn(0, 999)
         todayGoalSub.text = "Goal ${TimeFmt.formatDuration(goalMin)} ($studyPct%)"
+        todayGoalSub.setTextColor(
+            UiHelpers.c(this, if (stats.studiedTodayMin >= goalMin) R.color.green else R.color.ink_secondary),
+        )
+        val studyRatio = stats.studiedTodayMin.toFloat() / goalMin.toFloat()
         (todayGoalFill.layoutParams as LinearLayout.LayoutParams).weight =
-            (stats.studiedTodayMin.toFloat() / goalMin.toFloat()).coerceIn(0f, 1f)
+            if (studyRatio > 0f) studyRatio.coerceIn(0.03f, 1f) else 0f
         todayGoalFill.requestLayout()
 
         todaySolvedVal.text = "${stats.solvedToday} / ${stats.goalDay}"
         todaySolvedSub.text = "${stats.solvedWeek} / ${stats.goalWeek} this week"
+        todaySolvedSub.setTextColor(
+            UiHelpers.c(this, if (stats.solvedToday >= stats.goalDay) R.color.green else R.color.ink_secondary),
+        )
+        val solvedRatio = stats.solvedToday.toFloat() / stats.goalDay.coerceAtLeast(1).toFloat()
         (todaySolvedFill.layoutParams as LinearLayout.LayoutParams).weight =
-            (stats.solvedToday.toFloat() / stats.goalDay.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            if (solvedRatio > 0f) solvedRatio.coerceIn(0.03f, 1f) else 0f
         todaySolvedFill.requestLayout()
 
         todayStudyStreakVal.text = "${stats.studyStreak}d"
@@ -1212,10 +1800,17 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         val dueSummary = stats.dueTodayCount + stats.overdueCount
         todaySolveStreakSub.text = "${stats.pendingCount} pending · $dueSummary due"
 
+        updateQueueDueBadge(dueSummary, stats.overdueCount)
+
         breakdownContainer.removeAllViews()
         if (stats.todayBreakdown.isEmpty()) {
             breakdownContainer.addView(
-                UiHelpers.makeLabel(this, "No study sessions logged today.", colorRes = R.color.ink_muted),
+                UiHelpers.makeEmptyState(
+                    this,
+                    R.drawable.ic_nav_today,
+                    "No study logged today",
+                    "Start a focus timer or tap Log Study to record progress.",
+                ),
             )
         } else {
             val maxMin = stats.todayBreakdown.maxOfOrNull { it.minutes }?.coerceAtLeast(1) ?: 1
@@ -1225,7 +1820,7 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 9) }
+                    ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 10) }
                 }
                 val top = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -1253,8 +1848,8 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                     weightSum = 1f
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        UiHelpers.dp(this@MainActivity, 5),
-                    ).apply { topMargin = UiHelpers.dp(this@MainActivity, 4) }
+                        UiHelpers.dp(this@MainActivity, 6),
+                    ).apply { topMargin = UiHelpers.dp(this@MainActivity, 5) }
                     background = GradientDrawable().apply {
                         cornerRadius = UiHelpers.dp(this@MainActivity, 99).toFloat()
                         setColor(UiHelpers.c(this@MainActivity, R.color.surface2))
@@ -1275,66 +1870,109 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             }
         }
 
-        sevenDayChart.setDays(stats.last7Days)
+        sevenDayChart.setData(stats.last7Days, stats.goalStudyMin)
+        sevenDayDetailText.text = "Tap any bar for details"
+        sevenDayDetailText.setTextColor(UiHelpers.c(this, R.color.ink_muted))
 
         sessionsContainer.removeAllViews()
         if (stats.recentSessions.isEmpty()) {
             sessionsContainer.addView(
-                UiHelpers.makeLabel(this, "Logged sessions will appear here.", colorRes = R.color.ink_muted),
+                UiHelpers.makeEmptyState(
+                    this,
+                    R.drawable.ic_nav_queue,
+                    "No recent sessions",
+                    "Saved focus timers and manual study logs will appear here.",
+                ),
             )
         } else {
             stats.recentSessions.forEach { s ->
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    val p = UiHelpers.dp(this@MainActivity, 10)
+                    val p = UiHelpers.dp(this@MainActivity, 11)
                     setPadding(p, p, p, p)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 7) }
+                    ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 8) }
                     setBackgroundResource(R.drawable.bg_surface2)
                 }
                 val dot = UiHelpers.makeDot(this, parseHexColorOrDefault(s.color), sizeDp = 9)
                 val info = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginStart = UiHelpers.dp(this@MainActivity, 9)
+                        marginStart = UiHelpers.dp(this@MainActivity, 10)
                         marginEnd = UiHelpers.dp(this@MainActivity, 8)
                     }
                 }
-                info.addView(UiHelpers.makeLabel(this, s.title, sizeSp = 13.5f, bold = true))
-                val sub = "${s.studyDate} · ${s.category}" + if (s.notes.isNotEmpty()) " · ${s.notes}" else ""
-                info.addView(UiHelpers.makeLabel(this, sub, sizeSp = 11.5f, colorRes = R.color.ink_muted))
+                info.addView(
+                    UiHelpers.makeLabel(this, s.title, sizeSp = 13.5f, bold = true).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                )
+                val relDate = TimeFmt.formatRelativeDate(s.studyDate)
+                info.addView(
+                    UiHelpers.makeLabel(
+                        this,
+                        "$relDate · ${s.category}",
+                        sizeSp = 11.5f,
+                        colorRes = R.color.ink_muted,
+                    ),
+                )
+                if (s.notes.isNotEmpty()) {
+                    info.addView(
+                        UiHelpers.makeLabel(this, s.notes, sizeSp = 11.5f, colorRes = R.color.ink_secondary).apply {
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 2) }
+                        },
+                    )
+                }
 
-                val dur = UiHelpers.makeLabel(
+                val dur = UiHelpers.makePill(
                     this,
                     TimeFmt.formatDuration(s.minutes),
-                    sizeSp = 12.5f,
-                    colorRes = R.color.accent,
-                    bold = true,
-                    tabular = true,
+                    Color.argb(34, 56, 189, 248),
+                    UiHelpers.c(this, R.color.accent),
+                    hPadDp = 8,
+                    vPadDp = 3,
                 ).apply {
+                    fontFeatureSettings = "tnum"
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                     ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 8) }
                 }
+
                 val confirming = pendingDeleteSessionId == s.clientId
-                val delBtn = UiHelpers.makeButton(
-                    this,
-                    if (confirming) "Confirm?" else "✕",
-                    if (confirming) R.drawable.bg_btn_danger else R.drawable.bg_btn_secondary,
-                    compact = true,
-                ) {
-                    if (pendingDeleteSessionId == s.clientId) {
+                val delView: View = if (confirming) {
+                    UiHelpers.makeButton(this, "Confirm", R.drawable.bg_btn_danger, compact = true) {
                         mainHandler.removeCallbacks(clearDeleteConfirm)
                         pendingDeleteSessionId = null
                         db.deleteStudySession(s.clientId)
                         refreshAllDataViews()
                         timerService?.reloadFromDb()
                         syncCoordinator.notifyLocalChange(fast = false)
-                    } else {
+                    }.apply {
+                        minimumHeight = UiHelpers.dp(this@MainActivity, 32)
+                        setPadding(UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 5), UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 5))
+                        textSize = 11.5f
+                    }
+                } else {
+                    UiHelpers.makeIconButton(
+                        this,
+                        R.drawable.ic_close,
+                        "Delete session",
+                        bgRes = R.drawable.bg_btn_secondary,
+                        iconSizeDp = 15,
+                        tintColorRes = R.color.ink_muted,
+                        sizeDp = 32,
+                    ) {
+                        UiHelpers.hapticTick(sessionsContainer)
                         pendingDeleteSessionId = s.clientId
                         mainHandler.removeCallbacks(clearDeleteConfirm)
                         mainHandler.postDelayed(clearDeleteConfirm, 3000L)
@@ -1344,10 +1982,23 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                 row.addView(dot)
                 row.addView(info)
                 row.addView(dur)
-                row.addView(delBtn)
+                row.addView(delView)
                 sessionsContainer.addView(row)
             }
         }
+    }
+
+    private fun updateQueueDueBadge(dueCount: Int, overdueCount: Int) {
+        val badge = navQueueDueBadge ?: return
+        if (dueCount <= 0) {
+            badge.visibility = View.GONE
+            return
+        }
+        badge.visibility = View.VISIBLE
+        badge.text = if (dueCount > 99) "99+" else "$dueCount"
+        (badge.background as? GradientDrawable)?.setColor(
+            UiHelpers.c(this, if (overdueCount > 0) R.color.red else R.color.copper),
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -1358,7 +2009,7 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = UiHelpers.dp(this@MainActivity, 14)
-            setPadding(p, p, p, UiHelpers.dp(this@MainActivity, 8))
+            setPadding(p, p, p, 0)
         }
 
         // Quick CF setup banner shown when no handle is configured
@@ -1381,7 +2032,14 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         queueQuickHandleInput.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply {
             marginEnd = UiHelpers.dp(this@MainActivity, 8)
         }
-        val fetchBtn = UiHelpers.makeButton(this, "Fetch Problems", R.drawable.bg_btn_primary, compact = true) {
+        val fetchBtn = UiHelpers.makeButton(
+            this,
+            "Fetch",
+            R.drawable.bg_btn_primary,
+            compact = true,
+            iconRes = R.drawable.ic_sync,
+            iconSizeDp = 14,
+        ) {
             val h = queueQuickHandleInput.text.toString().trim()
             if (h.isEmpty()) {
                 UiHelpers.toast(this, "Enter your Codeforces handle")
@@ -1391,7 +2049,7 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                 syncCoordinator.notifyLocalChange(fast = false)
                 onSyncCodeforcesNow()
             }
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f) }
         quickFetchRow.addView(queueQuickHandleInput)
         quickFetchRow.addView(fetchBtn)
         queueQuickSetupCard.addView(UiHelpers.makeLabel(this, "Standalone Codeforces Setup", sizeSp = 14f, bold = true))
@@ -1405,7 +2063,7 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         )
         queueQuickSetupCard.addView(quickFetchRow)
 
-        // Action row: Sync CF, + Add, Replan
+        // Action row: Sync CF, Add, Replan
         val actionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -1413,7 +2071,14 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = UiHelpers.dp(this@MainActivity, 10) }
         }
-        queueSyncCfBtn = UiHelpers.makeButton(this, "↻ Sync CF", R.drawable.bg_btn_primary, compact = true) {
+        queueSyncCfBtn = UiHelpers.makeButton(
+            this,
+            "Sync CF",
+            R.drawable.bg_btn_primary,
+            compact = true,
+            iconRes = R.drawable.ic_sync,
+            iconSizeDp = 15,
+        ) {
             if (db.getSettings().handle.isBlank()) {
                 selectTab(Tab.SETTINGS)
                 UiHelpers.toast(this, "Set your Codeforces handle first")
@@ -1425,7 +2090,14 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                 marginEnd = UiHelpers.dp(this@MainActivity, 7)
             }
         }
-        val addProbBtn = UiHelpers.makeButton(this, "+ Add", R.drawable.bg_btn_secondary, compact = true) {
+        val addProbBtn = UiHelpers.makeButton(
+            this,
+            "Add",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_add,
+            iconSizeDp = 15,
+        ) {
             Dialogs.showAddProblemDialog(this) { raw, deadline, notes ->
                 lifecycleScope.launch {
                     val res = runCatching { cfSync.addProblemByInput(raw, notes, deadline) }
@@ -1444,35 +2116,96 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                 marginEnd = UiHelpers.dp(this@MainActivity, 7)
             }
         }
-        val replanBtn = UiHelpers.makeButton(this, "Replan", R.drawable.bg_btn_secondary, compact = true) {
+        val replanBtn = UiHelpers.makeButton(
+            this,
+            "Replan",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_calendar,
+            iconSizeDp = 14,
+        ) {
             onReplanDeadlines(ProblemPlanner.ScheduleMode.ALL)
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f)
         }
         actionsRow.addView(queueSyncCfBtn)
         actionsRow.addView(addProbBtn)
         actionsRow.addView(replanBtn)
 
-        val searchInput = UiHelpers.makeInput(this, "Search key, problem, contest...")
+        // Search input box with icon + clear button
+        val searchBoxDrawable = GradientDrawable().apply {
+            cornerRadius = UiHelpers.dp(this@MainActivity, 11).toFloat()
+            setColor(UiHelpers.c(this@MainActivity, R.color.surface2))
+            setStroke(UiHelpers.dp(this@MainActivity, 1), UiHelpers.c(this@MainActivity, R.color.border))
+        }
+        queueSearchBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = searchBoxDrawable
+            setPadding(UiHelpers.dp(this@MainActivity, 11), 0, UiHelpers.dp(this@MainActivity, 6), 0)
+            minimumHeight = UiHelpers.dp(this@MainActivity, 44)
+        }
+        val searchIcon = UiHelpers.makeIcon(
+            this,
+            R.drawable.ic_search,
+            sizeDp = 18,
+            tintColor = UiHelpers.c(this, R.color.ink_muted),
+        )
+        val searchInput = EditText(this).apply {
+            hint = "Search key, problem, contest..."
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            textSize = 14f
+            setTextColor(UiHelpers.c(this@MainActivity, R.color.ink))
+            setHintTextColor(UiHelpers.c(this@MainActivity, R.color.ink_muted))
+            background = null
+            setPadding(UiHelpers.dp(this@MainActivity, 8), UiHelpers.dp(this@MainActivity, 10), UiHelpers.dp(this@MainActivity, 6), UiHelpers.dp(this@MainActivity, 10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnFocusChangeListener { _, hasFocus ->
+                searchBoxDrawable.setStroke(
+                    UiHelpers.dp(this@MainActivity, if (hasFocus) 2 else 1),
+                    UiHelpers.c(this@MainActivity, if (hasFocus) R.color.accent else R.color.border),
+                )
+            }
+        }
+        queueSearchClearBtn = UiHelpers.makeIconButton(
+            this,
+            R.drawable.ic_close,
+            "Clear search",
+            bgRes = R.drawable.bg_btn_secondary,
+            iconSizeDp = 14,
+            tintColorRes = R.color.ink_muted,
+            sizeDp = 28,
+        ) {
+            searchInput.setText("")
+        }.apply {
+            visibility = View.GONE
+        }
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
                 queueQuery = s?.toString()?.trim().orEmpty()
+                queueSearchClearBtn.visibility = if (queueQuery.isNotEmpty()) View.VISIBLE else View.GONE
                 refreshQueueList()
             }
         })
+        queueSearchBox.addView(searchIcon)
+        queueSearchBox.addView(searchInput)
+        queueSearchBox.addView(queueSearchClearBtn)
 
-        val filterRow = LinearLayout(this).apply {
+        // Scrollable filter chips row
+        val filterChipsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+        }
+        val filterScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = UiHelpers.dp(this@MainActivity, 10)
-                bottomMargin = UiHelpers.dp(this@MainActivity, 10)
-            }
+            ).apply { topMargin = UiHelpers.dp(this@MainActivity, 10) }
+            addView(filterChipsRow)
         }
         listOf(
             QueueFilter.PENDING to "Pending",
@@ -1481,30 +2214,41 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             QueueFilter.ALL to "All",
         ).forEach { (flt, title) ->
             val btn = UiHelpers.makeButton(this, title, R.drawable.bg_btn_secondary, compact = true) {
+                UiHelpers.hapticTick(filterChipsRow)
                 queueFilter = flt
                 refreshQueueList()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 5) }
+                ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 6) }
             }
             queueFilterBtns[flt] = btn
-            filterRow.addView(btn)
+            filterChipsRow.addView(btn)
         }
-        val spacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
-        queueCountBadge = UiHelpers.makeLabel(this, "0", sizeSp = 11.5f, colorRes = R.color.ink_secondary, tabular = true).apply {
+
+        // Meta count + Sort bar
+        val metaSortBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginEnd = UiHelpers.dp(this@MainActivity, 6) }
+            ).apply {
+                topMargin = UiHelpers.dp(this@MainActivity, 8)
+                bottomMargin = UiHelpers.dp(this@MainActivity, 8)
+            }
         }
-        queueSortBtn = UiHelpers.makeButton(this, "Sort ▾", R.drawable.bg_btn_secondary, compact = true) {
+        queueCountBadge = UiHelpers.makeLabel(this, "0 problems", sizeSp = 12f, colorRes = R.color.ink_secondary, tabular = true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        queueSortBtn = UiHelpers.makeButton(this, sortLabel(queueSort), R.drawable.bg_btn_secondary, compact = true) {
             showSortPopup()
+        }.apply {
+            UiHelpers.setTrailingIcon(this, R.drawable.ic_chevron_down, sizeDp = 16, tintColor = UiHelpers.c(this@MainActivity, R.color.ink_secondary), padDp = 4)
         }
-        filterRow.addView(spacer)
-        filterRow.addView(queueCountBadge)
-        filterRow.addView(queueSortBtn)
+        metaSortBar.addView(queueCountBadge)
+        metaSortBar.addView(queueSortBtn)
 
         problemAdapter = ProblemAdapter(
             onOpenDetail = { p -> openProblemDetail(p) },
@@ -1517,25 +2261,26 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         queueRecycler = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = problemAdapter
+            clipToPadding = false
+            setPadding(0, 0, 0, UiHelpers.dp(this@MainActivity, 16))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        queueEmptyText = UiHelpers.makeLabel(
+        queueEmptyContainer = UiHelpers.makeEmptyState(
             this,
-            "No Codeforces problems match this filter.\nTap ↻ Sync CF or + Add, or connect Google Drive in Settings.",
-            sizeSp = 13f,
-            colorRes = R.color.ink_muted,
+            R.drawable.ic_nav_queue,
+            "No matching problems",
+            "Tap Sync CF or Add, or connect Google Drive in Settings.",
         ).apply {
-            gravity = Gravity.CENTER
             visibility = View.GONE
-            val pad = UiHelpers.dp(this@MainActivity, 24)
-            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
         root.addView(queueQuickSetupCard)
         root.addView(actionsRow)
-        root.addView(searchInput)
-        root.addView(filterRow)
-        root.addView(queueEmptyText)
+        root.addView(queueSearchBox)
+        root.addView(filterScroll)
+        root.addView(metaSortBar)
+        root.addView(queueEmptyContainer)
         root.addView(queueRecycler)
         return root
     }
@@ -1566,7 +2311,10 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
     private fun showStatusPopup(problem: Problem, anchor: View) {
         val menu = PopupMenu(this, anchor)
         val statuses = listOf(STATUS_TODO, STATUS_DOING, STATUS_SOLVED, STATUS_SKIPPED)
-        statuses.forEachIndexed { i, s -> menu.menu.add(0, i, i, s) }
+        statuses.forEachIndexed { i, s ->
+            val title = if (s == problem.status) "✓ $s" else s
+            menu.menu.add(0, i, i, title)
+        }
         menu.setOnMenuItemClickListener { item ->
             db.updateProblemStatus(problem.key, statuses[item.itemId])
             refreshQueueList()
@@ -1575,6 +2323,14 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             true
         }
         menu.show()
+    }
+
+    private fun sortLabel(sort: String): String = when (sort) {
+        SORT_DEADLINE -> "Deadline"
+        SORT_RATING_ASC -> "Rating ↑"
+        SORT_RATING_DESC -> "Rating ↓"
+        SORT_NEWEST -> "Newest"
+        else -> "Priority"
     }
 
     private fun showSortPopup() {
@@ -1586,7 +2342,9 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
             SORT_NEWEST to "Newest Contest",
         )
         val menu = PopupMenu(this, queueSortBtn)
-        opts.forEachIndexed { i, (_, label) -> menu.menu.add(0, i, i, label) }
+        opts.forEachIndexed { i, (key, label) ->
+            menu.menu.add(0, i, i, if (key == queueSort) "✓ $label" else label)
+        }
         menu.setOnMenuItemClickListener { item ->
             queueSort = opts[item.itemId].first
             refreshQueueList()
@@ -1599,11 +2357,43 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         val cfg = db.getSettings()
         queueQuickSetupCard.visibility = if (cfg.handle.isBlank()) View.VISIBLE else View.GONE
         queueSyncCfBtn.isEnabled = !cfSyncBusy
-        queueSyncCfBtn.text = if (cfSyncBusy) "Syncing…" else "↻ Sync CF"
-        queueFilterBtns.forEach { (flt, btn) -> UiHelpers.styleChip(this, btn, flt == queueFilter) }
+        UiHelpers.setButtonContent(
+            queueSyncCfBtn,
+            if (cfSyncBusy) "Syncing…" else "Sync CF",
+            R.drawable.ic_sync,
+            iconSizeDp = 15,
+            tintColor = UiHelpers.c(this, R.color.ink),
+        )
 
         val all = db.listProblems(queueSort)
         val todayStr = LocalDate.now().toString()
+        val pendingCount = all.count { it.status == STATUS_TODO || it.status == STATUS_DOING }
+        val dueCount = all.count {
+            (it.status == STATUS_TODO || it.status == STATUS_DOING) &&
+                it.deadline.isNotEmpty() && it.deadline <= todayStr
+        }
+        val overdueCount = all.count {
+            (it.status == STATUS_TODO || it.status == STATUS_DOING) &&
+                it.deadline.isNotEmpty() && it.deadline < todayStr
+        }
+        val solvedCount = all.count { it.status == STATUS_SOLVED }
+        updateQueueDueBadge(dueCount, overdueCount)
+
+        queueFilterBtns[QueueFilter.PENDING]?.text = "Pending · $pendingCount"
+        queueFilterBtns[QueueFilter.DUE]?.text = "Due · $dueCount"
+        queueFilterBtns[QueueFilter.SOLVED]?.text = "Solved · $solvedCount"
+        queueFilterBtns[QueueFilter.ALL]?.text = "All · ${all.size}"
+        queueFilterBtns.forEach { (flt, btn) -> UiHelpers.styleChip(this, btn, flt == queueFilter) }
+
+        queueSortBtn.text = sortLabel(queueSort)
+        UiHelpers.setTrailingIcon(
+            queueSortBtn,
+            R.drawable.ic_chevron_down,
+            sizeDp = 16,
+            tintColor = UiHelpers.c(this, R.color.ink_secondary),
+            padDp = 4,
+        )
+
         val q = queueQuery.lowercase()
         val filtered = all.filter { p ->
             val isPending = p.status == STATUS_TODO || p.status == STATUS_DOING
@@ -1620,10 +2410,15 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
                 p.contestName.lowercase().contains(q)
             matchesTab && matchesQuery
         }
+        problemAdapter.setActiveTimerTarget(
+            if (latestTimer.kind == KIND_PROBLEM) latestTimer.key else "",
+            latestTimer.running,
+        )
         problemAdapter.submitList(filtered)
-        queueCountBadge.text = "${filtered.size}"
+        val unit = if (filtered.size == 1) "problem" else "problems"
+        queueCountBadge.text = if (q.isNotEmpty()) "${filtered.size} matching" else "${filtered.size} $unit"
         val isEmpty = filtered.isEmpty()
-        queueEmptyText.visibility = if (isEmpty) View.VISIBLE else View.GONE
+        queueEmptyContainer.visibility = if (isEmpty) View.VISIBLE else View.GONE
         queueRecycler.visibility = if (isEmpty) View.GONE else View.VISIBLE
     }
 
@@ -1823,8 +2618,14 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
 
     private fun refreshTimerPillButton() {
         val active = db.getMeta(GlassPillOverlay.META_ENABLED) == "1" && GlassPillOverlay.canDrawOverlays(this)
-        timerPillBtn.text = if (active) "Glass Pill: On" else "Glass Pill: Off"
         UiHelpers.styleChip(this, timerPillBtn, active)
+        UiHelpers.setButtonContent(
+            timerPillBtn,
+            if (active) "Glass Pill: On" else "Glass Pill: Off",
+            R.drawable.ic_pill,
+            iconSizeDp = 15,
+            tintColor = UiHelpers.c(this, if (active) R.color.ink else R.color.ink_secondary),
+        )
     }
 
     override fun onExportJson() = exportJsonLauncher.launch("copperlit-backup-${TimeFmt.todayLocalIso()}.json")
@@ -1851,7 +2652,9 @@ class MainActivity : AppCompatActivity(), SettingsTabView.Callbacks {
         val fg = UiHelpers.c(this, colorRes)
         headerSyncBadge.text = label
         headerSyncBadge.setTextColor(fg)
-        (headerSyncBadge.background as? GradientDrawable)?.setColor(
+        (headerSyncDot.background as? GradientDrawable)?.setColor(fg)
+        UiHelpers.updatePillBg(
+            headerSyncPill,
             Color.argb(38, Color.red(fg), Color.green(fg), Color.blue(fg)),
         )
     }

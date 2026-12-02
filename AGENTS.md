@@ -32,6 +32,10 @@ The primary target is **`desktop/`** (Go 1.26+, Wails v2, SQLite, Preact, and Vi
 
 Run `make test-cross` from the repository root for desktop and mobile checks. Run `make test-pwa` when working only on the phone app. Build and release commands are in the [development guide](guides/development.md).
 
+**Mandatory Post-Update Build & Install Rules:**
+- **Android updates**: Every time `android/` is updated, always run `make build-android-release` to build the release APK (`android/app/build/outputs/apk/release/app-release.apk`).
+- **Desktop updates**: Every time `desktop/` is updated, always install the updated desktop app on this PC by running `make install` (`./install.sh --from-source`). If a local `copperlit` instance is running, stop it only with `pkill -x copperlit` (never `pkill -f`) or instruct the user to restart it.
+
 ---
 
 ## Critical Design Invariants (Do Not Break)

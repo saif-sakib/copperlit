@@ -286,6 +286,21 @@ object TimeFmt {
             s
         }
     }
+
+    fun formatRelativeDate(iso: String, today: LocalDate = LocalDate.now()): String {
+        val s = iso.trim()
+        if (s.isEmpty()) return ""
+        return try {
+            when (val d = LocalDate.parse(s)) {
+                today -> "Today"
+                today.minusDays(1) -> "Yesterday"
+                today.plusDays(1) -> "Tomorrow"
+                else -> d.format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()))
+            }
+        } catch (_: Exception) {
+            s
+        }
+    }
 }
 
 fun cfProblemUrl(contestId: Int, index: String): String {

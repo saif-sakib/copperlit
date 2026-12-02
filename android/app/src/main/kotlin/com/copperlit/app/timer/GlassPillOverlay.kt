@@ -397,37 +397,65 @@ class GlassPillOverlay(
             (onBreak || (key.isNotBlank() && (running || (showPaused && totalMs > 0L))))
     }
 
+    private enum class PillVisualState { FOCUS, BREAK, OVERTIME, PAUSED }
+
     private class PillView(context: Context) : AppCompatTextView(context) {
         private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+        private val bgDrawable = GradientDrawable().apply {
+            cornerRadius = dp(48).toFloat()
+            setColor(0xEE132026.toInt())
+            setStroke(dp(1), 0x5594A3B8)
+        }
+
+        private val dotDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0xFF9AA7B8.toInt())
+            val sz = dp(7)
+            setBounds(0, 0, sz, sz)
+        }
+
+        private var visualState: PillVisualState? = null
 
         init {
             textSize = 13f
             typeface = Typeface.create("monospace", Typeface.BOLD)
             textDirection = View.TEXT_DIRECTION_LTR
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
             maxLines = 1
             isEmojiCompatEnabled = false
             includeFontPadding = false
             minimumHeight = dp(32)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(11), dp(6), dp(12), dp(6))
             elevation = dp(4).toFloat()
-            background = GradientDrawable().apply {
-                cornerRadius = dp(48).toFloat()
-                setColor(0xF017292B.toInt())
-            }
+            background = bgDrawable
+            compoundDrawablePadding = dp(7)
+            setCompoundDrawablesRelative(dotDrawable, null, null, null)
         }
 
         fun bind(snap: TimerSnapshot) {
             val clock = snap.visibleClockText
             if (text != clock) text = clock
-            setTextColor(
-                when {
-                    snap.onBreak -> 0xFFFFCA92.toInt()
-                    snap.overtime -> 0xFFFFB4AC.toInt()
-                    !snap.running -> 0xFFD0DEDB.toInt()
-                    else -> 0xFFF4F8F7.toInt()
-                },
-            )
+
+            val nextState = when {
+                snap.onBreak -> PillVisualState.BREAK
+                snap.overtime -> PillVisualState.OVERTIME
+                !snap.running -> PillVisualState.PAUSED
+                else -> PillVisualState.FOCUS
+            }
+            if (nextState != visualState) {
+                visualState = nextState
+                val (strokeCol, dotCol, textCol) = when (nextState) {
+                    PillVisualState.FOCUS -> Triple(0x6638BDF8, 0xFF22C55E.toInt(), 0xFFF4F8F7.toInt())
+                    PillVisualState.BREAK -> Triple(0x77F59E0B, 0xFFF59E0B.toInt(), 0xFFFFCA92.toInt())
+                    PillVisualState.OVERTIME -> Triple(0x88EF4444.toInt(), 0xFFEF4444.toInt(), 0xFFFFB4AC.toInt())
+                    PillVisualState.PAUSED -> Triple(0x5594A3B8, 0xFF9AA7B8.toInt(), 0xFFD0DEDB.toInt())
+                }
+                bgDrawable.setStroke(dp(1), strokeCol)
+                dotDrawable.setColor(dotCol)
+                setTextColor(textCol)
+            }
+
             val label = when {
                 snap.onBreak -> "Break"
                 !snap.running -> "Paused"

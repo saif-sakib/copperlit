@@ -2,18 +2,17 @@ package com.copperlit.app.ui
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
-import android.widget.Switch
 import android.widget.TextView
+import androidx.appcompat.widget.SwitchCompat
 import com.copperlit.app.BuildConfig
 import com.copperlit.app.R
 import com.copperlit.app.cf.ProblemPlanner
@@ -50,14 +49,18 @@ class SettingsTabView(
     private val handleInput: EditText
     private val cfSyncBtn: TextView
     private val cfSyncStatusText: TextView
+    private val cfFilterToggleBtn: TextView
+    private val cfFilterSummaryText: TextView
+    private val cfFilterBox: LinearLayout
+    private var showCfFilters = false
     private val trackFromInput: EditText
     private val indicesInput: EditText
     private val includeInput: EditText
     private val excludeInput: EditText
-    private val autoSolveSwitch: Switch
-    private val importTriedSwitch: Switch
+    private val autoSolveSwitch: SwitchCompat
+    private val importTriedSwitch: SwitchCompat
     private val triedMinRatingInput: EditText
-    private val autoLaunchSwitch: Switch
+    private val autoLaunchSwitch: SwitchCompat
 
     private val goalDayInput: EditText
     private val goalWeekInput: EditText
@@ -65,13 +68,13 @@ class SettingsTabView(
     private val planModeSpinner: Spinner
     private val planOrderSpinner: Spinner
 
-    private val soundSwitch: Switch
+    private val soundSwitch: SwitchCompat
     private var suppressSoundEvent = false
 
-    private val pillEnableSwitch: Switch
+    private val pillEnableSwitch: SwitchCompat
     private val pillPermHint: TextView
-    private val pillClickSwitch: Switch
-    private val pillPausedSwitch: Switch
+    private val pillClickSwitch: SwitchCompat
+    private val pillPausedSwitch: SwitchCompat
     private var suppressPillEvents = false
     private val planModes = listOf(
         PLAN_MODE_NEW_ONLY to "Schedule new only (keep existing dates)",
@@ -118,11 +121,18 @@ class SettingsTabView(
                 marginEnd = UiHelpers.dp(ctx, 8)
             }
         }
-        cfSyncBtn = UiHelpers.makeButton(ctx, "Sync CF", R.drawable.bg_btn_primary, compact = true) {
+        cfSyncBtn = UiHelpers.makeButton(
+            ctx,
+            "Sync CF",
+            R.drawable.bg_btn_primary,
+            compact = true,
+            iconRes = R.drawable.ic_sync,
+            iconSizeDp = 15,
+        ) {
             saveCurrentSettingsToCallbacks()
             callbacks.onSyncCodeforcesNow()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
         }
         handleRow.addView(handleInput)
         handleRow.addView(cfSyncBtn)
@@ -133,23 +143,55 @@ class SettingsTabView(
         includeInput = UiHelpers.makeInput(ctx, "Div. 2, Div. 1 + Div. 2, Educational")
         excludeInput = UiHelpers.makeInput(ctx, "Div. 3, Div. 4")
 
-        autoSolveSwitch = Switch(ctx).apply { isChecked = true }
-        importTriedSwitch = Switch(ctx).apply { isChecked = false }
-        autoLaunchSwitch = Switch(ctx).apply { isChecked = true }
+        autoSolveSwitch = UiHelpers.makeSwitch(ctx, checked = true)
+        importTriedSwitch = UiHelpers.makeSwitch(ctx, checked = false)
+        autoLaunchSwitch = UiHelpers.makeSwitch(ctx, checked = true)
         triedMinRatingInput = UiHelpers.makeInput(ctx, "1400", "1400", InputType.TYPE_CLASS_NUMBER)
+
+        cfFilterSummaryText = UiHelpers.makeLabel(
+            ctx,
+            "From 2025-01-01 · C, C1, C2, D, D1, D2",
+            sizeSp = 11.5f,
+            colorRes = R.color.ink_muted,
+        ).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        cfFilterToggleBtn = UiHelpers.makeButton(ctx, "Contest & Filter Rules ▸", R.drawable.bg_btn_secondary, compact = true) {
+            showCfFilters = !showCfFilters
+            updateCfFiltersVisibility()
+        }
+        cfFilterBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = UiHelpers.dp(ctx, 10) }
+        }
+        cfFilterBox.addView(labeledField(ctx, "Track Contests From (YYYY-MM-DD)", trackFromInput))
+        cfFilterBox.addView(labeledField(ctx, "Problem Indices (comma-separated)", indicesInput))
+        cfFilterBox.addView(labeledField(ctx, "Include Contests", includeInput))
+        cfFilterBox.addView(labeledField(ctx, "Exclude Contests", excludeInput))
+        cfFilterBox.addView(switchRow(ctx, "Auto-mark Solved from AC submissions", autoSolveSwitch))
+        cfFilterBox.addView(switchRow(ctx, "Import attempted unsolved problems", importTriedSwitch))
+        cfFilterBox.addView(labeledField(ctx, "Attempted Min Rating", triedMinRatingInput))
+        cfFilterBox.addView(switchRow(ctx, "Auto-sync Codeforces when opening app", autoLaunchSwitch))
+        cfFilterBox.addView(UiHelpers.space(ctx, heightDp = 6))
+        cfFilterBox.addView(
+            UiHelpers.makeButton(ctx, "Save Filters", R.drawable.bg_btn_secondary, compact = true) {
+                saveCurrentSettingsToCallbacks()
+            },
+        )
 
         cfCard.addView(handleRow)
         cfCard.addView(UiHelpers.space(ctx, heightDp = 6))
         cfCard.addView(cfSyncStatusText)
         cfCard.addView(UiHelpers.space(ctx, heightDp = 10))
-        cfCard.addView(labeledField(ctx, "Track Contests From (YYYY-MM-DD)", trackFromInput))
-        cfCard.addView(labeledField(ctx, "Problem Indices (comma-separated)", indicesInput))
-        cfCard.addView(labeledField(ctx, "Include Contests", includeInput))
-        cfCard.addView(labeledField(ctx, "Exclude Contests", excludeInput))
-        cfCard.addView(switchRow(ctx, "Auto-mark Solved from AC submissions", autoSolveSwitch))
-        cfCard.addView(switchRow(ctx, "Import attempted unsolved problems", importTriedSwitch))
-        cfCard.addView(labeledField(ctx, "Attempted Min Rating", triedMinRatingInput))
-        cfCard.addView(switchRow(ctx, "Auto-sync Codeforces when opening app", autoLaunchSwitch))
+        cfCard.addView(cfFilterToggleBtn)
+        cfCard.addView(UiHelpers.space(ctx, heightDp = 4))
+        cfCard.addView(cfFilterSummaryText)
+        cfCard.addView(cfFilterBox)
 
         // Card 2: Goals & Deadline Planner
         val planCard = UiHelpers.makeCard(ctx, padDp = 15)
@@ -180,16 +222,10 @@ class SettingsTabView(
             },
         )
 
-        planModeSpinner = Spinner(ctx).apply {
-            adapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, planModes.map { it.second })
-            setBackgroundResource(R.drawable.bg_surface2)
-        }
-        planOrderSpinner = Spinner(ctx).apply {
-            adapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, planOrders.map { it.second })
-            setBackgroundResource(R.drawable.bg_surface2)
-        }
+        planModeSpinner = UiHelpers.makeSpinner(ctx, planModes.map { it.second })
+        planOrderSpinner = UiHelpers.makeSpinner(ctx, planOrders.map { it.second })
 
-        val saveBtn = UiHelpers.makeButton(ctx, "Save Settings", R.drawable.bg_btn_primary) {
+        val saveBtn = UiHelpers.makeButton(ctx, "Save Settings", R.drawable.bg_btn_primary, iconRes = R.drawable.ic_check) {
             saveCurrentSettingsToCallbacks()
         }
         val replanRow = LinearLayout(ctx).apply {
@@ -199,7 +235,14 @@ class SettingsTabView(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = UiHelpers.dp(ctx, 8) }
         }
-        val replanBtn = UiHelpers.makeButton(ctx, "Replan All Deadlines", R.drawable.bg_btn_secondary, compact = true) {
+        val replanBtn = UiHelpers.makeButton(
+            ctx,
+            "Replan Deadlines",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_calendar,
+            iconSizeDp = 14,
+        ) {
             saveCurrentSettingsToCallbacks()
             callbacks.onReplanDeadlines(ProblemPlanner.ScheduleMode.ALL)
         }.apply {
@@ -240,26 +283,40 @@ class SettingsTabView(
                 colorRes = R.color.ink_secondary,
             ),
         )
-        pillEnableSwitch = Switch(ctx).apply {
+        pillEnableSwitch = UiHelpers.makeSwitch(ctx).apply {
             setOnCheckedChangeListener { _, isChecked ->
                 if (!suppressPillEvents) callbacks.onTogglePill(isChecked)
             }
         }
         pillPermHint = UiHelpers.makeLabel(ctx, "", sizeSp = 11.5f, colorRes = R.color.copper)
-        pillClickSwitch = Switch(ctx).apply {
+        pillClickSwitch = UiHelpers.makeSwitch(ctx).apply {
             setOnCheckedChangeListener { _, isChecked ->
                 if (!suppressPillEvents) callbacks.onTogglePillClickThrough(isChecked)
             }
         }
-        pillPausedSwitch = Switch(ctx).apply {
+        pillPausedSwitch = UiHelpers.makeSwitch(ctx).apply {
             setOnCheckedChangeListener { _, isChecked ->
                 if (!suppressPillEvents) callbacks.onTogglePillWhenPaused(isChecked)
             }
         }
-        val resetPillPosition = UiHelpers.makeButton(ctx, "Reset position", R.drawable.bg_btn_secondary, compact = true) {
+        val resetPillPosition = UiHelpers.makeButton(
+            ctx,
+            "Reset Position",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_reset,
+            iconSizeDp = 14,
+        ) {
             callbacks.onResetPillPosition()
         }
-        val openAodBtn = UiHelpers.makeButton(ctx, "Open Lock-Screen / AOD Focus View", R.drawable.bg_btn_primary, compact = true) {
+        val openAodBtn = UiHelpers.makeButton(
+            ctx,
+            "Open Lock-Screen / AOD View",
+            R.drawable.bg_btn_primary,
+            compact = true,
+            iconRes = R.drawable.ic_aod,
+            iconSizeDp = 15,
+        ) {
             callbacks.onOpenAmbientMode()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -269,8 +326,9 @@ class SettingsTabView(
         }
         pillCard.addView(switchRow(ctx, "Floating Glass Pill", pillEnableSwitch))
         pillCard.addView(pillPermHint)
-        pillCard.addView(UiHelpers.space(ctx, heightDp = 6))
+        pillCard.addView(UiHelpers.space(ctx, heightDp = 8))
         pillCard.addView(resetPillPosition)
+        pillCard.addView(UiHelpers.space(ctx, heightDp = 4))
         pillCard.addView(switchRow(ctx, "Click-through lock (ignore touches)", pillClickSwitch))
         pillCard.addView(switchRow(ctx, "Keep pill visible when paused", pillPausedSwitch))
         pillCard.addView(openAodBtn)
@@ -278,15 +336,27 @@ class SettingsTabView(
         // Card 4: Alerts, Backups & About
         val backupCard = UiHelpers.makeCard(ctx, padDp = 15)
         backupCard.addView(UiHelpers.makeLabel(ctx, "Timer Alerts & Backups", sizeSp = 16f, bold = true))
-        soundSwitch = Switch(ctx).apply {
+        soundSwitch = UiHelpers.makeSwitch(ctx).apply {
             setOnCheckedChangeListener { _, isChecked ->
                 if (!suppressSoundEvent) callbacks.onToggleSound(isChecked)
             }
         }
         backupCard.addView(switchRow(ctx, "Countdown alarm sound", soundSwitch))
-        backupCard.addView(UiHelpers.makeButton(ctx, "Background notification", R.drawable.bg_btn_secondary, compact = true) {
-            callbacks.onOpenTimerNotificationSettings()
-        })
+        backupCard.addView(
+            UiHelpers.makeButton(ctx, "Background notification settings", R.drawable.bg_btn_secondary, compact = true) {
+                callbacks.onOpenTimerNotificationSettings()
+            },
+        )
+        backupCard.addView(UiHelpers.space(ctx, heightDp = 12))
+        backupCard.addView(
+            View(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiHelpers.dp(ctx, 1))
+                setBackgroundColor(UiHelpers.c(ctx, R.color.border_subtle))
+            },
+        )
+        backupCard.addView(UiHelpers.space(ctx, heightDp = 10))
+        backupCard.addView(UiHelpers.makeLabel(ctx, "Local Backups", sizeSp = 12f, colorRes = R.color.ink_secondary, bold = true))
+        backupCard.addView(UiHelpers.space(ctx, heightDp = 8))
 
         val jsonRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         jsonRow.addView(
@@ -330,7 +400,14 @@ class SettingsTabView(
             },
         )
 
-        val privacyBtn = UiHelpers.makeButton(ctx, "Privacy Policy ↗", R.drawable.bg_btn_secondary, compact = true) {
+        val privacyBtn = UiHelpers.makeButton(
+            ctx,
+            "Privacy Policy",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_open_external,
+            iconSizeDp = 15,
+        ) {
             UiHelpers.openExternalUrl(ctx, "https://saif-sakib.github.io/copperlit/privacy.html")
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -371,6 +448,12 @@ class SettingsTabView(
 
     private var currentSeed = ""
 
+    private fun updateCfFiltersVisibility() {
+        cfFilterBox.visibility = if (showCfFilters) View.VISIBLE else View.GONE
+        cfFilterSummaryText.visibility = if (showCfFilters) View.GONE else View.VISIBLE
+        cfFilterToggleBtn.text = if (showCfFilters) "Contest & Filter Rules ▾" else "Contest & Filter Rules ▸"
+    }
+
     fun bind(
         cfg: SyncSettings,
         lastCfAt: String,
@@ -393,6 +476,9 @@ class SettingsTabView(
         importTriedSwitch.isChecked = cfg.importTried
         if (!triedMinRatingInput.hasFocus()) triedMinRatingInput.setText(cfg.triedMinRating.toString())
         autoLaunchSwitch.isChecked = autoSyncOnLaunch
+
+        cfFilterSummaryText.text = "From ${cfg.trackFrom} · ${cfg.indices}"
+        updateCfFiltersVisibility()
 
         if (!goalDayInput.hasFocus()) goalDayInput.setText(cfg.goalDay.toString())
         if (!goalWeekInput.hasFocus()) goalWeekInput.setText(cfg.goalWeek.toString())
@@ -423,7 +509,13 @@ class SettingsTabView(
         suppressPillEvents = false
 
         cfSyncBtn.isEnabled = !cfBusy
-        cfSyncBtn.text = if (cfBusy) "Syncing…" else "Sync CF"
+        UiHelpers.setButtonContent(
+            cfSyncBtn,
+            if (cfBusy) "Syncing…" else "Sync CF",
+            R.drawable.ic_sync,
+            iconSizeDp = 15,
+            tintColor = UiHelpers.c(context, R.color.ink),
+        )
         cfSyncStatusText.text = when {
             cfBusy -> "Contacting Codeforces…"
             lastCfAt.isNotEmpty() -> "Last CF sync: $lastCfSummary"
@@ -471,16 +563,20 @@ class SettingsTabView(
             addView(input)
         }
 
-    private fun switchRow(ctx: Context, label: String, sw: Switch): LinearLayout =
+    private fun switchRow(ctx: Context, label: String, sw: SwitchCompat): LinearLayout =
         LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(UiHelpers.dp(ctx, 4), UiHelpers.dp(ctx, 6), UiHelpers.dp(ctx, 2), UiHelpers.dp(ctx, 6))
+            background = UiHelpers.makeRippleBg(Color.TRANSPARENT, UiHelpers.dp(ctx, 10).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = UiHelpers.dp(ctx, 6)
-                bottomMargin = UiHelpers.dp(ctx, 6)
+                topMargin = UiHelpers.dp(ctx, 2)
+                bottomMargin = UiHelpers.dp(ctx, 2)
             }
             addView(
                 UiHelpers.makeLabel(ctx, label, sizeSp = 13f).apply {
@@ -490,5 +586,6 @@ class SettingsTabView(
                 },
             )
             addView(sw.apply { contentDescription = label })
+            setOnClickListener { sw.toggle() }
         }
 }

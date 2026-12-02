@@ -5,6 +5,9 @@
         <item name="android:colorBackground">@color/bg</item>
         <item name="colorPrimary">@color/primary</item>
         <item name="colorAccent">@color/accent</item>
+        <item name="colorControlActivated">@color/accent</item>
+        <item name="android:colorControlActivated">@color/accent</item>
+        <item name="android:colorEdgeEffect">@color/surface2</item>
         <item name="android:textColorPrimary">@color/ink</item>
         <item name="android:textColorSecondary">@color/ink_secondary</item>
         <item name="android:statusBarColor">@color/surface</item>
@@ -13,9 +16,28 @@
     </style>
 
     <style name="Theme.Copperlit.Dialog" parent="Theme.AppCompat.Dialog.Alert">
-        <item name="android:background">@color/surface</item>
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:colorBackgroundFloating">@color/surface</item>
         <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/ink_secondary</item>
+        <item name="colorPrimary">@color/primary</item>
         <item name="colorAccent">@color/accent</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Copperlit.DialogButton.Positive</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Copperlit.DialogButton.Negative</item>
+    </style>
+
+    <style name="Copperlit.DialogButton.Positive" parent="Widget.AppCompat.Button.ButtonBar.AlertDialog">
+        <item name="android:textColor">@color/accent</item>
+    </style>
+
+    <style name="Copperlit.DialogButton.Negative" parent="Widget.AppCompat.Button.ButtonBar.AlertDialog">
+        <item name="android:textColor">@color/ink_secondary</item>
+    </style>
+
+    <style name="Theme.Copperlit.DatePicker" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorPrimary">@color/primary</item>
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
     </style>
 
     <style name="Theme.Copperlit.Ambient" parent="Theme.AppCompat.NoActionBar">

@@ -3,6 +3,8 @@ package com.copperlit.app.ui
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -26,6 +28,8 @@ class DriveSyncView(
         fun onDisconnectDrive()
     }
 
+    private val driveBadgePill: LinearLayout
+    private val driveBadgeDot: View
     private val driveBadge: TextView
     private val driveAccountText: TextView
     private val driveSummaryText: TextView
@@ -37,6 +41,14 @@ class DriveSyncView(
     private val clientIdInput: EditText
     private val clientSecretInput: EditText
     private var showAdv = false
+    private var disconnectArmed = false
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val resetDisconnectConfirm = Runnable {
+        disconnectArmed = false
+        driveDisconnectBtn.text = "Disconnect"
+        driveDisconnectBtn.setBackgroundResource(R.drawable.bg_btn_secondary)
+    }
 
     init {
         val ctx = context
@@ -48,14 +60,26 @@ class DriveSyncView(
         val dTitle = UiHelpers.makeLabel(ctx, "Google Drive Sync", sizeSp = 16f, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        driveBadge = UiHelpers.makePill(
-            ctx,
-            "Off",
-            Color.argb(40, 125, 139, 158),
-            UiHelpers.c(ctx, R.color.ink_secondary),
-        )
+        driveBadgeDot = UiHelpers.makeDot(ctx, UiHelpers.c(ctx, R.color.ink_muted), sizeDp = 7)
+        driveBadge = UiHelpers.makeLabel(ctx, "Off", sizeSp = 11.5f, colorRes = R.color.ink_secondary, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = UiHelpers.dp(ctx, 6) }
+        }
+        driveBadgePill = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(UiHelpers.dp(ctx, 10), UiHelpers.dp(ctx, 4), UiHelpers.dp(ctx, 10), UiHelpers.dp(ctx, 4))
+            background = GradientDrawable().apply {
+                cornerRadius = UiHelpers.dp(ctx, 999).toFloat()
+                setColor(Color.argb(40, 125, 139, 158))
+            }
+            addView(driveBadgeDot)
+            addView(driveBadge)
+        }
         dHdr.addView(dTitle)
-        dHdr.addView(driveBadge)
+        dHdr.addView(driveBadgePill)
 
         driveAccountText = UiHelpers.makeLabel(
             ctx,
@@ -63,7 +87,9 @@ class DriveSyncView(
             sizeSp = 12.5f,
             colorRes = R.color.ink_secondary,
         )
-        driveSummaryText = UiHelpers.makeLabel(ctx, "", sizeSp = 12f, colorRes = R.color.ink_muted)
+        driveSummaryText = UiHelpers.makeLabel(ctx, "", sizeSp = 12f, colorRes = R.color.ink_muted).apply {
+            visibility = View.GONE
+        }
 
         val dBtnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         driveSignInBtn = UiHelpers.makeButton(ctx, "Sign in with Google Drive", R.drawable.bg_btn_primary) {
@@ -71,7 +97,13 @@ class DriveSyncView(
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        driveSyncNowBtn = UiHelpers.makeButton(ctx, "Sync Now", R.drawable.bg_btn_primary) {
+        driveSyncNowBtn = UiHelpers.makeButton(
+            ctx,
+            "Sync Now",
+            R.drawable.bg_btn_primary,
+            iconRes = R.drawable.ic_sync,
+            iconSizeDp = 16,
+        ) {
             callbacks.onSyncDriveNow()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -79,7 +111,18 @@ class DriveSyncView(
             }
         }
         driveDisconnectBtn = UiHelpers.makeButton(ctx, "Disconnect", R.drawable.bg_btn_secondary) {
-            callbacks.onDisconnectDrive()
+            if (!disconnectArmed) {
+                UiHelpers.hapticTick(driveDisconnectBtn)
+                disconnectArmed = true
+                driveDisconnectBtn.text = "Tap to confirm"
+                driveDisconnectBtn.setBackgroundResource(R.drawable.bg_btn_danger)
+                handler.removeCallbacks(resetDisconnectConfirm)
+                handler.postDelayed(resetDisconnectConfirm, 3000L)
+            } else {
+                handler.removeCallbacks(resetDisconnectConfirm)
+                resetDisconnectConfirm.run()
+                callbacks.onDisconnectDrive()
+            }
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
         }
@@ -87,9 +130,10 @@ class DriveSyncView(
         dBtnRow.addView(driveSyncNowBtn)
         dBtnRow.addView(driveDisconnectBtn)
 
-        advToggleBtn = UiHelpers.makeButton(ctx, "Advanced: Custom OAuth (Self-Host / Dev)", R.drawable.bg_btn_secondary, compact = true) {
+        advToggleBtn = UiHelpers.makeButton(ctx, "Custom OAuth (Self-Host / Dev) ▸", R.drawable.bg_btn_secondary, compact = true) {
             showAdv = !showAdv
             advBox.visibility = if (showAdv) View.VISIBLE else View.GONE
+            advToggleBtn.text = if (showAdv) "Custom OAuth (Self-Host / Dev) ▾" else "Custom OAuth (Self-Host / Dev) ▸"
         }
         advBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -105,7 +149,14 @@ class DriveSyncView(
         val customBtn = UiHelpers.makeButton(ctx, "Sign in with Custom Client ID", R.drawable.bg_btn_secondary, compact = true) {
             callbacks.onSignInGoogleCustom(clientIdInput.text.toString(), clientSecretInput.text.toString())
         }
-        val consoleBtn = UiHelpers.makeButton(ctx, "Google Cloud Credentials ↗", R.drawable.bg_btn_secondary, compact = true) {
+        val consoleBtn = UiHelpers.makeButton(
+            ctx,
+            "Google Cloud Credentials",
+            R.drawable.bg_btn_secondary,
+            compact = true,
+            iconRes = R.drawable.ic_open_external,
+            iconSizeDp = 15,
+        ) {
             UiHelpers.openExternalUrl(ctx, "https://console.cloud.google.com/apis/credentials")
         }
         advBox.addView(UiHelpers.space(ctx, heightDp = 10))
@@ -141,24 +192,34 @@ class DriveSyncView(
         addView(driveCard)
     }
 
+    override fun onDetachedFromWindow() {
+        handler.removeCallbacks(resetDisconnectConfirm)
+        super.onDetachedFromWindow()
+    }
+
     fun bind(drive: StoredDriveAuth) {
         val ctx = context
+        handler.removeCallbacks(resetDisconnectConfirm)
+        if (disconnectArmed) resetDisconnectConfirm.run()
+
         if (drive.isConnected) {
             val fg = UiHelpers.c(ctx, R.color.green)
             driveBadge.text = "Connected"
             driveBadge.setTextColor(fg)
-            (driveBadge.background as? GradientDrawable)?.setColor(Color.argb(40, Color.red(fg), Color.green(fg), Color.blue(fg)))
+            (driveBadgeDot.background as? GradientDrawable)?.setColor(fg)
+            UiHelpers.updatePillBg(driveBadgePill, Color.argb(40, Color.red(fg), Color.green(fg), Color.blue(fg)))
             val modeTxt = if (drive.authMode == GoogleAuth.AUTH_MODE_CUSTOM_OAUTH) "Custom OAuth" else "Google Play"
             driveAccountText.text = if (drive.email.isNotEmpty()) {
                 "Signed in as ${drive.email} ($modeTxt · App Data folder)"
             } else {
                 "Connected to Google Drive App Data folder ($modeTxt)"
             }
-            driveSummaryText.text = when {
+            val summary = when {
                 drive.lastError.isNotEmpty() -> "Last error: ${drive.lastError}"
                 drive.lastSyncAt.isNotEmpty() -> "Last sync ${drive.lastSyncAt} · ${drive.lastSyncSummary}"
                 else -> "Syncs automatically while Copperlit is open"
             }
+            setStatusLine(summary)
             driveSignInBtn.visibility = View.GONE
             driveSyncNowBtn.visibility = View.VISIBLE
             driveDisconnectBtn.visibility = View.VISIBLE
@@ -166,9 +227,10 @@ class DriveSyncView(
             val fg = UiHelpers.c(ctx, R.color.ink_secondary)
             driveBadge.text = "Not Connected"
             driveBadge.setTextColor(fg)
-            (driveBadge.background as? GradientDrawable)?.setColor(Color.argb(40, Color.red(fg), Color.green(fg), Color.blue(fg)))
+            (driveBadgeDot.background as? GradientDrawable)?.setColor(UiHelpers.c(ctx, R.color.ink_muted))
+            UiHelpers.updatePillBg(driveBadgePill, Color.argb(40, Color.red(fg), Color.green(fg), Color.blue(fg)))
             driveAccountText.text = "Sync study data between this phone and Desktop through Google Drive."
-            driveSummaryText.text = drive.lastError
+            setStatusLine(drive.lastError)
             driveSignInBtn.visibility = View.VISIBLE
             driveSyncNowBtn.visibility = View.GONE
             driveDisconnectBtn.visibility = View.GONE
@@ -177,10 +239,11 @@ class DriveSyncView(
             clientIdInput.setText(drive.clientId)
         }
         advBox.visibility = if (showAdv) View.VISIBLE else View.GONE
-
+        advToggleBtn.text = if (showAdv) "Custom OAuth (Self-Host / Dev) ▾" else "Custom OAuth (Self-Host / Dev) ▸"
     }
 
     fun setStatusLine(message: String) {
         driveSummaryText.text = message
+        driveSummaryText.visibility = if (message.isBlank()) View.GONE else View.VISIBLE
     }
 }
